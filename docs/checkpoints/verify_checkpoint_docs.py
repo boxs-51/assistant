@@ -12,18 +12,30 @@ for p in pages:
 index=(TRACK/'AE_CHECKPOINT_INDEX.md').read_text(encoding='utf-8')
 if sum(f'| R{n} |' in index for n in range(15))!=15:fatal.append(('index_rows','not_15'))
 sources=[]
+snapshot_shas=set()
 for n,p in enumerate(pages):
  if not p.exists():continue
  s=p.read_text(encoding='utf-8')
  for heading in ['Control and decision','Objective, scope and authority','Acceptance criteria / invariants','Historical artifact evidence','Historical test/CI evidence','Current gates and outstanding evidence']:
   if heading not in s:fatal.append(('missing_section',p.name+':'+heading))
- if HEAD not in s:fatal.append(('stale_inventory_HEAD',p.name))
+ record=re.search(r'(?m)^\| Inventory Git \| [^|]*@([0-9a-f]{40}) \|$',s)
+ if record:snapshot_shas.add(record.group(1))
+ else:fatal.append(('missing_pinned_inventory_sha',p.name))
  if n==14 and 'HOLD / NOT_CERTIFIED' not in s:fatal.append(('r14_must_hold',p.name))
  if re.search(r'(?m)^\|.*status_code.*\|',s):warnings.append(('status_code_in_any_table',p.name))
  for target in re.findall(r'\]\((\.\./\.\./agent_execution[^)]+\.md)\)',s):
   orig=(p.parent/target).resolve()
   if not orig.exists():fatal.append(('source_missing',str(orig)))
   else:sources.append(orig)
+if len(snapshot_shas)!=1:
+ fatal.append(('inconsistent_inventory_pins',sorted(snapshot_shas)))
+else:
+ pinned=next(iter(snapshot_shas))
+ ancestor=subprocess.run(['git','merge-base','--is-ancestor',pinned,HEAD],cwd=R).returncode
+ if ancestor!=0:fatal.append(('snapshot_not_ancestor',pinned,HEAD))
+ protected=['se','cl','tools','ops','requirements.txt','requirements-runtime.txt','requirements-test.txt','.github','pytest.ini','Dockerfile','docker-compose.yml','alembic.ini']
+ diff=subprocess.run(['git','diff','--quiet',pinned,HEAD,'--',*protected],cwd=R).returncode
+ if diff!=0:fatal.append(('runtime_or_test_drift_since_inventory',pinned,HEAD))
 actual=[p.resolve() for d in DOC.glob('agent_execution*') if d.is_dir() for p in d.glob('*.md')]
 if set(sources)!=set(actual):fatal.append(('source_coverage',f'index={len(set(sources))} filesystem={len(set(actual))}'))
 repeat=collections.Counter(sources)
@@ -53,11 +65,12 @@ for p in sorted(x for x in BASE.rglob('*.md') if not x.name.startswith('DOCUMENT
  manifest.update(p.relative_to(R).as_posix().encode())
  manifest.update(hashlib.sha256(p.read_bytes()).digest())
 print('REPO_HEAD',HEAD)
+print('SNAPSHOT_PINS',sorted(snapshot_shas))
 print('PHASES',len(pages),'SOURCE_LINKS',len(sources),'UNIQUE_SOURCES',len(set(sources)))
 print('MARKDOWN_LOCAL_LINKS',checked,'BROKEN_LINKS',len(badlinks))
 print('DOCS_SHA256_COMBINED',manifest.hexdigest())
 print('UNTRACKED_SAMPLES',untracked)
 print('WARNINGS',warnings)
 print('FATAL_ERRORS',fatal)
-print('RESULT','PASS_LINKS_AND_STRUCTURE_WITH_GIT_HOLD' if not fatal else 'FAIL')
+print('RESULT',('FAIL' if fatal else ('PASS_DOCS_SNAPSHOT_PINNED' if not untracked else 'PASS_LINKS_AND_STRUCTURE_WITH_GIT_HOLD')))
 raise SystemExit(1 if fatal else 0)

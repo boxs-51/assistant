@@ -38,7 +38,7 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | READY-03 | R14 architecture meta-check | PASS_SCOPED_ONLY | Windows venv: 1 passed in 1.26s; this does NOT execute 13 real fault boundaries |
 | READY-04 | Full CI, restart, multiworker, PostgreSQL | HOLD / NOT_RUN | No fresh exact-HEAD CI or real composed backend proof |
 | READY-05 | Project development readiness report | COMPLETED_SCOPED_AUDIT | See linked audit; not a full security/release certification |
-| PRECOMMIT-01 | Checkpoint-only Git diff and dependency closure | PASS_LOCAL / COMMIT_PENDING | Replaced two out-of-scope links; 25-file candidate closure has zero uncommitted Markdown targets; exact manifest audit pending final commit |
+| PRECOMMIT-01 | Checkpoint-only Git diff and dependency closure | COMMITTED / VERIFIED | Fixed two links; checkpoint commit 220638da (25 paths), previous-doc integration ab3d3ca (32 paths); snapshot validator RED then GREEN on new HEAD |
 
 ## 4. History (non-destructive)
 
@@ -49,11 +49,12 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | 2026-11-16 | Evidence normalization and test audit | Full source-line register, roadmap gates and historical/fresh separation |
 | 2026-11-16 | Windows current-HEAD focused tests | One R9-H selector and one R14 architecture selector passed; comprehensive gates remain HOLD |
 | 2026-11-16 | Development readiness inspection | Static code, CI, dependency and Git scope reviewed; production exit not certified |
-| 2026-11-16 | Precommit checkpoint scope review | Initial 31 transitive uncommitted dependencies traced; two direct links changed to deferred references, candidate-only link closure PASS; old staged work preserved |
+| 2026-11-16 | Postcommit validator RED to GREEN | Previous SHA-equality check falsely rejected 15 phase snapshots after docs-only commits. Ancestor/source-diff validation corrects it; R14 HOLD remains |
+| 2026-11-16 | Precommit checkpoint scope review | Initial 31 dependencies traced; two direct links repaired, closure PASS; checkpoint and previous docs committed separately via isolated indexes |
 
 ## 5. Next handoff and gates
 
-**Current commit gate:** checkpoint-only link closure PASS; use a temporary isolated Git index to prevent the five unrelated staged history renames from joining the checkpoint commit. Independent audit required before committing the separate older documentation wave.
+**Current commit evidence:** separate isolated-index commits: `220638da2e222a8588f4cd4739f7316ea28c97e3` (checkpoint) and `ab3d3ca2ab44aef77afa02d819591f4fe1dd328d` (previous documents). Historical inventory is pinned to `858004fa`; documentation commits do not re-certify R14. Confirm status clean and branch baseline before audit.
 
 1. **P1:** Review and explicitly stage only documentation files after verifying all pre-existing changes. Do not blanket-stage unrelated work.
 2. **P1:** Revalidate #409 through full SQLite race matrix plus PostgreSQL Task/ResumeClaim parity, negative rollback and multiworker race evidence.

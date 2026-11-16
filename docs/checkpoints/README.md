@@ -56,6 +56,10 @@ Track implementation, tests, review, merge and release as separate states. Missi
 ## Evidence rules
 Every test/CI row identifies exact source SHA, command/selector, environment/backend, run/job ID, result/exit code, evidence type (FRESH or INHERITED) and limitations. A commit containing a fix is not proof that it passes. Test-file presence is not proof of execution. Aggregate CI is not per-test proof without per-test results.
 
+## Pinned source snapshot after documentation-only commits
+
+A historical phase overlay records the source SHA inspected, not the latest documentation commit. The verifier accepts a pinned ancestor SHA only while protected production/test paths are unchanged. If source, migrations, runtime config or tests drift, it fails and demands an exact-current-HEAD audit; historical test receipts must never be promoted to fresh certification.
+
 ## Immutability and supersession
 - Preserve historical results and Git history.
 - Do not rewrite old PASS/HOLD outcomes to fit current expectations.
