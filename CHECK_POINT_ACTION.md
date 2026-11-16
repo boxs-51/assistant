@@ -2,7 +2,8 @@
 
 **Document role:** current local work ledger and handoff, not a release/Owner authority override.
 **Repository:** boxs-51/assistant
-**Working baseline:** main @ 858004fae17732f3b388383c28146c12b36ecdb9; origin/main matched at audit.
+**Historical source baseline:** main @ 858004fae17732f3b388383c28146c12b36ecdb9.
+**Current audit branch baseline:** audit/repo-readiness-20261116 @ 6a542f45138df0ecf3fe74f6619d7ed4c8b23955; local main clean; origin/main not pushed.
 **Date / timezone:** 2026-11-16 / Asia/Ho_Chi_Minh (calendar date only).
 **Status:** DOCUMENTATION NORMALIZATION VERIFIED; PROJECT DEVELOPMENT READINESS = SCOPED PLANNING ONLY / PRODUCTION HOLD.
 
@@ -31,14 +32,15 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | DOC-03 (AUD-03) | Project Documentation Index navigation | DOC_FIXED | Index routes to checkpoint entry point and this ledger |
 | DOC-04 (AUD-04) | Distinguish verification from exit | DOC_FIXED | R14 verification not comprehensive; overall exit HOLD |
 | DOC-05 (AUD-05) | R0 plan vs phase artifact accounting | DOC_FIXED | R0: 1 R0 checkpoint + 1 shared R0–R2 plan; global unique corpus 130 |
-| DOC-06 (AUD-06) | Git persistence of new docs | HOLD | Generated docs remain untracked; use explicit scope review before staging/committing |
+| DOC-06 (AUD-06) | Git persistence of new docs | CLOSED_LOCAL | Checkpoints committed in 220638da, older docs in ab3d3ca; main clean, origin not pushed |
 | DOC-07 (AUD-07) | Template escaping and date metadata | DOC_FIXED | Placeholders rendered as literal code; date and timezone explicitly distinguished |
-| READY-01 | Code syntax inventory | PASS_STATIC_ONLY | 1016/1016 Git-tracked Python files parsed via ast.parse |
+| READY-01 | Code syntax inventory | PASS_STATIC_ONLY | 1018/1018 Git-tracked Python files parsed via ast.parse |
 | READY-02 | Focused R9-H race check | PASS_SCOPED_ONLY | Windows venv: 1 passed in 18.96s; remaining SQLite races and PostgreSQL parity NOT_RUN |
 | READY-03 | R14 architecture meta-check | PASS_SCOPED_ONLY | Windows venv: 1 passed in 1.26s; this does NOT execute 13 real fault boundaries |
 | READY-04 | Full CI, restart, multiworker, PostgreSQL | HOLD / NOT_RUN | No fresh exact-HEAD CI or real composed backend proof |
 | READY-05 | Project development readiness report | COMPLETED_SCOPED_AUDIT | See linked audit; not a full security/release certification |
 | PRECOMMIT-01 | Checkpoint-only Git diff and dependency closure | COMMITTED / VERIFIED | Fixed two links; checkpoint commit 220638da (25 paths), previous-doc integration ab3d3ca (32 paths); snapshot validator RED then GREEN on new HEAD |
+| AUDIT-REPO-01 | Repository audit and priority selection | AUDIT_COMPLETE / NO_FIX | Branch audit/repo-readiness-20261116; P1 priority R14-PG-01 real PostgreSQL Task/ResumeClaim parity; full R9-H matrix timeout |
 
 ## 4. History (non-destructive)
 
@@ -51,12 +53,14 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | 2026-11-16 | Development readiness inspection | Static code, CI, dependency and Git scope reviewed; production exit not certified |
 | 2026-11-16 | Postcommit validator RED to GREEN | Previous SHA-equality check falsely rejected 15 phase snapshots after docs-only commits. Ancestor/source-diff validation corrects it; R14 HOLD remains |
 | 2026-11-16 | Precommit checkpoint scope review | Initial 31 dependencies traced; two direct links repaired, closure PASS; checkpoint and previous docs committed separately via isolated indexes |
+| 2026-11-16 | Main cleanup and branch handoff | Three local commits 220638da, ab3d3ca, 6a542f45; clean main; audit/repo-readiness-20261116 opened; no push |
+| 2026-11-16 | Scoped code/recovery audit | AST 1018 PASS, R14 architecture 6 PASS, R14-D E2E 1 PASS, focused R9-H 1 PASS; full 24-test job timed out, real PostgreSQL still NOT_RUN |
 
 ## 5. Next handoff and gates
 
-**Current commit evidence:** separate isolated-index commits: `220638da2e222a8588f4cd4739f7316ea28c97e3` (checkpoint) and `ab3d3ca2ab44aef77afa02d819591f4fe1dd328d` (previous documents). Historical inventory is pinned to `858004fa`; documentation commits do not re-certify R14. Confirm status clean and branch baseline before audit.
+**Documentation cleanup evidence:** separate isolated-index commits: `220638da2e222a8588f4cd4739f7316ea28c97e3` (checkpoint) and `ab3d3ca2ab44aef77afa02d819591f4fe1dd328d` (previous documents). Historical inventory is pinned to `858004fa`; documentation commits do not re-certify R14. Main status was confirmed clean before branching.
 
-1. **P1:** Review and explicitly stage only documentation files after verifying all pre-existing changes. Do not blanket-stage unrelated work.
+1. **P1 — NEXT PROPOSED SLICE:** R14-PG-01 RED-first real PostgreSQL Task/ResumeClaim race parity, isolated test database and scoped implementation approval. No production source fix started.
 2. **P1:** Revalidate #409 through full SQLite race matrix plus PostgreSQL Task/ResumeClaim parity, negative rollback and multiworker race evidence.
 3. **P1:** Compose real server SQL restart + Agent HITL + K1/K2, prove safety and run Linux/Windows Architecture at exact approved HEAD.
 4. **P1:** Independent review of current source/code/test/security evidence; record Owner decisions for production implementation and integration.
@@ -71,6 +75,8 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - [Documentation remediation and independent audit](docs/checkpoints/current/DOCUMENTATION_REMEDIATION_AUDIT_858004FA.md)
 - [Checkpoint verifier](docs/checkpoints/verify_checkpoint_docs.py)
 - [Checkpoint-only precommit manifest](docs/checkpoints/current/CHECKPOINT_PRECOMMIT_MANIFEST_858004FA.md)
-- Deferred documentation reference: `docs/PROJECT_DOCUMENTATION_INDEX.md` (maintained in a separate documentation integration; not a dependency of checkpoint-only commit).
+- Project Documentation Index: `docs/PROJECT_DOCUMENTATION_INDEX.md` (integrated separately in ab3d3ca; intentionally a non-clickable checkpoint-only reference).
 
-**Last change:** 2026-11-16; documentation-only audit, no commit, no production modification.
+- [Repository audit and development priority](docs/checkpoints/current/REPO_AUDIT_PRIORITIES_6A542F45.md)
+
+**Last change:** 2026-11-16; audit-branch documentation-only update; production code unchanged.
