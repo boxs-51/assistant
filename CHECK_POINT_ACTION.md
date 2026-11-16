@@ -1,0 +1,75 @@
+# CHECK_POINT_ACTION — assistant Project Work Ledger
+
+**Document role:** current local work ledger and handoff, not a release/Owner authority override.
+**Repository:** boxs-51/assistant
+**Working baseline:** main @ 858004fae17732f3b388383c28146c12b36ecdb9; origin/main matched at audit.
+**Date / timezone:** 2026-11-16 / Asia/Ho_Chi_Minh (calendar date only).
+**Status:** DOCUMENTATION NORMALIZATION VERIFIED; PROJECT DEVELOPMENT READINESS = SCOPED PLANNING ONLY / PRODUCTION HOLD.
+
+## 1. Current objective and scope
+
+Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..AUD-07 where authorized, and independently inspect the codebase and development gates. Keep old evidence immutable and preserve unrelated dirty files. This work is documentation/verification only; no production code, migration, service restart, merge, deployment or release was authorized here.
+
+## 2. Source of truth and work rules
+
+1. Confirm current user instruction, Git HEAD/upstream, Git dirty state and exact workspace.
+2. Read current source, callers, data persistence and tests before proposing code changes. Trace backward from symptoms to entrypoints, dependencies and authority boundaries.
+3. Reuse existing utilities and tests before introducing new ones. Scope each change, risk and rollback.
+4. For development slices, alternate RED-first automated tests with real application/backend/transport acceptance evidence when applicable; never make historical CI a fresh PASS.
+5. Keep test execution, independent review, code implementation, staging, merge and release as **separate decisions**. A green unit test is not the production exit gate.
+6. Record failures with full selectors, environment, SHA, evidence and unresolved HOLD. Never publish credentials, signed URLs or local secret contents.
+7. Update the affected phase record, current reconciliation, readiness audit and this ledger after every slice.
+8. The retired Policy #85 / former Developer Harness is historical only (AGENT.md); do not reactivate it from old R13/R14 documents.
+9. Protect pre-existing staged renames, README modifications and untracked AOS-2/Project Index work. No broad git add/restore/reset/commit.
+
+## 3. Task and finding register
+
+| ID | Work | Status | Evidence / gap |
+|---|---|---|---|
+| DOC-01 (AUD-01) | Full R14→R0 phase evidence overlays | DOC_FIXED | 15 phase pages with requirements, status, source-line SHA, reported tests and current gates; old sources unchanged |
+| DOC-02 (AUD-02) | Strict historical status parsing | DOC_FIXED | No arbitrary status_code/data text treated as formal checkpoint status; unavailable claims marked NOT_EXTRACTED |
+| DOC-03 (AUD-03) | Project Documentation Index navigation | DOC_FIXED | Index routes to checkpoint entry point and this ledger |
+| DOC-04 (AUD-04) | Distinguish verification from exit | DOC_FIXED | R14 verification not comprehensive; overall exit HOLD |
+| DOC-05 (AUD-05) | R0 plan vs phase artifact accounting | DOC_FIXED | R0: 1 R0 checkpoint + 1 shared R0–R2 plan; global unique corpus 130 |
+| DOC-06 (AUD-06) | Git persistence of new docs | HOLD | Generated docs remain untracked; use explicit scope review before staging/committing |
+| DOC-07 (AUD-07) | Template escaping and date metadata | DOC_FIXED | Placeholders rendered as literal code; date and timezone explicitly distinguished |
+| READY-01 | Code syntax inventory | PASS_STATIC_ONLY | 1016/1016 Git-tracked Python files parsed via ast.parse |
+| READY-02 | Focused R9-H race check | PASS_SCOPED_ONLY | Windows venv: 1 passed in 18.96s; remaining SQLite races and PostgreSQL parity NOT_RUN |
+| READY-03 | R14 architecture meta-check | PASS_SCOPED_ONLY | Windows venv: 1 passed in 1.26s; this does NOT execute 13 real fault boundaries |
+| READY-04 | Full CI, restart, multiworker, PostgreSQL | HOLD / NOT_RUN | No fresh exact-HEAD CI or real composed backend proof |
+| READY-05 | Project development readiness report | COMPLETED_SCOPED_AUDIT | See linked audit; not a full security/release certification |
+| PRECOMMIT-01 | Checkpoint-only Git diff and dependency closure | PASS_LOCAL / COMMIT_PENDING | Replaced two out-of-scope links; 25-file candidate closure has zero uncommitted Markdown targets; exact manifest audit pending final commit |
+
+## 4. History (non-destructive)
+
+| Date | Event | Outcome |
+|---|---|---|
+| 2026-11-16 | Initial checkpoint system and R14 reconciliation created | Historical R14-E HOLD retained; reports uncommitted |
+| 2026-11-16 | Navigation-only R14→R0 normalization | 130 sources linked; semantic audit found AUD-01..AUD-07 |
+| 2026-11-16 | Evidence normalization and test audit | Full source-line register, roadmap gates and historical/fresh separation |
+| 2026-11-16 | Windows current-HEAD focused tests | One R9-H selector and one R14 architecture selector passed; comprehensive gates remain HOLD |
+| 2026-11-16 | Development readiness inspection | Static code, CI, dependency and Git scope reviewed; production exit not certified |
+| 2026-11-16 | Precommit checkpoint scope review | Initial 31 transitive uncommitted dependencies traced; two direct links changed to deferred references, candidate-only link closure PASS; old staged work preserved |
+
+## 5. Next handoff and gates
+
+**Current commit gate:** checkpoint-only link closure PASS; use a temporary isolated Git index to prevent the five unrelated staged history renames from joining the checkpoint commit. Independent audit required before committing the separate older documentation wave.
+
+1. **P1:** Review and explicitly stage only documentation files after verifying all pre-existing changes. Do not blanket-stage unrelated work.
+2. **P1:** Revalidate #409 through full SQLite race matrix plus PostgreSQL Task/ResumeClaim parity, negative rollback and multiworker race evidence.
+3. **P1:** Compose real server SQL restart + Agent HITL + K1/K2, prove safety and run Linux/Windows Architecture at exact approved HEAD.
+4. **P1:** Independent review of current source/code/test/security evidence; record Owner decisions for production implementation and integration.
+5. **P2:** For each new feature slice, open a dedicated checkpoint with source baseline, RED-first tests, real-world evidence, risk and rollback.
+
+## 6. Documents
+
+- [Checkpoint standards](docs/checkpoints/README.md)
+- [R14→R0 evidence index](docs/checkpoints/tracks/AE_CHECKPOINT_INDEX.md)
+- [R14 current reconciliation](docs/checkpoints/current/AE_R14_HEAD_RECONCILIATION_858004FA.md)
+- [Project development readiness audit](docs/checkpoints/current/PROJECT_DEVELOPMENT_READINESS_AUDIT_858004FA.md)
+- [Documentation remediation and independent audit](docs/checkpoints/current/DOCUMENTATION_REMEDIATION_AUDIT_858004FA.md)
+- [Checkpoint verifier](docs/checkpoints/verify_checkpoint_docs.py)
+- [Checkpoint-only precommit manifest](docs/checkpoints/current/CHECKPOINT_PRECOMMIT_MANIFEST_858004FA.md)
+- Deferred documentation reference: `docs/PROJECT_DOCUMENTATION_INDEX.md` (maintained in a separate documentation integration; not a dependency of checkpoint-only commit).
+
+**Last change:** 2026-11-16; documentation-only audit, no commit, no production modification.
