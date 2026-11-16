@@ -41,6 +41,7 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | READY-05 | Project development readiness report | COMPLETED_SCOPED_AUDIT | See linked audit; not a full security/release certification |
 | PRECOMMIT-01 | Checkpoint-only Git diff and dependency closure | COMMITTED / VERIFIED | Fixed two links; checkpoint commit 220638da (25 paths), previous-doc integration ab3d3ca (32 paths); snapshot validator RED then GREEN on new HEAD |
 | AUDIT-REPO-01 | Repository audit and priority selection | AUDIT_COMPLETE / NO_FIX | Branch audit/repo-readiness-20261116; P1 priority R14-PG-01 real PostgreSQL Task/ResumeClaim parity; full R9-H matrix timeout |
+| R14-PG-01 | RED-first PostgreSQL Task/ResumeClaim parity candidate | TEST_HARNESS_PASS / REAL_PG_HOLD | Candidate audit/r14-pg01-red-first; 10 admission/dialect PASS, 5 PG SKIP, 2 SQLite regression PASS; no production source changed |
 
 ## 4. History (non-destructive)
 
@@ -55,12 +56,13 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | 2026-11-16 | Precommit checkpoint scope review | Initial 31 dependencies traced; two direct links repaired, closure PASS; checkpoint and previous docs committed separately via isolated indexes |
 | 2026-11-16 | Main cleanup and branch handoff | Three local commits 220638da, ab3d3ca, 6a542f45; clean main; audit/repo-readiness-20261116 opened; no push |
 | 2026-11-16 | Scoped code/recovery audit | AST 1018 PASS, R14 architecture 6 PASS, R14-D E2E 1 PASS, focused R9-H 1 PASS; full 24-test job timed out, real PostgreSQL still NOT_RUN |
+| 2026-11-16 | R14-PG-01 RED-first candidate | Initial safety guard RED (NameError), then 10 PASS. Five real PostgreSQL tests SKIP due absent isolated PG and driver; SQLite comparator 2 PASS. Runtime code untouched |
 
 ## 5. Next handoff and gates
 
 **Documentation cleanup evidence:** separate isolated-index commits: `220638da2e222a8588f4cd4739f7316ea28c97e3` (checkpoint) and `ab3d3ca2ab44aef77afa02d819591f4fe1dd328d` (previous documents). Historical inventory is pinned to `858004fa`; documentation commits do not re-certify R14. Main status was confirmed clean before branching.
 
-1. **P1 — NEXT PROPOSED SLICE:** R14-PG-01 RED-first real PostgreSQL Task/ResumeClaim race parity, isolated test database and scoped implementation approval. No production source fix started.
+1. **P1 — CURRENT HOLD:** R14-PG-01 test harness implemented; provision explicitly approved ephemeral local PostgreSQL database and asyncpg, run five real PG scenarios, record transaction evidence. No runtime fix without reproduced RED.
 2. **P1:** Revalidate #409 through full SQLite race matrix plus PostgreSQL Task/ResumeClaim parity, negative rollback and multiworker race evidence.
 3. **P1:** Compose real server SQL restart + Agent HITL + K1/K2, prove safety and run Linux/Windows Architecture at exact approved HEAD.
 4. **P1:** Independent review of current source/code/test/security evidence; record Owner decisions for production implementation and integration.
@@ -78,5 +80,6 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - Project Documentation Index: `docs/PROJECT_DOCUMENTATION_INDEX.md` (integrated separately in ab3d3ca; intentionally a non-clickable checkpoint-only reference).
 
 - [Repository audit and development priority](docs/checkpoints/current/REPO_AUDIT_PRIORITIES_6A542F45.md)
+- [R14-PG-01 test-first checkpoint](docs/checkpoints/current/AE_R14_PG01_RED_FIRST_426E3627.md)
 
 **Last change:** 2026-11-16; audit-branch documentation-only update; production code unchanged.

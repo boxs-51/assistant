@@ -1,0 +1,56 @@
+# AE-R14-PG-01 — PostgreSQL Task/ResumeClaim RED-first candidate
+
+**Date / timezone:** 2026-11-16 / Asia/Ho_Chi_Minh (date only)
+**Branch:** audit/r14-pg01-red-first
+**Source baseline:** 426e3627aaa98d070ecb2cd7e255538a92b682fe
+**Status:** TEST_HARNESS_PASS / REAL_POSTGRESQL_HOLD / NO_PRODUCTION_FIX
+**Authorization:** User-approved R14-PG-01 test development on candidate. Main merge, deployment, release and any production database access are outside the granted scope.
+
+## 1. Root-cause trace and reuse
+
+The gateway events_router invokes DurableAgentStore.get_or_create_resume_claim. Its locator UoW determines Task lineage; an authoritative writer UoW locks the Task and checks durable claim state. MultiAgentCoordinator uses terminalize_legacy_task_and_reject_resume_claims for production DurableAgentStore. That method CAS-terminalizes Task and CAS-rejects CREATED claims within one UoW. AgentRepository uses with_for_update on row locks, whose SQL semantics differ between PostgreSQL and SQLite. ADOPT is owned by TaskBudgetService.
+
+The new test file, se/tests/integration/test_r14_pg01_postgres_races.py, reuses R7, R8, R9-H fixtures and existing production repositories/services without adding a duplicate persistence implementation or production fault hook.
+
+## 2. Strict isolated-backend gate
+
+- The inspected Windows Host has no PostgreSQL service/CLI, Docker/Podman, Python asyncpg driver or explicitly configured test DSN.
+- Test opt-in requires R14_PG01_TEST_ENABLED=1 plus R14_PG01_TEST_DSN for the PostgreSQL asyncpg dialect.
+- Only localhost, 127.0.0.1 and ::1 are permitted; database name must start with r14_pg01_ and have a nontrivial suffix; URL query parameters are refused.
+- Before creating test tables, the test checks that the public schema contains zero existing tables. It drops test-created metadata at cleanup. Never provide a production/shared DB, even if its name passes the guard.
+- No credentials were exposed in audit logs. Missing PostgreSQL yields an explicit test skip, not a SQLite substitute.
+
+## 3. RED-first and local evidence
+
+| Gate | Evidence | Result | Limits |
+|---|---|---|---|
+| Test safety RED | First guard test invoked missing URL validator | FAIL: NameError | Harness RED only; not a runtime defect |
+| Test safety GREEN | Implemented URL admission and dialect assertions | 10 PASS | Local static/backend safety checks |
+| PostgreSQL oracles | Same test module | 5 SKIP / NOT_RUN | No isolated backend or asyncpg |
+| SQLite R9-H comparison | Existing CREATE-vs-terminal and adopt_scans_first selectors | 2 PASS in 24.13s | Real SQLite, not PostgreSQL |
+| SQL dialect evidence | Compiled with_for_update | SQLite emits no FOR UPDATE; PostgreSQL emits FOR UPDATE | Compilation is not a PostgreSQL transaction execution |
+| Production code modifications | se/src, cl, tools | NONE | No bug proven |
+
+Run command for new tests (project venv): python -B -m pytest -q -p no:cacheprovider se/tests/integration/test_r14_pg01_postgres_races.py.
+Result: 10 passed, 5 skipped in 1.41s (exit 0, skip reason: no explicit isolated PG).
+SQLite comparison: 2 passed in 24.13s (exit 0).
+
+## 4. PostgreSQL gate matrix
+
+| Scenario | State | Required proof |
+|---|---|---|
+| CREATED replay and late claim after terminal | NOT_RUN | REJECTED, no actionable CREATED |
+| Concurrent CREATE vs terminal | NOT_RUN | Task terminal and claim absent/rejected |
+| Forced claim CAS conflict rollback | NOT_RUN | Task remains WAITING and claim CREATED if whole transaction rolls back |
+| CONSUME after terminal | NOT_RUN | TASK_RESOLVED rejection, no resurrection |
+| ADOPT vs CREATE | NOT_RUN | One terminal winner; no orphan CREATED |
+| Real multiworker SQL lock/restart + HITL/K1/K2 | NOT_RUN | Separate composed test evidence |
+| Full CI, independent R14 exit | NOT_RUN | Exact SHA/job receipts and reviewer |
+
+**Decision:** Real PostgreSQL parity is HOLD. No runtime fix is justified yet. Next action: provide a dedicated empty local PostgreSQL test DB and asyncpg in an explicitly authorized test environment; rerun all five tests, then diagnose RED at repository/UoW/caller level before changing production source. Do not merge candidate to main while these gates are HOLD.
+
+## 5. Related artifacts
+
+- [Repository priority audit](REPO_AUDIT_PRIORITIES_6A542F45.md)
+- [R14 current reconciliation](AE_R14_HEAD_RECONCILIATION_858004FA.md)
+- [Root work ledger](../../../CHECK_POINT_ACTION.md)
