@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from importlib.util import find_spec
 import asyncio
+import hashlib
 import os
 import re
 
@@ -83,6 +84,8 @@ def _validate_pg01_url(raw):
         raise ValueError("PostgreSQL asyncpg driver is required")
     if (url.host or "").lower() not in {"localhost", "127.0.0.1", "::1"}:
         raise ValueError("PostgreSQL test must use a loopback host")
+    if url.port is None or not 55000 <= url.port <= 55999:
+        raise ValueError("PostgreSQL test requires a dedicated port 55000-55999")
     if not re.fullmatch(r"r14_pg01_[a-z0-9_]{6,}", url.database or ""):
         raise ValueError("PostgreSQL test database must be explicitly dedicated")
     if url.query:
@@ -104,74 +107,131 @@ def _require_test_dsn():
     return url
 
 
+
+def _validate_pg01_role(
+    *, role: str, database_owner: str, superuser: bool,
+    createdb: bool, createrole: bool, replication: bool, bypassrls: bool,
+) -> None:
+    dedicated = bool(re.fullmatch(r"r14_pg01_[a-z0-9_]{6,}", role or ""))
+    if (not dedicated or database_owner != role or
+            any((superuser, createdb, createrole, replication, bypassrls))):
+        raise ValueError("PG01 requires an isolated PostgreSQL role owning "
+                         "the test DB with no elevated privileges")
+
+
+def _pg01_advisory_key(database: str) -> int:
+    if not re.fullmatch(r"r14_pg01_[a-z0-9_]{6,}", database):
+        raise ValueError("PG01 advisory lock requires a dedicated database")
+    digest = hashlib.sha256(("r14_pg01_exclusive/" + database).encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+@asynccontextmanager
+async def _exclusive_pg01_lock(engine, database: str):
+    lock_id = _pg01_advisory_key(database)
+    async with engine.connect() as connection:
+        acquired = bool((await connection.execute(
+            text("SELECT pg_try_advisory_lock(:lock_id)"),
+            {"lock_id": lock_id},
+        )).scalar_one())
+        await connection.commit()
+        if not acquired:
+            pytest.fail("PG01 concurrent runner owns this test database; DDL refused")
+        try:
+            yield
+        finally:
+            released = bool((await connection.execute(
+                text("SELECT pg_advisory_unlock(:lock_id)"),
+                {"lock_id": lock_id},
+            )).scalar_one())
+            await connection.commit()
+            if not released:
+                pytest.fail("PG01 advisory lock ownership was lost")
+
+
+
+
 @asynccontextmanager
 async def _postgres_store():
     url = _require_test_dsn()
     engine = create_async_engine(url, pool_pre_ping=True,
         connect_args={"server_settings": {"statement_timeout": "20000",
                                          "lock_timeout": "5000"}})
-    created = False
-    tables = _pg01_tables()
     try:
-        async with engine.begin() as connection:
-            current_name = (await connection.execute(
-                text("SELECT current_database()")
-            )).scalar_one()
-            if current_name != url.database:
-                pytest.fail("PG01 actual database name differs from test DSN")
-            server_ip = (await connection.execute(
-                text("SELECT host(inet_server_addr())")
-            )).scalar_one()
-            if server_ip not in ("127.0.0.1", "::1"):
-                pytest.fail("PG01 actual server is not loopback; DDL refused")
-            is_superuser = (await connection.execute(text(
-                "SELECT rolsuper FROM pg_catalog.pg_roles "
-                "WHERE rolname = current_user"
-            ))).scalar_one()
-            if is_superuser:
-                pytest.fail("PG01 refuses a PostgreSQL superuser")
-            # pg_tables alone misses views, sequences, custom schemas, types
-            # and functions. Refuse any pre-existing user-owned database object.
-            occupied = (await connection.execute(text(
-                "SELECT "
-                "(SELECT count(*) FROM pg_catalog.pg_class c "
-                " JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
-                " WHERE n.nspname='public') + "
-                "(SELECT count(*) FROM pg_catalog.pg_proc p "
-                " JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
-                " WHERE n.nspname='public') + "
-                "(SELECT count(*) FROM pg_catalog.pg_type t "
-                " JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace "
-                " WHERE n.nspname='public' AND t.typtype IN ('e','d','r','m')) + "
-                "(SELECT count(*) FROM pg_catalog.pg_extension "
-                " WHERE extname <> 'plpgsql') + "
-                "(SELECT count(*) FROM pg_catalog.pg_namespace n "
-                " WHERE n.nspname NOT IN "
-                " ('public','pg_catalog','information_schema') "
-                " AND n.nspname NOT LIKE 'pg_temp_%' "
-                " AND n.nspname NOT LIKE 'pg_toast%')"
-            ))).scalar_one()
-            if occupied:
-                pytest.fail("PG01 database contains existing objects; DDL refused")
-            await connection.run_sync(
-                lambda sync_conn: Base.metadata.create_all(
-                    sync_conn, tables=tables
-                )
-            )
-        created = True  # Transactional DDL committed, and only test tables.
-        sessions = async_sessionmaker(engine, expire_on_commit=False)
-        factory = lambda: _Uow(sessions)
-        yield sessions, factory, DurableAgentStore(factory)
-    finally:
-        if created:
-            async with engine.begin() as connection:
-                await connection.run_sync(
-                    lambda sync_conn: Base.metadata.drop_all(
-                        sync_conn, tables=tables
+        async with _exclusive_pg01_lock(engine, url.database):
+            created = False
+            tables = _pg01_tables()
+            try:
+                async with engine.begin() as connection:
+                    current_name = (await connection.execute(
+                        text("SELECT current_database()")
+                    )).scalar_one()
+                    if current_name != url.database:
+                        pytest.fail("PG01 actual database name differs from test DSN")
+                    server_ip = (await connection.execute(
+                        text("SELECT host(inet_server_addr())")
+                    )).scalar_one()
+                    if server_ip not in ("127.0.0.1", "::1"):
+                        pytest.fail("PG01 actual server is not loopback; DDL refused")
+                    role_row = (await connection.execute(text(
+                        "SELECT current_user, pg_get_userbyid(d.datdba), "
+                        "r.rolsuper, r.rolcreatedb, r.rolcreaterole, "
+                        "r.rolreplication, r.rolbypassrls "
+                        "FROM pg_catalog.pg_database d "
+                        "JOIN pg_catalog.pg_roles r ON r.rolname = current_user "
+                        "WHERE d.datname = current_database()"
+                    ))).one()
+                    try:
+                        _validate_pg01_role(
+                            role=role_row[0], database_owner=role_row[1],
+                            superuser=role_row[2], createdb=role_row[3],
+                            createrole=role_row[4], replication=role_row[5],
+                            bypassrls=role_row[6],
+                        )
+                    except ValueError as exc:
+                        pytest.fail(str(exc))
+                    # pg_tables alone misses views, sequences, custom schemas, types
+                    # and functions. Refuse any pre-existing user-owned database object.
+                    occupied = (await connection.execute(text(
+                        "SELECT "
+                        "(SELECT count(*) FROM pg_catalog.pg_class c "
+                        " JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                        " WHERE n.nspname='public') + "
+                        "(SELECT count(*) FROM pg_catalog.pg_proc p "
+                        " JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+                        " WHERE n.nspname='public') + "
+                        "(SELECT count(*) FROM pg_catalog.pg_type t "
+                        " JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace "
+                        " WHERE n.nspname='public' AND t.typtype IN ('e','d','r','m')) + "
+                        "(SELECT count(*) FROM pg_catalog.pg_extension "
+                        " WHERE extname <> 'plpgsql') + "
+                        "(SELECT count(*) FROM pg_catalog.pg_namespace n "
+                        " WHERE n.nspname NOT IN "
+                        " ('public','pg_catalog','information_schema') "
+                        " AND n.nspname NOT LIKE 'pg_temp_%' "
+                        " AND n.nspname NOT LIKE 'pg_toast%')"
+                    ))).scalar_one()
+                    if occupied:
+                        pytest.fail("PG01 database contains existing objects; DDL refused")
+                    await connection.run_sync(
+                        lambda sync_conn: Base.metadata.create_all(
+                            sync_conn, tables=tables
+                        )
                     )
-                )
+                created = True  # Transactional DDL committed, and only test tables.
+                sessions = async_sessionmaker(engine, expire_on_commit=False)
+                factory = lambda: _Uow(sessions)
+                yield sessions, factory, DurableAgentStore(factory)
+            finally:
+                if created:
+                    async with engine.begin() as connection:
+                        await connection.run_sync(
+                            lambda sync_conn: Base.metadata.drop_all(
+                                sync_conn, tables=tables
+                            )
+                        )
+    finally:
         await engine.dispose()
-
 
 def test_pg01_guard_rejects_non_postgresql_uri():
     with pytest.raises(ValueError, match="PostgreSQL"):
@@ -526,3 +586,109 @@ def test_pg01_ci_required_backend_cannot_silently_skip(monkeypatch):
         _require_test_dsn()
     assert type(error.value).__name__ == "Failed"
     assert "REQUIRE_BACKEND" in str(error.value)
+
+
+def test_pg01_advisory_lock_key_deterministic_and_name_scoped():
+    first = _pg01_advisory_key("r14_pg01_isolated")
+    assert isinstance(first, int)
+    assert -(2 ** 63) <= first < 2 ** 63
+    assert first == _pg01_advisory_key("r14_pg01_isolated")
+    assert first != _pg01_advisory_key("r14_pg01_separate")
+    with pytest.raises(ValueError, match="dedicated"):
+        _pg01_advisory_key("postgres")
+
+
+@pytest.mark.parametrize("dsn", (
+    "postgresql+asyncpg://tester@localhost/r14_pg01_isolated",
+    "postgresql+asyncpg://tester@localhost:5432/r14_pg01_isolated",
+))
+def test_pg01_rejects_default_or_unspecified_postgresql_port(dsn):
+    with pytest.raises(ValueError, match="dedicated port"):
+        _validate_pg01_url(dsn)
+
+
+@pytest.mark.asyncio
+async def test_pg01_advisory_lock_brackets_setup_and_cleanup():
+    from types import SimpleNamespace
+
+    events = []
+
+    class FakeConnection:
+        async def execute(self, statement, parameters):
+            assert isinstance(parameters["lock_id"], int)
+            sql = str(statement)
+            if "pg_try_advisory_lock" in sql:
+                events.append("lock")
+            elif "pg_advisory_unlock" in sql:
+                events.append("unlock")
+            else:
+                raise AssertionError("unexpected SQL")
+            return SimpleNamespace(scalar_one=lambda: True)
+
+        async def commit(self):
+            events.append("commit")
+
+    class FakeEngine:
+        @asynccontextmanager
+        async def connect(self):
+            yield FakeConnection()
+
+    async with _exclusive_pg01_lock(FakeEngine(), "r14_pg01_isolated"):
+        events.append("test_body_and_cleanup")
+
+    assert events == [
+        "lock", "commit", "test_body_and_cleanup", "unlock", "commit",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_pg01_advisory_lock_fails_closed_when_already_owned():
+    from types import SimpleNamespace
+
+    events = []
+
+    class BusyConnection:
+        async def execute(self, statement, parameters):
+            events.append(str(statement))
+            return SimpleNamespace(scalar_one=lambda: False)
+
+        async def commit(self):
+            events.append("commit")
+
+    class BusyEngine:
+        @asynccontextmanager
+        async def connect(self):
+            yield BusyConnection()
+
+    with pytest.raises(pytest.fail.Exception, match="concurrent runner"):
+        async with _exclusive_pg01_lock(BusyEngine(), "r14_pg01_isolated"):
+            pytest.fail("must not enter with concurrent runner")
+    assert sum("pg_try_advisory_lock" in event for event in events) == 1
+    assert not any("pg_advisory_unlock" in event for event in events)
+
+
+@pytest.mark.parametrize("override", (
+    {"role": "another_user"},
+    {"superuser": True},
+    {"createdb": True},
+    {"createrole": True},
+    {"replication": True},
+    {"bypassrls": True},
+))
+def test_pg01_rejects_nonowner_or_privileged_roles(override):
+    role = dict(
+        role="r14_pg01_runner", database_owner="r14_pg01_runner",
+        superuser=False, createdb=False, createrole=False,
+        replication=False, bypassrls=False,
+    )
+    role.update(override)
+    with pytest.raises(ValueError, match="isolated PostgreSQL role"):
+        _validate_pg01_role(**role)
+
+
+def test_pg01_accepts_dedicated_nonprivileged_database_owner():
+    _validate_pg01_role(
+        role="r14_pg01_runner", database_owner="r14_pg01_runner",
+        superuser=False, createdb=False, createrole=False,
+        replication=False, bypassrls=False,
+    )

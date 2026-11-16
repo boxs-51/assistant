@@ -83,3 +83,19 @@ PostgreSQL DDL syntax: **24/24** whitelisted CREATE TABLE statements compiled. T
 **Revalidated locally:** 12 PASS / 6 SKIP (explicit no PostgreSQL backend). The six gated cases include two ADOPT orderings. No production source modified, no PostgreSQL parity certified.
 
 **Next gate:** Explicit dedicated empty LOCAL PostgreSQL database, non-superuser role and asyncpg, then run R14_PG01_REQUIRE_BACKEND=1 plus R14_PG01_TEST_ENABLED=1, capture complete transaction and lock receipts, verify zero skips, then audit before any production fix. R14 final exit remains HOLD.
+
+
+## 8. Local PostgreSQL readiness, exclusive fixture and bounded-host gate
+
+**Preparation base:** e1b56223f19f443f751b255484267eccb24c88f3. This extension does not modify production runtime, Main, system packages or a real database.
+
+- Fresh Host inventory: PostgreSQL pg_ctl/initdb/psql, service, Docker/Podman, asyncpg and opted-in test DSN are unavailable. No usable WSL distribution was identified. Winget is available but no package or driver installation was authorized or performed.
+- New read-only tool: [r14_pg01_preflight.py](../../../tools/r14_pg01_preflight.py). It reports only gate booleans and names; it does NOT print DSN/passwords, connect or execute DDL. Report-only returned HOLD (exit 0); --strict returned HOLD (exit 2), by design.
+- Added test-runner isolation: PostgreSQL DSN must use a dedicated explicit loopback TCP port 55000–55999; default/unspecified port rejected. A session-level PG advisory lock excludes concurrent runners using the same named DB throughout the test and cleanup, without changing production code.
+- Added database role gate: current role must own the exact dedicated test DB and have no superuser, createdb, createrole, replication or bypassrls privileges. These SQL authority checks have not been exercised against a live server.
+- Continued bounded table scope (24 models), empty DB inspection and deterministic ADOPT scan-first barrier.
+- New offline negative tests RED first for unsafe default port and missing advisory-key implementation; GREEN after repairs. Additional role/lock lifecycle and preflight tests passed.
+- Local test receipt: project-venv pytest on the PG01 integration plus preflight architecture modules = **28 passed, 6 skipped** (PostgreSQL cases NOT_RUN). No PostgreSQL PASS claimed.
+- [Windows isolated PostgreSQL runbook](AE_R14_PG01_LOCAL_POSTGRES_RUNBOOK.md) lists the authority, isolated cluster/role/secret requirements, exact selectors, evidence and rollback.
+
+**Status:** LOCAL_PREFLIGHT_PASS / REAL_POSTGRESQL_NOT_AVAILABLE / SIX_E2E_HOLD. A newly installed service, package modification, secret injection, database creation or real PG run requires explicitly authorized scope and a verified temporary local backend. Main and R14 production exit remain HOLD.
