@@ -3,7 +3,7 @@
 **Date / timezone:** 2026-11-16 / Asia/Ho_Chi_Minh (date only)
 **Branch:** audit/r14-pg01-red-first
 **Source baseline:** 426e3627aaa98d070ecb2cd7e255538a92b682fe
-**Status:** TEST_HARNESS_PASS / REAL_POSTGRESQL_HOLD / NO_PRODUCTION_FIX
+**Status (updated 2026-11-17):** REAL_POSTGRESQL_SCOPED_PASS / COMPOSED_RESTART_HOLD / RUNTIME_UNCHANGED
 **Authorization:** User-approved R14-PG-01 test development on candidate. Main merge, deployment, release and any production database access are outside the granted scope.
 
 ## 1. Root-cause trace and reuse
@@ -99,3 +99,13 @@ PostgreSQL DDL syntax: **24/24** whitelisted CREATE TABLE statements compiled. T
 - [Windows isolated PostgreSQL runbook](AE_R14_PG01_LOCAL_POSTGRES_RUNBOOK.md) lists the authority, isolated cluster/role/secret requirements, exact selectors, evidence and rollback.
 
 **Status:** LOCAL_PREFLIGHT_PASS / REAL_POSTGRESQL_NOT_AVAILABLE / SIX_E2E_HOLD. A newly installed service, package modification, secret injection, database creation or real PG run requires explicitly authorized scope and a verified temporary local backend. Main and R14 production exit remain HOLD.
+
+## 9. Real PostgreSQL execution — 2026-11-17
+
+The previous six NOT_RUN items in sections 3-8 are **historical**. After the user's explicit direction to test directly in this development repo, PostgreSQL 18.7 was staged under ignored .test-runtime and asyncpg 0.31.0 installed only in E:\assistant\venv. No Windows service or Main change.
+
+- Real-backend RED: four foreign-key errors from an unordered inherited SQLite seed fixture, plus one local skip expectation under REQUIRED_BACKEND. Fixed only test setup with parent-first flush and scoped environment monkeypatch.
+- Green: first real PG run 30/30 PASS, 0 SKIP; independent fresh PG cluster rerun 30/30 PASS, 0 SKIP; three impacted SQLite R9-H selectors PASS.
+- Cleanup: 90-second stop threshold, independent pg_ctl status confirms stopped, port free, test database folder and original ZIP removed. Portable binaries kept ignored for future development.
+- **Current PG01 gate:** PASS_SCOPED_REAL_PG; no runtime source fix. Full SQL restart + HITL + K1/K2 composition still NOT_RUN, separate R14 exit HOLD.
+- [Detailed redacted evidence and exact versions](AE_R14_PG01_REAL_PG_20261117.md).

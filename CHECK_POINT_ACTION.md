@@ -41,7 +41,7 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | READY-05 | Project development readiness report | COMPLETED_SCOPED_AUDIT | See linked audit; not a full security/release certification |
 | PRECOMMIT-01 | Checkpoint-only Git diff and dependency closure | COMMITTED / VERIFIED | Fixed two links; checkpoint commit 220638da (25 paths), previous-doc integration ab3d3ca (32 paths); snapshot validator RED then GREEN on new HEAD |
 | AUDIT-REPO-01 | Repository audit and priority selection | AUDIT_COMPLETE / NO_FIX | Branch audit/repo-readiness-20261116; P1 priority R14-PG-01 real PostgreSQL Task/ResumeClaim parity; full R9-H matrix timeout |
-| R14-PG-01 | RED-first PostgreSQL Task/ResumeClaim parity candidate | LOCAL_PREFLIGHT_PASS / PG_HOLD | Advisory exclusivity, dedicated high port, owner/role gates, read-only preflight; 28 local PASS, 6 PG SKIP; production runtime unchanged |
+| R14-PG-01 | RED-first PostgreSQL Task/ResumeClaim parity candidate | REAL_PG_SCOPED_PASS / COMPOSED_HOLD | PostgreSQL 18.7 on localhost in project venv: 30/30 PASS twice, 0 SKIP; SQLite R9-H 3 PASS; stopped/cleaned; no runtime change |
 
 ## 4. History (non-destructive)
 
@@ -59,12 +59,13 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | 2026-11-16 | R14-PG-01 RED-first candidate | Initial safety guard RED (NameError), then 10 PASS. Five real PostgreSQL tests SKIP due absent isolated PG and driver; SQLite comparator 2 PASS. Runtime code untouched |
 | 2026-11-16 | Independent PG01 test-harness audit | RED-first DDL scope and CI-required-backend guards corrected; deterministic ADOPT scan barrier added; 12 local PASS, 6 real PG SKIP; no source fix |
 | 2026-11-16 | PG01 local backend preparation | No service/CLI/asyncpg. Added read-only preflight, exclusive advisory lock, dedicated port, limited DB owner role; 28 local PASS, 6 PG SKIP, strict readiness exit 2; no install |
+| 2026-11-17 | Real PostgreSQL PG01 direct repo tests | E:\assistant\venv + asyncpg 0.31, portable PostgreSQL 18.7; RED 5 fixture/setup failures then 30/30 PASS twice with 0 SKIP; 3 SQLite R9-H PASS; server stopped and test DB/archive cleaned |
 
 ## 5. Next handoff and gates
 
 **Documentation cleanup evidence:** separate isolated-index commits: `220638da2e222a8588f4cd4739f7316ea28c97e3` (checkpoint) and `ab3d3ca2ab44aef77afa02d819591f4fe1dd328d` (previous documents). Historical inventory is pinned to `858004fa`; documentation commits do not re-certify R14. Main status was confirmed clean before branching.
 
-1. **P1 CURRENT HOLD:** R14-PG-01 test harness hardened. Provision an authorized isolated local PostgreSQL database and asyncpg, run all six PostgreSQL scenarios, then investigate any RED before a runtime fix.
+1. **P1 — NEXT SLICE:** PG01 real PostgreSQL six-scenario suite PASS; independently review PG01 evidence and prepare R14-COMP-02 SQL restart + multiworker + HITL + K1/K2 with RED-first tests. Full R14 exit is still HOLD.
 2. **P1:** Revalidate #409 through full SQLite race matrix plus PostgreSQL Task/ResumeClaim parity, negative rollback and multiworker race evidence.
 3. **P1:** Compose real server SQL restart + Agent HITL + K1/K2, prove safety and run Linux/Windows Architecture at exact approved HEAD.
 4. **P1:** Independent review of current source/code/test/security evidence; record Owner decisions for production implementation and integration.
@@ -84,6 +85,7 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - [Repository audit and development priority](docs/checkpoints/current/REPO_AUDIT_PRIORITIES_6A542F45.md)
 - [R14-PG-01 test-first checkpoint](docs/checkpoints/current/AE_R14_PG01_RED_FIRST_426E3627.md)
 - [R14-PG-01 Windows isolated PostgreSQL runbook](docs/checkpoints/current/AE_R14_PG01_LOCAL_POSTGRES_RUNBOOK.md)
+- [R14-PG-01 real PostgreSQL receipts, RED to GREEN](docs/checkpoints/current/AE_R14_PG01_REAL_PG_20261117.md)
 - Read-only environment preflight: tools/r14_pg01_preflight.py (project venv, --strict).
 
-**Last change:** 2026-11-16; R14-PG-01 isolated-backend preparation on candidate; no Host software installed or production source changed.
+**Last change:** 2026-11-17; scoped real PostgreSQL PG01 PASS on development candidate; no Main merge, no runtime implementation change.

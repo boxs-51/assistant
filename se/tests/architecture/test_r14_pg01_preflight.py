@@ -65,3 +65,22 @@ def test_preflight_strict_has_distinct_nonzero_exit(monkeypatch, capsys):
     assert preflight.main(["--strict"]) == 2
     output = capsys.readouterr().out
     assert '"status": "HOLD"' in output
+
+
+def test_preflight_dsn_parsing_does_not_import_integration_suite(monkeypatch):
+    import builtins
+    original = builtins.__import__
+    def forbid_test_module(name, *args, **kwargs):
+        if name.startswith("se.tests.integration.test_r14_pg01_postgres_races"):
+            raise AssertionError("preflight must not import heavy integration module")
+        return original(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, "__import__", forbid_test_module)
+    outcome = preflight.assess_readiness(
+        {"R14_PG01_TEST_ENABLED": "1",
+         "R14_PG01_REQUIRE_BACKEND": "1",
+         "R14_PG01_TEST_DSN":
+             "postgresql+asyncpg://runner@127.0.0.1:55432/r14_pg01_isolated"},
+        driver_present=True,
+        binaries={"pg_ctl": True, "initdb": True, "psql": True},
+    )
+    assert outcome["status"] == "READY_FOR_LOCAL_ATTESTATION"

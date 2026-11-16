@@ -996,7 +996,7 @@ from se.tests.integration.test_r7_f_resume_claim_atomicity import (
 )
 
 
-async def _r9_h_e1_seed_sqlite_waiting(sessions, factory, store, *, task_id):
+async def _r9_h_e1_seed_sqlite_waiting(sessions, factory, store, *, task_id, enforce_foreign_keys=False):
     """Persist authentic R7 checkpoint, ordered iteration, R6 and SQL Task.
 
     task_id=None is the canonical Task-less comparison. A non-None task_id
@@ -1042,6 +1042,10 @@ async def _r9_h_e1_seed_sqlite_waiting(sessions, factory, store, *, task_id):
                 context_state={"request_id": "request-r9-h-e1"},
             )
         )
+        if enforce_foreign_keys:
+            # PostgreSQL enforces execution_id FK at INSERT time. Flush the
+            # parent first; SQLite R9-H baseline keeps its old default path.
+            await uow.session.flush()
         iteration_id = "r9-h-e1-iteration-1"
         uow.session.add(
             AgentIterationRecord(
@@ -1053,6 +1057,9 @@ async def _r9_h_e1_seed_sqlite_waiting(sessions, factory, store, *, task_id):
                 transcript=prefix,
             )
         )
+        if enforce_foreign_keys:
+            # Tool calls reference both Execution and Iteration.
+            await uow.session.flush()
         uow.session.add(
             AgentToolCallRecord(
                 id="r9-h-e1-tool-call",

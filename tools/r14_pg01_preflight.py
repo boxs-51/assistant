@@ -9,7 +9,28 @@ import argparse
 import importlib.util
 import json
 import os
+import re
+from sqlalchemy.engine import make_url
 import shutil
+
+
+def _validate_pg01_url(raw):
+    """Shared admission policy for preflight and the live PG01 fixture."""
+    try:
+        url = make_url(raw)
+    except Exception as exc:
+        raise ValueError("PostgreSQL test URL is invalid") from exc
+    if url.drivername != "postgresql+asyncpg":
+        raise ValueError("PostgreSQL asyncpg driver is required")
+    if (url.host or "").lower() not in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError("PostgreSQL test must use a loopback host")
+    if url.port is None or not 55000 <= url.port <= 55999:
+        raise ValueError("PostgreSQL test requires a dedicated port 55000-55999")
+    if not re.fullmatch(r"r14_pg01_[a-z0-9_]{6,}", url.database or ""):
+        raise ValueError("PostgreSQL test database must be explicitly dedicated")
+    if url.query:
+        raise ValueError("PostgreSQL test URL query options are not allowed")
+    return url
 
 
 def assess_readiness(env=None, *, driver_present=None, binaries=None):
@@ -26,10 +47,7 @@ def assess_readiness(env=None, *, driver_present=None, binaries=None):
     raw_dsn = env.get("R14_PG01_TEST_DSN", "")
     valid_dsn = False
     if raw_dsn:
-        # Reuse the exact fixture parser instead of a second DSN policy.
-        from se.tests.integration.test_r14_pg01_postgres_races import (
-            _validate_pg01_url,
-        )
+        # Shared policy, no heavy test or database imports during preflight.
         try:
             _validate_pg01_url(raw_dsn)
         except (ValueError, TypeError):

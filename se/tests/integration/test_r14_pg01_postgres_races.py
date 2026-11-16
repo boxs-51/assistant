@@ -13,11 +13,11 @@ import re
 
 import pytest
 from sqlalchemy import select, text
-from sqlalchemy.engine import make_url
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from se.src.infrastructure.storage.models.sql.base import Base
+from tools.r14_pg01_preflight import _validate_pg01_url
 from se.src.infrastructure.storage.repositories.agent import AgentRepository
 from se.src.runtimes.agent.persistence import DurableAgentStore, TaskConflictError
 from se.src.runtimes.agent.resume_claim import ResumeClaimRejected
@@ -72,25 +72,6 @@ def _pg01_tables():
             if fk.column.table.name not in _PG01_TABLE_NAMES:
                 raise RuntimeError("PG01 test DDL foreign-key scope expanded")
     return tables
-
-
-def _validate_pg01_url(raw):
-    """Accept ONLY an explicitly provisioned local, dedicated PG test database."""
-    try:
-        url = make_url(raw)
-    except Exception as exc:
-        raise ValueError("PostgreSQL test URL is invalid") from exc
-    if url.drivername != "postgresql+asyncpg":
-        raise ValueError("PostgreSQL asyncpg driver is required")
-    if (url.host or "").lower() not in {"localhost", "127.0.0.1", "::1"}:
-        raise ValueError("PostgreSQL test must use a loopback host")
-    if url.port is None or not 55000 <= url.port <= 55999:
-        raise ValueError("PostgreSQL test requires a dedicated port 55000-55999")
-    if not re.fullmatch(r"r14_pg01_[a-z0-9_]{6,}", url.database or ""):
-        raise ValueError("PostgreSQL test database must be explicitly dedicated")
-    if url.query:
-        raise ValueError("PostgreSQL test URL query options are not allowed")
-    return url
 
 
 def _require_test_dsn():
@@ -252,6 +233,7 @@ def test_pg01_guard_rejects_remote_shared_or_unexpected_backend(unsafe):
 
 def test_pg01_test_dsn_missing_is_explicit_hold(monkeypatch):
     monkeypatch.delenv("R14_PG01_TEST_ENABLED", raising=False)
+    monkeypatch.delenv("R14_PG01_REQUIRE_BACKEND", raising=False)
     monkeypatch.delenv("R14_PG01_TEST_DSN", raising=False)
     with pytest.raises(pytest.skip.Exception, match="HOLD"):
         _require_test_dsn()
@@ -269,7 +251,7 @@ async def test_pg01_terminal_rejects_created_and_late_replays():
     async with _postgres_store() as (sessions, factory, store):
         task_id = "r14-pg01-legacy-terminal"
         await _r9_h_e1_seed_sqlite_waiting(
-            sessions, factory, store, task_id=task_id,
+            sessions, factory, store, task_id=task_id, enforce_foreign_keys=True,
         )
         planner, _ = _r9_h_e1_planner_with_real_k2(factory, store)
         plan = await planner.build_resume_plan(
@@ -306,7 +288,7 @@ async def test_pg01_create_vs_terminal_never_leaves_actionable_created_claim():
     async with _postgres_store() as (sessions, factory, store):
         task_id = "r14-pg01-create-terminal"
         await _r9_h_e1_seed_sqlite_waiting(
-            sessions, factory, store, task_id=task_id,
+            sessions, factory, store, task_id=task_id, enforce_foreign_keys=True,
         )
         planner, _ = _r9_h_e1_planner_with_real_k2(factory, store)
         plan = await planner.build_resume_plan(
@@ -357,7 +339,7 @@ async def test_pg01_terminal_rolls_back_task_when_claim_cas_loses():
     async with _postgres_store() as (sessions, factory, store):
         task_id = "r14-pg01-rollback"
         await _r9_h_e1_seed_sqlite_waiting(
-            sessions, factory, store, task_id=task_id,
+            sessions, factory, store, task_id=task_id, enforce_foreign_keys=True,
         )
         planner, _ = _r9_h_e1_planner_with_real_k2(factory, store)
         plan = await planner.build_resume_plan(
@@ -391,7 +373,7 @@ async def test_pg01_consume_after_terminal_cannot_reactivate_claim():
     async with _postgres_store() as (sessions, factory, store):
         task_id = "r14-pg01-consume-after-terminal"
         await _r9_h_e1_seed_sqlite_waiting(
-            sessions, factory, store, task_id=task_id,
+            sessions, factory, store, task_id=task_id, enforce_foreign_keys=True,
         )
         planner, _ = _r9_h_e1_planner_with_real_k2(factory, store)
         plan = await planner.build_resume_plan(
