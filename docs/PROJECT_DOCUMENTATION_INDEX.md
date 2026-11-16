@@ -1,0 +1,86 @@
+# Project Documentation Index — assistant
+
+| Field | Value |
+| --- | --- |
+| Document ID | DOC-INDEX-001 |
+| Version / snapshot | 1.7 / 2026-11-16 (checkpoint navigation and scoped project readiness audit; AOS-2 design history retained) |
+| Status | **Documentation navigation only** — not an authority override |
+| Source | **checked-out local `main` = `origin/main` @ `858004fae17732f3b388383c28146c12b36ecdb9`**, verified after `git pull --ff-only origin main` on 2026-10-29; original `97290977` is historical pre-pull audit baseline only. This index remains uncommitted draft metadata, not a release attestation |
+| Scope | Project-wide document routing, status classification and archival decisions |
+| Owner | Project documentation coordination; approval remains with each subsystem owner |
+
+## How to choose the right document
+
+**Do not treat the newest title, a file containing “FREEZE”, or a historical PASS as current production approval.** Documents in this project mix as-is observations, owner-scoped proposals, implementation plans, tests and historical evidence.
+
+Use this precedence when planning work: **the user's current task scope and explicitly approved owner contracts → exact-current-HEAD source/config/tests → relevant released subsystem contract/release evidence**. A proposed ADR cannot overwrite current source behavior, and archived documents are reference-only. A retired policy named in an older contract remains retired.
+
+| Classification | Meaning / allowed use |
+| --- | --- |
+| `CURRENT_REFERENCE` | Reference to current code-backed architecture, API or namespace ownership; verify effective release state |
+| `TRACK_CONTRACT` | Scope/ownership contract for its own track; may still be documentation-only or gated |
+| `PROPOSED` | Architectural direction awaiting independent review/owner sign-off; **not** implemented or FROZEN |
+| `EVIDENCE_HISTORICAL` | Dated phase result, old implementation plan, audit, CI evidence or checkpoint; useful to reconstruct decisions, not to claim a current gate |
+| `ARCHIVED` | Moved under `docs/history/`, retired/superseded baseline; explicitly **not** a current requirement source |
+| `UNVERIFIED` | Status cannot be established from an inspected current owner/implementation gate; treat as reference only |
+
+## Current navigation by area
+
+| Domain / path | Start here | Classification & caution |
+| --- | --- | --- |
+| Namespace ownership — `docs/` | [ROADMAP_NAMESPACE_REGISTRY.md](ROADMAP_NAMESPACE_REGISTRY.md) | `CURRENT_REFERENCE` for namespace collisions, **not** proof a roadmap stage has opened |
+| Agent Execution — `docs/agent_execution_r0_r2/` through `agent_execution_r14/` | [current checkpoint index](checkpoints/tracks/AE_CHECKPOINT_INDEX.md), [R14 HOLD reconciliation](checkpoints/current/AE_R14_HEAD_RECONCILIATION_858004FA.md), [historical roadmap](AGENT_EXECUTION_CONTINUATION_BRANCHING_ROADMAP_V2.md) | `TRACK_CONTRACT` plus `EVIDENCE_HISTORICAL` by phase; **R14_E_FINAL_EXIT=HOLD**, no production certificate |
+| Single server-owned Agent — `docs/agent_platform/` | [Agent Platform index](agent_platform/README.md), [AOS-2 ADR-001 v0.2](agent_platform/AOS_2_SINGLE_SERVER_OWNED_AGENT_ARCHITECTURE_PROPOSED.md) | `PROPOSED` AOS-2; existing APR contracts retain their own gates and ownership |
+| AOS-2 related system designs — `docs/agent_platform/systems/` | [System Architecture Atlas](agent_platform/AOS_2_PLATFORM_SYSTEM_ARCHITECTURE_PROPOSED.md), [11 dossiers](agent_platform/systems/README.md), [Test Matrix](agent_platform/AOS_2_CROSS_SYSTEM_TEST_AND_RELEASE_MATRIX.md), [SYS-06 P2 Codex delta](agent_platform/AOS_2_SYSTEM_ATLAS_SYS06_P2_CODEX_DELTA_REVIEW_20261029.md), [Owner Review Packet](agent_platform/AOS_2_OWNER_REVIEW_AND_FREEZE_READINESS_20261029.md) | **PROPOSED v0.1**; sole Atlas P2 `RESOLVED_IN_DESIGN` by **PASS_DELTA**; owner signatures, runtime tests, freeze and release **NOT GRANTED** |
+| Auth / Agent Core test isolation — `docs/agent_platform/` | [AOS-2 ADR-002 v0.2](agent_platform/AOS_2_AUTH_AGENT_CORE_BOUNDARY_AND_TEST_PLAN_PROPOSED.md), [CR-02 Codex review](agent_platform/AOS_2_CODEX_REVIEW_CR02_ADMISSION_FENCE_20261029.md) | `PASS_DESIGN` for CR-02 proposal, **HOLD for freeze/cutover** until Auth/Capability/AE sign-off and durable multiworker evidence |
+| Client / Gateway and capability | [APR runtime contract](agent_platform/AGENT_PLATFORM_RUNTIME_CONTRACT.md), [Capability sandbox contract](capability_runtime/AGENT_ONLY_CAPABILITY_SANDBOX_CAS_CONTRACT_REFREEZE.md), `cl/src` + `se/src` | Existing tool host + authorization boundaries are **not replaced** by the AOS-2 proposal |
+| Context and Memory — `docs/context_future/` | [CTX scope roadmap](context_future/CTX_USER_AGENT_MEMORY_SCOPE_ROADMAP.md) | `TRACK_CONTRACT`/`PROPOSED`; per-Agent private Memory **not** automatically available |
+| Assets — `docs/central_asset/` | [CAS Agent grant roadmap](central_asset/CAS_AGENT_ASSET_GRANTS_ROADMAP.md) | `PROPOSED/RESERVED` grant model; released asset stages own actual storage |
+| Skills — `docs/skill_v2/` | [Skill Contract V2](skill_v2/SKILL_CONTRACT_V2.md) | `TRACK_CONTRACT`; staged Skill V2 semantics, do not invent new registries |
+| Budget — `docs/user_budget_quota/` | [User Budget Re-freeze](user_budget_quota/USER_RESOURCE_BUDGET_TIMEOUT_REFREEZE.md) | `TRACK_CONTRACT`; user-resource quota ownership distinct from AE historical budget |
+| Task orchestration — `docs/task_budget_orchestration/` | [TBO roadmap](task_budget_orchestration/TBO_ROADMAP_CONTRACT_FREEZE.md) | `PROPOSED/RESERVED`; no automatic scheduling implementation authority |
+| Agent instance / communication — `docs/agent_interconnect/` | [AIC roadmap](agent_interconnect/AIC_ROADMAP.md) | `RESERVED/NOT OPEN`; stable AgentInstance not yet a released runtime guarantee |
+| Automation — `docs/agent_automation/` | [AAT roadmap](agent_automation/AAT_ROADMAP.md) | `RESERVED/NOT OPEN` |
+| Provider tool contract — `docs/provider_tool_contract/` | [PTC-1 contract](provider_tool_contract/PTC_1_CONTRACT_FREEZE_AND_IMPLEMENTATION_PLAN.md) | `TRACK_CONTRACT`; prior-phase plans are not current provider rewrite requirements |
+| Structured Provider output — `docs/provider_output/` | [Structured output v1](provider_output/STRUCTURED_OUTPUT_V1_CONTRACT_BA894FD7.md) | `TRACK_CONTRACT`; check actual API/provider status |
+| Game Automation — `docs/game_automation/` | [GAC-0 contract](game_automation/GAC_0_ARCHITECTURE_CONTRACT_FREEZE_23D24E1A.md) | `TRACK_CONTRACT`, separate client capability runtime |
+| Security and stage evidence — `docs/security/` | [Skill publication evidence](security/SEC408_STAGE_A_SKILL_PUBLICATION.md) | `EVIDENCE_HISTORICAL` unless current issue/release proves otherwise |
+| Prior client/server and retired policy docs | [History index](history/README.md) | `ARCHIVED`; do **not** pick these for new implementation |
+
+The repository has **222 Git-tracked documents/files under `docs/` before this consolidation**, including phase-by-phase contracts and dated evidence. This index is curated by domain, not a declaration that every stage inside a folder is approved or deployed. Stage-specific source-of-truth stays in the owning track, with reviewed code/test/release proof.
+
+## Active work checkpoint and development readiness
+
+- [Root CHECK_POINT_ACTION](../CHECK_POINT_ACTION.md): current tasks, history, workflow, pending gates and next handoff.
+- [Checkpoint standard](checkpoints/README.md): historical vs current evidence semantics and template.
+- [R14-R0 phase evidence index](checkpoints/tracks/AE_CHECKPOINT_INDEX.md): 130 historical Markdown sources traced without rewriting originals.
+- [Scoped development readiness audit](checkpoints/current/PROJECT_DEVELOPMENT_READINESS_AUDIT_858004FA.md): syntax/test/CI/dependency/Git findings at HEAD 858004fa; **NOT a production certificate**.
+
+## Active AOS-2 documentation contract
+
+`AOS-2` means the **newly proposed single server-owned Agent**: one canonical reasoning loop in `se/src/runtimes/agent/runtime.py`, multiple owner-scoped executions, existing client Capability/HITL host, and two testable Auth/Core logical contexts in one server. It does **not** automatically introduce a global shared Agent session, new persistent instance identity, new Memory engine or separate Auth service.
+
+- [System Architecture Atlas](agent_platform/AOS_2_PLATFORM_SYSTEM_ARCHITECTURE_PROPOSED.md): 11 adjacent subsystem designs, source/owner mapping and release gates; **PROPOSED v0.1**. [Initial Codex review](agent_platform/AOS_2_SYSTEM_ATLAS_CODEX_REVIEW_20261029.md) found one SYS-06 P2, and [new SYS-06 delta review](agent_platform/AOS_2_SYSTEM_ATLAS_SYS06_P2_CODEX_DELTA_REVIEW_20261029.md) records **PASS_DELTA / P2 RESOLVED_IN_DESIGN**. [Owner handoff and freeze readiness](agent_platform/AOS_2_OWNER_REVIEW_AND_FREEZE_READINESS_20261029.md) still records missing owner signatures and implementation evidence.
+- [Cross-System Test Matrix](agent_platform/AOS_2_CROSS_SYSTEM_TEST_AND_RELEASE_MATRIX.md): negative auth/owner/admission/recovery and isolated-host gates; **NOT RUN** for this documentation pass.
+- [ADR-001](agent_platform/AOS_2_SINGLE_SERVER_OWNED_AGENT_ARCHITECTURE_PROPOSED.md): server-owned default Agent, compatible routes, client legacy migration; `PROPOSED v0.2`.
+- [ADR-002](agent_platform/AOS_2_AUTH_AGENT_CORE_BOUNDARY_AND_TEST_PLAN_PROPOSED.md): Auth vs Core seam, security/test matrix, lifecycle and release gates; `PROPOSED v0.2`.
+- [Pre-freeze review](agent_platform/AOS_2_PRE_FREEZE_REVIEW_20261029.md): F-01..F-09 initial finding register, historic `HOLD`.
+- [Codex review after pull](agent_platform/AOS_2_CODEX_REVIEW_20261029.md): independent read-only review of the **pre-CR-correction v0.2**, 0 new P0 / 3 P1 / 2 P2.
+- [Codex Delta Review CR-01..CR-05](agent_platform/AOS_2_CODEX_DELTA_REVIEW_CR01_CR05_20261029.md): historical review of the pre-§3.5.1 snapshot; 4/5 RESOLVED_IN_DESIGN, CR-02 OWNER_DECISION_REQUIRED **at that time**.
+- [Codex CR-02 admission fence review](agent_platform/AOS_2_CODEX_REVIEW_CR02_ADMISSION_FENCE_20261029.md): independent read-only **PASS_DESIGN** on the proposed `R < L` denial / `L < R` already-admitted semantics. **Owners have not approved or implemented the atomic ordering mechanism.** Contract freeze, runtime tests and AE-R14 production gate remain HOLD.
+
+No test or documentation-only review converts these documents to `FROZEN` or clears AE-R14 production HOLD. The 11 new SYS-01..11 files are **integration proposals**, not independent subsystem rewrites, release claims or requirements to activate reserved AIC/AAT/Memory/TBO. The CR-02 single-use dispatch-admission fence is **PROPOSED / NOT IMPLEMENTED**; grant revocation stops **new admissions** after its committed order point, not physical execution of an already admitted remote action. CR-04 malformed-header fail-closed behavior also remains an unimplemented proposal.
+
+## Historical documents and non-reuse rules
+
+Only **explicitly historical/retired** documents with no known active-path references were physically moved during this consolidation:
+- four files from `docs/legacy/` → `docs/history/legacy/`;
+- the withdrawn `docs/policy/DEVELOPER_AGENT_HARNESS_V3_2.md` → `docs/history/policy/`.
+
+The Git history preserves original paths and full contents. Existing AE-R0..R14 evidence, CTX, APR and Capability contracts remain at their historical paths because their dependency/ownership references may still matter; they are classified by their own release status **instead of being destructively relocated**. [History navigation and archive policy](history/README.md).
+
+## Maintenance and change discipline
+
+When a new contract supersedes an old one, update **this index plus the old document's authority classification**. Archive physically only when no live doc, source, test, release gate or external consumer requires the old path; otherwise retain it, mark its status, and link to the replacement. Never mass-delete evidence, rewrite historical results or convert prior approvals to fresh authorization.
+
+On each actual release, record branch, exact reviewed HEAD, affected owner documents, external callers, test matrix and explicit release state. The AOS-2 draft is **not the only current system contract**, and this navigation page does not transfer authority from AE, CTX, CAS, Skill, Provider or Auth owners.
