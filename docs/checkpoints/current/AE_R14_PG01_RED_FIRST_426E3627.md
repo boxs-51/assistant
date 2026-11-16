@@ -54,3 +54,15 @@ SQLite comparison: 2 passed in 24.13s (exit 0).
 - [Repository priority audit](REPO_AUDIT_PRIORITIES_6A542F45.md)
 - [R14 current reconciliation](AE_R14_HEAD_RECONCILIATION_858004FA.md)
 - [Root work ledger](../../../CHECK_POINT_ACTION.md)
+
+## 6. Postcommit readback (test-only candidate)
+
+- Candidate commit: 46ebe86fcca32987185d60c4d9745c67b7d4cd44.
+- Candidate vs main diff: new PG01 integration test and checkpoint; root ledger update, plus the earlier audit report from parent audit branch. Main remains 6a542f45138df0ecf3fe74f6619d7ed4c8b23955.
+- Git working tree: CLEAN after commit.
+- Re-run test: 10 passed, 5 skipped in 1.38s; all five SKIP specify isolated PG not enabled.
+- Documentation link validation: 417 paths checked, zero broken.
+- Full checkpoint verifier: INTENTIONALLY RED / HOLD, because runtime_or_test_drift_since_inventory detects the new test file relative to historical source 858004fa. Historical phase records remain pinned rather than being silently promoted to this commit. A fresh exact-HEAD phase review is needed for certification.
+- No Main merge, no push, no production code modifications and no real PostgreSQL parity claim.
+
+**Final candidate disposition:** TEST_SCAFFOLD_COMMITTED / PG_REAL_E2E_NOT_RUN / SNAPSHOT_REVALIDATION_HOLD.

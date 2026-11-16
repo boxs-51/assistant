@@ -41,7 +41,7 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | READY-05 | Project development readiness report | COMPLETED_SCOPED_AUDIT | See linked audit; not a full security/release certification |
 | PRECOMMIT-01 | Checkpoint-only Git diff and dependency closure | COMMITTED / VERIFIED | Fixed two links; checkpoint commit 220638da (25 paths), previous-doc integration ab3d3ca (32 paths); snapshot validator RED then GREEN on new HEAD |
 | AUDIT-REPO-01 | Repository audit and priority selection | AUDIT_COMPLETE / NO_FIX | Branch audit/repo-readiness-20261116; P1 priority R14-PG-01 real PostgreSQL Task/ResumeClaim parity; full R9-H matrix timeout |
-| R14-PG-01 | RED-first PostgreSQL Task/ResumeClaim parity candidate | TEST_HARNESS_PASS / REAL_PG_HOLD | Candidate audit/r14-pg01-red-first; 10 admission/dialect PASS, 5 PG SKIP, 2 SQLite regression PASS; no production source changed |
+| R14-PG-01 | RED-first PostgreSQL Task/ResumeClaim parity candidate | TEST_HARNESS_COMMITTED / PG_HOLD | Commit 46ebe86f; 10 admission/dialect PASS, 5 PG SKIP, 2 SQLite comparator PASS; checkpoint verifier source-drift gate HOLD; no production source changed |
 
 ## 4. History (non-destructive)
 
