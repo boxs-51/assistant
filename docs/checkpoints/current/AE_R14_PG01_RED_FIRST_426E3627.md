@@ -66,3 +66,20 @@ SQLite comparison: 2 passed in 24.13s (exit 0).
 - No Main merge, no push, no production code modifications and no real PostgreSQL parity claim.
 
 **Final candidate disposition:** TEST_SCAFFOLD_COMMITTED / PG_REAL_E2E_NOT_RUN / SNAPSHOT_REVALIDATION_HOLD.
+
+## 7. Independent test-harness audit — 2026-11-16
+
+Audit baseline: audit/r14-pg01-red-first @ 28b093920471c66853aeaa30ec90d013407c35b0. No PostgreSQL backend was available; this is test-only hardening.
+
+| ID | Finding | RED evidence | Mitigation |
+|---|---|---|---|
+| PG01-TA1 (P1) | Shared Base.metadata could silently enlarge create_all/drop_all beyond the R14 fixture | New metadata-scope test failed because _pg01_tables was missing | Fixed allowlist of 24 tables, scope on both create/drop, FK closure validation |
+| PG01-TA2 (P1) | asyncio.gather alone does not enforce a real race interleaving | Source-level falsification | adopt_scan_first uses a real repository scan barrier and observes CREATE's Task-lock attempt before releasing ADOPT |
+| PG01-TA3 (P1) | No backend previously gave SKIP, potentially misleading required CI | New negative test failed: Skipped rather than Failed | R14_PG01_REQUIRE_BACKEND=1 fails if opt-in missing |
+| PG01-TA4 (P1) | Checking pg_tables alone misses existing views, sequences, functions, types or custom schemas | Source-level review | Reject preexisting user objects/extensions, nonloopback server, superuser role and mismatched database identity before any DDL |
+
+PostgreSQL DDL syntax: **24/24** whitelisted CREATE TABLE statements compiled. This is not live database execution.
+
+**Revalidated locally:** 12 PASS / 6 SKIP (explicit no PostgreSQL backend). The six gated cases include two ADOPT orderings. No production source modified, no PostgreSQL parity certified.
+
+**Next gate:** Explicit dedicated empty LOCAL PostgreSQL database, non-superuser role and asyncpg, then run R14_PG01_REQUIRE_BACKEND=1 plus R14_PG01_TEST_ENABLED=1, capture complete transaction and lock receipts, verify zero skips, then audit before any production fix. R14 final exit remains HOLD.

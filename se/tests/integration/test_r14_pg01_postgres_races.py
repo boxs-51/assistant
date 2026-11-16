@@ -28,6 +28,51 @@ from se.tests.integration.test_r9_h_race_matrix import (
 )
 
 
+# Frozen test-owned subset. Never let unrelated imports enlarge the DDL target.
+_PG01_TABLE_NAMES = frozenset({
+    "agent_checkpoint_pending_invocations",
+    "agent_execution_checkpoints",
+    "agent_executions",
+    "agent_iterations",
+    "agent_messages",
+    "agent_resume_claims",
+    "agent_session_members",
+    "agent_sessions",
+    "agent_task_aggregate_admissions",
+    "agent_task_branch_contexts",
+    "agent_task_branches",
+    "agent_task_budget_incarnation_allocator",
+    "agent_task_budget_reservations",
+    "agent_task_budgets",
+    "agent_task_fork_admissions",
+    "agent_task_retry_admissions",
+    "agent_tasks",
+    "agent_tool_calls",
+    "agent_tool_results",
+    "agent_transcript_chunks",
+    "agent_transcript_payload_nodes",
+    "agent_transcript_representations",
+    "capability_invocation_attempts",
+    "capability_invocations",
+})
+
+
+def _pg01_tables():
+    missing = _PG01_TABLE_NAMES - set(Base.metadata.tables)
+    if missing:
+        raise RuntimeError("PG01 test metadata missing required tables: " +
+                           ", ".join(sorted(missing)))
+    tables = tuple(Base.metadata.tables[name]
+                   for name in sorted(_PG01_TABLE_NAMES))
+    for table in tables:
+        if table.schema is not None:
+            raise RuntimeError("PG01 test DDL must be public-schema only")
+        for fk in table.foreign_keys:
+            if fk.column.table.name not in _PG01_TABLE_NAMES:
+                raise RuntimeError("PG01 test DDL foreign-key scope expanded")
+    return tables
+
+
 def _validate_pg01_url(raw):
     """Accept ONLY an explicitly provisioned local, dedicated PG test database."""
     try:
@@ -47,6 +92,8 @@ def _validate_pg01_url(raw):
 
 def _require_test_dsn():
     if os.environ.get("R14_PG01_TEST_ENABLED") != "1":
+        if os.environ.get("R14_PG01_REQUIRE_BACKEND") == "1":
+            pytest.fail("R14_PG01_REQUIRE_BACKEND=1 forbids PostgreSQL SKIP")
         pytest.skip("PG01 HOLD: isolated PostgreSQL not explicitly enabled")
     raw = os.environ.get("R14_PG01_TEST_DSN", "")
     if not raw:
@@ -64,23 +111,65 @@ async def _postgres_store():
         connect_args={"server_settings": {"statement_timeout": "20000",
                                          "lock_timeout": "5000"}})
     created = False
+    tables = _pg01_tables()
     try:
         async with engine.begin() as connection:
-            count = (await connection.execute(text(
-                "SELECT count(*) FROM pg_catalog.pg_tables "
-                "WHERE schemaname = 'public'"
+            current_name = (await connection.execute(
+                text("SELECT current_database()")
+            )).scalar_one()
+            if current_name != url.database:
+                pytest.fail("PG01 actual database name differs from test DSN")
+            server_ip = (await connection.execute(
+                text("SELECT host(inet_server_addr())")
+            )).scalar_one()
+            if server_ip not in ("127.0.0.1", "::1"):
+                pytest.fail("PG01 actual server is not loopback; DDL refused")
+            is_superuser = (await connection.execute(text(
+                "SELECT rolsuper FROM pg_catalog.pg_roles "
+                "WHERE rolname = current_user"
             ))).scalar_one()
-            if count:
-                pytest.fail("PG01 database is not EMPTY; refusing destructive test DDL")
-            await connection.run_sync(Base.metadata.create_all)
-            created = True
+            if is_superuser:
+                pytest.fail("PG01 refuses a PostgreSQL superuser")
+            # pg_tables alone misses views, sequences, custom schemas, types
+            # and functions. Refuse any pre-existing user-owned database object.
+            occupied = (await connection.execute(text(
+                "SELECT "
+                "(SELECT count(*) FROM pg_catalog.pg_class c "
+                " JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                " WHERE n.nspname='public') + "
+                "(SELECT count(*) FROM pg_catalog.pg_proc p "
+                " JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+                " WHERE n.nspname='public') + "
+                "(SELECT count(*) FROM pg_catalog.pg_type t "
+                " JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace "
+                " WHERE n.nspname='public' AND t.typtype IN ('e','d','r','m')) + "
+                "(SELECT count(*) FROM pg_catalog.pg_extension "
+                " WHERE extname <> 'plpgsql') + "
+                "(SELECT count(*) FROM pg_catalog.pg_namespace n "
+                " WHERE n.nspname NOT IN "
+                " ('public','pg_catalog','information_schema') "
+                " AND n.nspname NOT LIKE 'pg_temp_%' "
+                " AND n.nspname NOT LIKE 'pg_toast%')"
+            ))).scalar_one()
+            if occupied:
+                pytest.fail("PG01 database contains existing objects; DDL refused")
+            await connection.run_sync(
+                lambda sync_conn: Base.metadata.create_all(
+                    sync_conn, tables=tables
+                )
+            )
+        created = True  # Transactional DDL committed, and only test tables.
         sessions = async_sessionmaker(engine, expire_on_commit=False)
         factory = lambda: _Uow(sessions)
         yield sessions, factory, DurableAgentStore(factory)
     finally:
         if created:
             async with engine.begin() as connection:
-                await connection.run_sync(Base.metadata.drop_all)
+                await connection.run_sync(
+                    lambda sync_conn: Base.metadata.drop_all(
+                        sync_conn, tables=tables
+                    )
+                )
         await engine.dispose()
 
 
@@ -273,8 +362,9 @@ async def test_pg01_consume_after_terminal_cannot_reactivate_claim():
             await uow.commit()
 
 
+@pytest.mark.parametrize("schedule", ("concurrent", "adopt_scan_first"))
 @pytest.mark.asyncio
-async def test_pg01_adopt_vs_resume_claim_create_serializes_on_real_pg():
+async def test_pg01_adopt_vs_resume_claim_create_serializes_on_real_pg(schedule):
     from datetime import timedelta
     from se.src.domain.schemas.task_budget import TaskBudgetPolicy
     from se.src.runtimes.agent.contracts.resume import (
@@ -286,8 +376,32 @@ async def test_pg01_adopt_vs_resume_claim_create_serializes_on_real_pg():
         _limits, _seed_source,
     )
     async with _postgres_store() as (sessions, factory, store):
+        scan_seen = asyncio.Event()
+        release_adopt = asyncio.Event()
+        create_lock_attempted = asyncio.Event()
+        gate = {"armed": False}
+
+        class _AdoptScanBarrierRepository(AgentRepository):
+            async def list_created_resume_claims_for_task_for_update(self, task_id):
+                claims = await super().list_created_resume_claims_for_task_for_update(
+                    task_id
+                )
+                if gate["armed"] and not scan_seen.is_set():
+                    assert claims == [], "ADOPT scan must be empty at barrier"
+                    scan_seen.set()
+                    await asyncio.wait_for(release_adopt.wait(), timeout=20)
+                return claims
+
+            async def lock_task_gc_serialization_fence(self, task_id):
+                if gate["armed"] and scan_seen.is_set() and not release_adopt.is_set():
+                    create_lock_attempted.set()
+                return await super().lock_task_gc_serialization_fence(task_id)
+
+        guarded_factory = lambda: _Uow(
+            sessions, repository_cls=_AdoptScanBarrierRepository,
+        )
         service = TaskBudgetService(
-            factory, default_limits=_limits(),
+            guarded_factory, default_limits=_limits(),
             default_policy=TaskBudgetPolicy(version="r14-pg01"),
             max_conflict_retries=16,
         )
@@ -315,16 +429,51 @@ async def test_pg01_adopt_vs_resume_claim_create_serializes_on_real_pg():
             trigger_type=ResumeTriggerType.RESOURCE_READY,
             claim_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
         )
-        create, adopt = await asyncio.wait_for(
-            asyncio.gather(
-                store.get_or_create_resume_claim(intent),
-                service.adopt_branch(
-                    source["task_id"], fork.branch_id,
-                    target_user_id="user-r8-d",
-                ),
-                return_exceptions=True,
-            ), timeout=40,
-        )
+        if schedule == "adopt_scan_first":
+            gate["armed"] = True
+            # ADOPT holds its Task writer lock after an actual empty SELECT.
+            # CREATE must reach that lock before ADOPT may commit.
+            adopt_task = asyncio.create_task(service.adopt_branch(
+                source["task_id"], fork.branch_id,
+                target_user_id="user-r8-d",
+            ))
+            create_task = None
+            try:
+                await asyncio.wait_for(scan_seen.wait(), timeout=15)
+                guarded_store = DurableAgentStore(guarded_factory)
+                create_task = asyncio.create_task(
+                    guarded_store.get_or_create_resume_claim(intent)
+                )
+                await asyncio.wait_for(
+                    create_lock_attempted.wait(), timeout=15
+                )
+            except BaseException:
+                release_adopt.set()
+                adopt_task.cancel()
+                if create_task is not None:
+                    create_task.cancel()
+                await asyncio.gather(
+                    *(x for x in (adopt_task, create_task) if x is not None),
+                    return_exceptions=True,
+                )
+                raise
+            release_adopt.set()
+            create, adopt = await asyncio.wait_for(
+                asyncio.gather(create_task, adopt_task, return_exceptions=True),
+                timeout=40,
+            )
+            assert scan_seen.is_set() and create_lock_attempted.is_set()
+        else:
+            create, adopt = await asyncio.wait_for(
+                asyncio.gather(
+                    store.get_or_create_resume_claim(intent),
+                    service.adopt_branch(
+                        source["task_id"], fork.branch_id,
+                        target_user_id="user-r8-d",
+                    ),
+                    return_exceptions=True,
+                ), timeout=40,
+            )
         assert not isinstance(adopt, BaseException), repr(adopt)
         if isinstance(create, BaseException):
             assert isinstance(create, ResumeClaimRejected), repr(create)
@@ -352,3 +501,28 @@ def test_pg01_accepts_explicit_loopback_dedicated_name_without_connecting():
     )
     assert url.host == "127.0.0.1"
     assert url.database == "r14_pg01_isolated"
+
+
+def test_pg01_metadata_scope_excludes_unrelated_models():
+    from sqlalchemy import Column, Integer, Table
+    extra = Table(
+        "pg01_unrelated_do_not_touch", Base.metadata,
+        Column("id", Integer, primary_key=True),
+    )
+    try:
+        assert extra not in _pg01_tables()
+        approved = {table.name for table in _pg01_tables()}
+        assert "agent_tasks" in approved
+        assert "agent_resume_claims" in approved
+        assert len(approved) == 24
+    finally:
+        Base.metadata.remove(extra)
+
+
+def test_pg01_ci_required_backend_cannot_silently_skip(monkeypatch):
+    monkeypatch.setenv("R14_PG01_REQUIRE_BACKEND", "1")
+    monkeypatch.delenv("R14_PG01_TEST_ENABLED", raising=False)
+    with pytest.raises(BaseException) as error:
+        _require_test_dsn()
+    assert type(error.value).__name__ == "Failed"
+    assert "REQUIRE_BACKEND" in str(error.value)
