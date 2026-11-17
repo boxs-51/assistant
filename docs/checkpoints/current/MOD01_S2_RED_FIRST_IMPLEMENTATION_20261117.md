@@ -72,4 +72,6 @@ No test was deleted to make GREEN. Test proof is scoped unit/component behavior,
 
 Combined pre-commit source verification: **157 PASS / 0 FAIL / 0 SKIP in 12.58 seconds** across 18 selected files in the repository venv. Record exact post-commit counts, tool exit statuses, source diff, commit hashes and remaining gate statuses in [action checkpoint](MOD01_S2_IMPLEMENTATION_ACTION_20261117.md). Avoid carrying a stale PASS count forward as exact-commit evidence.
 
+**Implementation commit exact-readback:** e7ae49b02d05c36a750809a834496fa4ac595318, 18 selected files, **157 PASS / 0 FAIL / 0 SKIP in 4.34s** in the repo venv. No runtime change is intended in the following evidence-only commit. All S2 cases remain scoped according to the 41-row traceability CSV.
+
 **Two pre-existing unrelated R14 dirty documents** CHECK_POINT_ACTION.md and AE_R14_COMP02_PHASEA_CLEANUP_P1_RED_GREEN_20261117.md must remain byte-identical and uncommitted. Do not change main branch; preserve historical checkpoint validator HOLD from source inventory pin 858004fa unless separately reconciled.
