@@ -40,11 +40,13 @@ def _require_test_db():
     return validate_isolated_pg_url(os.environ["S2_FIX02C_PG_TEST_DSN"])
 
 
-def _fixture_tables():
+def _fixture_tables(include_receipts=True):
     missing = TABLE_NAMES - set(Base.metadata.tables)
     if missing:
         pytest.fail("S2 test-owned SQL table metadata missing", pytrace=False)
-    selected = TABLE_NAMES | (OPTIONAL_RECEIPT_TABLE_NAMES & set(Base.metadata.tables))
+    selected = TABLE_NAMES
+    if include_receipts:
+        selected = selected | (OPTIONAL_RECEIPT_TABLE_NAMES & set(Base.metadata.tables))
     tables = tuple(Base.metadata.tables[name] for name in sorted(selected))
     for table in tables:
         assert table.schema is None, "only public schema is accepted"
@@ -56,7 +58,7 @@ def _fixture_tables():
 
 
 @asynccontextmanager
-async def isolated_postgres():
+async def isolated_postgres(*, include_receipts=True):
     url = _require_test_db()
     engine = create_async_engine(
         url, pool_pre_ping=True,
@@ -78,7 +80,7 @@ async def isolated_postgres():
             )
             obtained = False
             created = False
-            tables = _fixture_tables()
+            tables = _fixture_tables(include_receipts=include_receipts)
             try:
                 async with lock_conn.begin():
                     row = (await lock_conn.execute(text(
@@ -147,10 +149,14 @@ async def isolated_postgres():
                 yield factory
             finally:
                 if created:
+                    # All tables are fixture-owned: the DB was attested EMPTY.
+                    # Also clean up optional receipts made by a migration test,
+                    # even if an exception occurred before that test downgraded.
+                    cleanup_tables = _fixture_tables(include_receipts=True)
                     async with engine.begin() as connection:
                         await connection.run_sync(
                             lambda sync: Base.metadata.drop_all(
-                                sync, tables=tables, checkfirst=False,
+                                sync, tables=cleanup_tables, checkfirst=True,
                             )
                         )
                 if obtained:

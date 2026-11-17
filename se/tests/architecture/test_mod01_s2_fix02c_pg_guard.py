@@ -53,3 +53,19 @@ def test_pg_missing_backend_reports_explicit_hold_without_credentials():
         "dedicated_loopback_database_and_role", "asyncpg_driver",
     }
     assert evidence["pg_tests_executed"] is False
+
+
+
+def test_pg_ddl_fixture_is_pinned_to_five_base_and_two_optional_tables():
+    """Never let a migration test expand into a full production schema DROP."""
+    from se.tests.integration.mod01_s2_fix02c_durable_pg_red_oracles import (
+        _fixture_tables,
+    )
+    base = {table.name for table in _fixture_tables(include_receipts=False)}
+    all_owned = {table.name for table in _fixture_tables(include_receipts=True)}
+    assert base == {
+        "users", "organizations", "projects", "sessions", "messages",
+    }
+    assert all_owned == base | {
+        "chat_turn_receipts", "chat_turn_outputs",
+    }
