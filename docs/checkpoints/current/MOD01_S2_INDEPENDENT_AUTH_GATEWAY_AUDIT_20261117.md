@@ -47,3 +47,9 @@ Malformed nonstring agent_id is rejected by Gateway DTO with HTTP 422 before S2 
 3. S2-FIX-03: emit one correlated, sanitized terminal denial for foreign sessions through HTTP and SSE without leaking session/user IDs.
 4. S2-FIX-04: decide versioned 422-vs-400 contract with Gateway/Client.
 5. Exact-SHA tests, independent review, ASGI/multiuser acceptance before ENFORCED rollout; R14 recovery stays HOLD. No production implementation/merge in this audit.
+
+## Exact-commit verification (audit-only)
+- Committed checkpoint/oracles: 3443e257e55cbcb08691e07a737d1f12d80808bd (source identical to prior audit baseline).
+- Explicit saved RED oracles at committed HEAD: 3 FAILED + 1 PASSED in 9.57s; exit code 1 is EXPECTED because three fixes remain unimplemented.
+- Existing seven-file regression at same HEAD: 105 PASSED, 0 FAIL, 0 SKIP in 6.39s; exit 0; one Starlette HTTP 422 deprecation warning.
+- Do not interpret the 105 green tests as closure of the independent RED cases. No runtime or deployment changes were made.
