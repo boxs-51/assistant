@@ -44,6 +44,7 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | R14-PG-01 | RED-first PostgreSQL Task/ResumeClaim parity candidate | REAL_PG_SCOPED_PASS / COMPOSED_HOLD | PostgreSQL 18.7 on localhost in project venv: 30/30 PASS twice, 0 SKIP; SQLite R9-H 3 PASS; stopped/cleaned; no runtime change |
 | R14-PG01-IA | Independent audit of 2f43e0f3 | SCOPED_PASS_WITH_LIMITS | Redacted PG receipt SHA verified, 6 SQL selectors PASS; fresh separate HITL/K1/K2 3 PASS, R7-J 1 PASS but in-process restart only |
 | R14-COMP-02 | Composed SQL process restart + Agent HITL + K1/K2 | A1_REAL_PROCESS_SQL_PASS / A2_B_C_HOLD | Code commit 3878ab6d; real Windows S1/S2 PID + PostgreSQL durable state PASS, exact-SHA rerun 2/2 PASS in 13.90s; R7-J SQLite 1 PASS; runtime unchanged |
+| R14-COMP02-IA | Independent Phase A audit of 3878ab6d + 3f3fce26 | A1_SCOPED_PASS / P1_CLEANUP_HOLD / A2_BLOCKED | Fresh PostgreSQL 2 PASS in 36.63s; PID/claim SQL receipt SHA verified; simulated server.wait timeout bypasses launcher cleanup; early launcher exit branch unguarded |
 
 ## 4. History (non-destructive)
 
@@ -65,12 +66,13 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | 2026-11-17 | Independent PG01 audit and COMP02 planning | Audited archived receipt SHA and six SQL selectors; fresh HITL APPROVE/DENY + K1/K2 3/3 PASS, R7-J 1/1 PASS in 106.73s but same-process restart only; composed RED-first execution plan prepared |
 | 2026-11-17 | COMP02 Phase A actual process SQL restart | S1/S2 actual Windows server PIDs, PostgreSQL Task/checkpoint/ResumeClaim rehydration; first RED exposed launcher PID mismatch, then 2 PASS with enhanced SQL/auth/cleanup witnesses; original R7-J SQLite 1 PASS |
 | 2026-11-17 | COMP02 Phase A exact-commit rerun and cleanup | After commit 3878ab6d, fresh PG cluster 2 PASS in 13.90s, 0 SKIP; server stop readback and port free; temporary 48.6 MiB DB removed, sanitized receipt SHA-pinned |
+| 2026-11-17 | Independent audit of COMP02 Phase A PID / SQL / cleanup | New clean PG 2 PASS in 36.63s and stop/port readback PASS. Fault-injected server.wait timeout bypassed launcher cleanup; early launcher-exit skipped subtree cleanup. Report P1 HOLD before A2, no runtime fix |
 
 ## 5. Next handoff and gates
 
 **Documentation cleanup evidence:** separate isolated-index commits: `220638da2e222a8588f4cd4739f7316ea28c97e3` (checkpoint) and `ab3d3ca2ab44aef77afa02d819591f4fe1dd328d` (previous documents). Historical inventory is pinned to `858004fa`; documentation commits do not re-certify R14. Main status was confirmed clean before branching.
 
-1. **P1 — NEXT EXECUTION:** R14-COMP-02 A2 RED-first actual TaskBudget-owned ResumeClaim CONSUME/lease authority across server PIDs; after that combine HITL + K1/K2 (B), then competing workers/fault boundaries (C). Phase A1 process restart + SQL rehydration PASS; full composition HOLD.
+1. **P1 — BLOCKER BEFORE A2:** Independent COMP02 Phase A audit confirms two cleanup exception-path gaps in test harness. RED-first repair _stop_child timeout/finally and _start_worker early venv launcher-exit descendant handling; prove no owned PID/ports survive under fault injection. A1 SQL PASS retained, but A2 remains NOT_OPENED.
 2. **P1:** Revalidate #409 through full SQLite race matrix plus PostgreSQL Task/ResumeClaim parity, negative rollback and multiworker race evidence.
 3. **P1:** Compose real server SQL restart + Agent HITL + K1/K2, prove safety and run Linux/Windows Architecture at exact approved HEAD.
 4. **P1:** Independent review of current source/code/test/security evidence; record Owner decisions for production implementation and integration.
@@ -94,6 +96,7 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - [Independent audit of PG01 commit 2f43e0f3](docs/checkpoints/current/AE_R14_PG01_INDEPENDENT_AUDIT_2F43E0F3.md)
 - [R14-COMP-02 RED-first process restart / HITL / K1-K2 plan](docs/checkpoints/current/AE_R14_COMP02_RED_FIRST_PLAN_2F43E0F3.md)
 - [R14-COMP-02 Phase A real OS-process PostgreSQL evidence](docs/checkpoints/current/AE_R14_COMP02_PHASEA_REAL_OS_PG_20261117.md)
+- [Independent R14-COMP-02 Phase A PID / SQL / cleanup audit](docs/checkpoints/current/AE_R14_COMP02_PHASEA_INDEPENDENT_AUDIT_3878AB6D_3F3FCE26.md)
 - Read-only environment preflight: tools/r14_pg01_preflight.py (project venv, --strict).
 
-**Last change:** 2026-11-17; COMP02 Phase A OS process SQL rehydration scoped PASS, A2/B/C HOLD, Main unchanged.
+**Last change:** 2026-11-17; independent COMP02 Phase A audit: scoped SQL PASS with P1 cleanup failure-path HOLD; A2 not opened, Main unchanged.
