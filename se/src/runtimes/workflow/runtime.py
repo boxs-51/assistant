@@ -13,7 +13,7 @@ from ...domain.schemas.agent_execution import AgentExecutionLimits, MAX_AGENT_PR
 from ..agent.contracts.context import AgentExecutionContext
 from ..agent.adapters.messages import jsonable
 from ..agent.ids import AgentExecutionIdFactory
-from ..agent.resolver import AgentResolutionError, AgentResolver, AgentSelectionError
+from ..agent.resolver import AgentResolutionError, AgentResolver, AgentSelectionError, AgentPolicyError
 from ..agent.waiting_ticket import build_waiting_ticket_payload
 
 logger = structlog.get_logger(__name__)
@@ -283,7 +283,13 @@ class WorkflowRuntime(BaseRuntime):
     async def _execute_agent(self, event: BaseEvent, body: dict) -> None:
         try:
             resolver = AgentResolver(self.container.agent_registry)
-            selection = resolver.select(body)
+            agent_settings = getattr(getattr(self.container, "config", None), "agent", None)
+            selection_policy = getattr(agent_settings, "selection_policy", None)
+            enforced = selection_policy is not None and selection_policy.mode == "ENFORCED"
+            selection = (
+                resolver.select_product(body, selection_policy)
+                if enforced else resolver.select(body)
+            )
             agent_id = selection.agent_id
             if agent_id is None:
                 await self._execute_direct(
@@ -300,15 +306,37 @@ class WorkflowRuntime(BaseRuntime):
             capability_runtime = getattr(self.container, "capability_runtime", None)
             catalog = getattr(capability_runtime, "catalog", None)
             identity = None
+            if enforced:
+                identity_data = event.payload.get("identity")
+                try:
+                    identity = (
+                        identity_data if isinstance(identity_data, Identity)
+                        else Identity.model_validate(identity_data)
+                    )
+                except (ValueError, TypeError):
+                    raise AgentPolicyError("AGENT_OWNER_REQUIRED", 403) from None
+                if not str(identity.user_id or "").strip():
+                    raise AgentPolicyError("AGENT_OWNER_REQUIRED", 403)
+                loader = getattr(self.container, "support_loader", None)
+                verify = getattr(loader, "verify_product_agent", None)
+                if not callable(verify):
+                    raise AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503)
+                verify(selection_policy)
+                if catalog is None or not catalog.contains_definition(agent_id):
+                    raise AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503)
             if catalog is not None and catalog.contains_definition(agent_id):
                 identity_data = event.payload.get("identity")
                 identity = identity_data if isinstance(identity_data, Identity) else Identity.model_validate(identity_data)
                 definition = catalog.get_definition(agent_id)
                 if not self.container.authorization_service.is_allowed(identity, definition):
+                    if enforced:
+                        raise AgentPolicyError("AGENT_NOT_PERMITTED", 403)
                     raise PermissionError(f"Agent '{agent_id}' is not permitted for this identity.")
             try:
                 resolution = resolver.resolve(selection)
             except AgentResolutionError as exc:
+                if enforced:
+                    raise AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503) from None
                 await self.event_bus.publish(BaseEvent(
                     event_name="provider.failed",
                     session_id=event.session_id,
@@ -374,6 +402,10 @@ class WorkflowRuntime(BaseRuntime):
                     "task_deadline_at": task_deadline_at,
                     "task_proposed_seconds": limits.task_timeout_seconds,
                     "timezone": body.get("metadata", {}).get("user", {}).get("timezone"),
+                    **(
+                        {"agent_selection_policy_version": selection_policy.version}
+                        if enforced else {}
+                    ),
                 },
             )
             supervisor = getattr(
@@ -559,7 +591,7 @@ class WorkflowRuntime(BaseRuntime):
                 "error_code": error_code,
                 "failure_domain": getattr(exc, "failure_domain", "AGENT"),
                 "retryable": bool(getattr(exc, "retryable", False)),
-                "status_code": (
+                "status_code": getattr(exc, "status_code", None) or (
                     403 if isinstance(exc, PermissionError)
                     else 400 if isinstance(exc, (ValueError, LookupError))
                     else 500

@@ -37,12 +37,35 @@ class AgentSelectionError(ValueError):
 
     code = "AGENT_INVALID_SELECTOR"
     failure_domain = "AGENT_SELECTION"
+    status_code = 400
 
     def __init__(self, *, source: str, field: str) -> None:
         self.source = source
         self.field = field
         # Do not include the untrusted selector value in error output.
         super().__init__(f"{field} must be a non-empty string.")
+
+
+class AgentPolicyError(ValueError):
+    """Product Agent selection failure with nonleaking transport status."""
+
+    failure_domain = "AGENT_SELECTION"
+    retryable = False
+
+    _MESSAGES = {
+        "AGENT_SELECTOR_NOT_APPROVED": "Selected Agent is not approved for this route.",
+        "AGENT_OWNER_REQUIRED": "Owner-scoped Agent access is not permitted.",
+        "AGENT_NOT_PERMITTED": "Agent is not permitted for this identity.",
+        "AGENT_DEFAULT_UNAVAILABLE": "Approved server Agent is unavailable.",
+    }
+
+    def __init__(self, code: str, status_code: int) -> None:
+        if code not in self._MESSAGES:
+            raise ValueError("Unknown Agent policy error code")
+        self.code = code
+        self.status_code = status_code
+        self.retryable = status_code == 503
+        super().__init__(self._MESSAGES[code])
 
 
 class AgentResolver:
@@ -83,6 +106,45 @@ class AgentResolver:
             return AgentSelection(agent_id=default_id, source="DEFAULT")
 
         return AgentSelection(agent_id=None, source="UNSPECIFIED")
+
+    def select_product(
+        self, request_body: Mapping[str, Any], policy: Any
+    ) -> AgentSelection:
+        """Select server-approved canonical Agent, never a request-controlled target."""
+        if policy.mode != "ENFORCED":
+            return self.select(request_body)
+
+        # Validate both supplied inputs, even if the explicit selector wins.
+        explicit = request_body.get("agent_id")
+        metadata = request_body.get("metadata")
+        if metadata is not None and not isinstance(metadata, Mapping):
+            raise AgentSelectionError(source="DEFAULT", field="metadata.routing")
+        routing = metadata.get("routing") if isinstance(metadata, Mapping) else None
+        if routing is not None and not isinstance(routing, Mapping):
+            raise AgentSelectionError(source="DEFAULT", field="metadata.routing")
+        default = routing.get("default_agent_id") if isinstance(routing, Mapping) else None
+
+        canonical = policy.canonical_agent_id
+        aliases = policy.aliases
+        resolved_sources: list[tuple[str, str]] = []
+        for source, field, value in (
+            ("EXPLICIT", "agent_id", explicit),
+            ("DEFAULT", "metadata.routing.default_agent_id", default),
+        ):
+            if value is None:
+                continue
+            normalized = self._normalized_id(value)
+            if normalized is None:
+                raise AgentSelectionError(source=source, field=field)
+            if normalized != canonical and aliases.get(normalized) != canonical:
+                raise AgentPolicyError("AGENT_SELECTOR_NOT_APPROVED", 403)
+            resolved_sources.append(
+                (source, source + "_ALIAS" if normalized != canonical else source)
+            )
+        return AgentSelection(
+            agent_id=canonical,
+            source=resolved_sources[0][1] if resolved_sources else "SERVER_DEFAULT",
+        )
 
     def resolve(self, selection: AgentSelection) -> AgentResolution | None:
         if selection.agent_id is None:

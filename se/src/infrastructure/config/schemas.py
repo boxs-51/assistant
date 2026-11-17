@@ -1,6 +1,7 @@
 from decimal import Decimal
-from pydantic import BaseModel, Field, AnyHttpUrl, model_validator, ConfigDict, SecretStr
-from typing import Dict, Optional, Any
+from pydantic import BaseModel, Field, AnyHttpUrl, model_validator, ConfigDict, SecretStr, field_serializer
+from typing import Dict, Optional, Any, Literal
+from types import MappingProxyType
 from ...version import __version__
 # =================================================================
 # CONFIGURATION SCHEMAS
@@ -293,7 +294,65 @@ class AgentTaskBudgetSettings(BaseModel):
         return normalized
 
 
+class AgentSelectionPolicySettings(BaseModel):
+    """Operator-owned, opt-in product Agent Chat selection policy."""
+
+    mode: Literal["LEGACY", "ENFORCED"] = "LEGACY"
+    version: str = "mod01-s2-v1"
+    canonical_agent_id: str = "agent-coordinator"
+    canonical_manifest_sha256: str | None = None
+    canonical_instruction_sha256: str | None = None
+    aliases: dict[str, str] = Field(default_factory=dict)
+    scope: Literal["PRODUCT_AGENT_CHAT"] = "PRODUCT_AGENT_CHAT"
+
+    model_config = ConfigDict(frozen=True)
+
+    @model_validator(mode="after")
+    def validate_selection_policy(self) -> "AgentSelectionPolicySettings":
+        import re
+
+        if not self.version.strip() or self.version != self.version.strip():
+            raise ValueError("Agent selection policy version is invalid")
+        canonical = self.canonical_agent_id
+        if not canonical or canonical != canonical.strip() or "*" in canonical:
+            raise ValueError("Canonical Agent ID must be a single exact name")
+        for key, target in self.aliases.items():
+            if (
+                not isinstance(key, str)
+                or not key
+                or key != key.strip()
+                or "*" in key
+                or key == canonical
+                or not isinstance(target, str)
+                or target != canonical
+            ):
+                raise ValueError("Agent alias must map directly to the canonical Agent")
+        if self.mode == "ENFORCED":
+            if self.version == "mod01-s2-v1" and (
+                self.canonical_agent_id != "agent-coordinator" or self.aliases
+            ):
+                raise ValueError("S2 v1 permits only agent-coordinator with no aliases")
+            for digest in (
+                self.canonical_manifest_sha256,
+                self.canonical_instruction_sha256,
+            ):
+                if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+                    raise ValueError("ENFORCED Agent requires two pinned SHA-256 digests")
+        object.__setattr__(self, "aliases", MappingProxyType(dict(self.aliases)))
+        return self
+
+    @field_serializer("aliases")
+    def serialize_aliases(self, aliases):
+        return dict(aliases)
+
+    def __deepcopy__(self, memo):
+        # MappingProxyType cannot be pickled; reconstruct the immutable,
+        # validated policy from its JSON-safe representation.
+        return type(self).model_validate(self.model_dump())
+
+
 class AgentSettings(BaseModel):
+    selection_policy: AgentSelectionPolicySettings = Field(default_factory=AgentSelectionPolicySettings)
     task_budget: AgentTaskBudgetSettings = Field(
         default_factory=AgentTaskBudgetSettings
     )

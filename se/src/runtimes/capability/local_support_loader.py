@@ -304,6 +304,88 @@ class LocalSupportLoader:
             self._loaded_skills.add(skill_id)
             return loaded
 
+    def verify_product_agent(self, policy) -> None:
+        """Check system manifest, instruction, catalog and registry provenance."""
+        import hashlib
+        from ..agent.resolver import AgentPolicyError
+
+        unavailable = lambda: AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503)
+        with self._lock:
+            entry = self._agent_manifests.get(policy.canonical_agent_id)
+            if entry is None:
+                raise unavailable()
+            path, discovered = entry
+            try:
+                raw = path.read_bytes()
+                manifest = json.loads(raw)
+                if (
+                    hashlib.sha256(raw).hexdigest() != policy.canonical_manifest_sha256
+                    or manifest != discovered
+                    or manifest.get("name") != policy.canonical_agent_id
+                    or bool(manifest.get("instruction"))
+                ):
+                    raise unavailable()
+                relative = manifest.get("instruction_file", "instruction.md")
+                if not isinstance(relative, str) or not relative:
+                    raise unavailable()
+                instruction_path = (path.parent / relative).resolve()
+                if path.parent.resolve() not in instruction_path.parents:
+                    raise unavailable()
+                instruction_bytes = instruction_path.read_bytes()
+                if hashlib.sha256(instruction_bytes).hexdigest() != policy.canonical_instruction_sha256:
+                    raise unavailable()
+                canonical = self._agent_from_manifest(
+                    manifest, instruction=instruction_bytes.decode("utf-8").strip()
+                )
+                catalog = self.container.capability_runtime.catalog
+                if not catalog.contains_definition(policy.canonical_agent_id):
+                    raise unavailable()
+                definition = catalog.get_definition(policy.canonical_agent_id)
+                if (
+                    definition.kind != CapabilityKind.AGENT
+                    or definition.metadata.get("server_managed") is not True
+                    or definition.metadata.get("kind") != "AGENT"
+                ):
+                    raise unavailable()
+                implementations = catalog.list_implementations(
+                    policy.canonical_agent_id, routable_only=True
+                )
+                canonical_implementation_id = (
+                    f"server:agent:{policy.canonical_agent_id}"
+                )
+                if (
+                    len(implementations) != 1
+                    or implementations[0].implementation_id != canonical_implementation_id
+                    or implementations[0].capability_id != policy.canonical_agent_id
+                    or implementations[0].owner_type != CapabilityOwnerType.SYSTEM
+                    or implementations[0].location != CapabilityExecutionLocation.SERVER
+                    or implementations[0].driver_kind != "LAZY_AGENT_RUNTIME"
+                    or implementations[0].state != CapabilityImplementationState.ENABLED
+                ):
+                    raise unavailable()
+                bound = self.container.capability_runtime.driver_registry.get(
+                    canonical_implementation_id
+                )
+                if (
+                    not isinstance(bound, LazyAgentCapabilityDriver)
+                    or bound._loader is not self
+                    or bound.definition.capability_id != policy.canonical_agent_id
+                ):
+                    raise unavailable()
+                loaded = self.container.agent_registry.get_loaded(policy.canonical_agent_id)
+                if loaded is not None and loaded != canonical:
+                    raise unavailable()
+                for alias in policy.aliases:
+                    if (
+                        catalog.contains_definition(alias)
+                        or self.container.agent_registry.get_loaded(alias) is not None
+                    ):
+                        raise unavailable()
+            except (OSError, UnicodeError, TypeError, KeyError, ValueError) as exc:
+                if isinstance(exc, AgentPolicyError):
+                    raise
+                raise unavailable() from None
+
     def load_agent(self, agent_id: str) -> AgentDefinition | None:
         with self._lock:
             existing = self.container.agent_registry.get_loaded(agent_id)

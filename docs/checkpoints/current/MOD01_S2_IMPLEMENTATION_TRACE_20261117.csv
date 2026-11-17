@@ -1,0 +1,42 @@
+case_id,scenario,implementation_status,evidence_test_file,evidence_limit
+S2-01,AGENT missing selectors,SCOPED_TEST_PASS,se/tests/architecture/test_aos1_agent_resolution.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-02,AGENT invalid explicit selector,SCOPED_TEST_PASS,se/tests/architecture/test_aos1_agent_resolution.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-03,AGENT missing AgentRuntime,SCOPED_TEST_PASS,se/tests/architecture/test_aos1_agent_resolution.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-04,AGENT no selector,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-05,AGENT explicit null,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-06,AGENT explicit canonical,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-07,AGENT metadata default canonical,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-08,AGENT both selectors canonical,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-09,AGENT explicit canonical plus conflicting default,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-10,AGENT explicit blank or nonstring,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-11,AGENT metadata default blank or nonstring,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-12,AGENT malformed metadata.routing object,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-13,AGENT unknown valid selector,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-14,AGENT selects specialist agent-web-researcher,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-15,AGENT uses unregistered alias with empty v1 allowlist,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-16,Approved versioned alias maps directly to canonical,COMPONENT_ONLY,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Component or source seam checked; full HTTP/SSE/startup/in-flight behavior unverified
+S2-17,Alias points to specialist definition,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-18,Alias shadows existing different Agent ID,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-19,"Alias chain, cycle or wildcard",COMPONENT_ONLY,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Component or source seam checked; full HTTP/SSE/startup/in-flight behavior unverified
+S2-20,Approved manifest SHA mismatches,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-21,Approved instruction SHA mismatches,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-22,Key-only validated Identity.user_id absent,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-23,User requests foreign conversation session,HOLD_NO_SCOPED_PROOF,,No S2 proof; requires separate owner/integration gate
+S2-24,Canonical catalog definition not permitted,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-25,Canonical catalog definition absent or disabled,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-26,AgentRuntime not initialized,SCOPED_TEST_PASS,se/tests/architecture/test_aos1_agent_resolution.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-27,Owner/selector denied before response,COMPONENT_ONLY,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Component or source seam checked; full HTTP/SSE/startup/in-flight behavior unverified
+S2-28,Owner/selector denied after stream started,COMPONENT_ONLY,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Component or source seam checked; full HTTP/SSE/startup/in-flight behavior unverified
+S2-29,agent_enabled false,SCOPED_TEST_PASS,se/tests/architecture/test_aos1_agent_resolution.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-30,Explicit specialist Task creation,COMPONENT_ONLY,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Component or source seam checked; full HTTP/SSE/startup/in-flight behavior unverified
+S2-31,User chooses No agent selected in ENFORCED UI,HOLD_NO_SCOPED_PROOF,,No S2 proof; requires separate owner/integration gate
+S2-32,Legacy explicit LOCAL_OFFLINE path,HOLD_NO_SCOPED_PROOF,,No S2 proof; requires separate owner/integration gate
+S2-33,Client metadata forges owner_user_id and foreign session,HOLD_NO_SCOPED_PROOF,,No S2 proof; requires separate owner/integration gate
+S2-34,Policy generation changes during existing execution,COMPONENT_ONLY,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Component or source seam checked; full HTTP/SSE/startup/in-flight behavior unverified
+S2-35,Invalid config while enforcement selected,COMPONENT_ONLY,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Component or source seam checked; full HTTP/SSE/startup/in-flight behavior unverified
+S2-36,Caller-defined registry entry shadows system canonical,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-37,Coordinator advertises terminal/file write tools,HOLD_NO_SCOPED_PROOF,,No S2 proof; requires separate owner/integration gate
+S2-38,Two users select same canonical definition,HOLD_NO_SCOPED_PROOF,,No S2 proof; requires separate owner/integration gate
+S2-39,Request metadata forges policy version,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-40,Explicit canonical but metadata default malformed,SCOPED_TEST_PASS,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Unit/architecture scoped; not a deployed E2E acceptance
+S2-41,Policy becomes unavailable after startup,COMPONENT_ONLY,se/tests/architecture/test_mod01_s2_server_agent_policy.py,Component or source seam checked; full HTTP/SSE/startup/in-flight behavior unverified

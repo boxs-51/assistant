@@ -1281,6 +1281,11 @@ async def bootstrap_runtime_kernel(
         sandbox_manager=sandbox_manager,
     )
     builtin_support = register_builtin_support(container)
+    # Validate the operator-pinned product Agent before serving ENFORCED traffic.
+    # LEGACY remains the default and incurs no extra manifest I/O.
+    selection_policy = getattr(getattr(config, "agent", None), "selection_policy", None)
+    if selection_policy is not None and selection_policy.mode == "ENFORCED":
+        container.support_loader.verify_product_agent(selection_policy)
     await _reserve_bootstrap_capability_namespaces(container, capability_catalog)
     published_trusted_skills = await _publish_explicit_trusted_bootstrap_skills(
         container, builtin_support["skills"]
