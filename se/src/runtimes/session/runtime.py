@@ -11,6 +11,8 @@ from ...domain.schemas.identity import Identity
 from ...application.messages import (
     CanonicalMessageService,
     MessageAccessDeniedError,
+    MessageSessionAccessDeniedError,
+    MessageAssetAccessDeniedError,
     MessagePersistenceError,
     NonCanonicalAssetContentError,
 )
@@ -148,13 +150,40 @@ class SessionRuntime(BaseRuntime):
                 turn_id=turn_id,
             )
         except MessageAccessDeniedError as exc:
-            # Preserve the pre-F4 Session ownership-denial transport contract:
-            # fail closed without publishing a provider event.
+            # No foreign owner, resource ID or SQL exception crosses transport.
+            route = event.payload.get("_server_route")
+            enforced = isinstance(route, dict) and route.get("enforced") is True
             logger.warning(
-                "Session access denied",
-                session_id=session_id,
-                error=str(exc),
+                "Canonical message access denied",
+                enforced=enforced,
+                error_type=type(exc).__name__,
             )
+            if enforced:
+                if isinstance(exc, MessageSessionAccessDeniedError):
+                    error_code = "SESSION_NOT_ACCESSIBLE"
+                    failure_domain = "SESSION_ACCESS"
+                    public_error = "Session is not accessible."
+                elif isinstance(exc, MessageAssetAccessDeniedError):
+                    error_code = "ASSET_NOT_ACCESSIBLE"
+                    failure_domain = "MESSAGE_ASSET"
+                    public_error = "Asset is not accessible."
+                else:
+                    error_code = "MESSAGE_ACCESS_DENIED"
+                    failure_domain = "MESSAGE_PERSISTENCE"
+                    public_error = "Message is not accessible."
+                await self.event_bus.publish(BaseEvent(
+                    event_name="provider.failed",
+                    session_id=event.session_id,
+                    turn_id=event.turn_id,
+                    payload={
+                        "error": public_error,
+                        "error_code": error_code,
+                        "failure_domain": failure_domain,
+                        "retryable": False,
+                        "status_code": 404,
+                    },
+                ))
+            # Preserve LEGACY/DIRECT silent-denial compatibility explicitly.
             return
         except (MessagePersistenceError, ValueError) as exc:
             await self._publish_persistence_failure(event, exc, status_code=400)

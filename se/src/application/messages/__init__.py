@@ -1,5 +1,7 @@
 from .errors import (
     MessageAccessDeniedError,
+    MessageSessionAccessDeniedError,
+    MessageAssetAccessDeniedError,
     MessageAssetStateError,
     MessageNotFoundError,
     MessagePersistenceError,
@@ -11,6 +13,8 @@ __all__ = [
     "CanonicalMessageService",
     "MessagePersistenceError",
     "MessageAccessDeniedError",
+    "MessageSessionAccessDeniedError",
+    "MessageAssetAccessDeniedError",
     "MessageNotFoundError",
     "NonCanonicalAssetContentError",
     "MessageAssetStateError",

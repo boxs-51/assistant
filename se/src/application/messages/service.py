@@ -5,7 +5,8 @@ from typing import Any, Mapping, Optional, Sequence
 
 from ...domain.schemas.message import GatewayMessage
 from .errors import (
-    MessageAccessDeniedError,
+    MessageSessionAccessDeniedError,
+    MessageAssetAccessDeniedError,
     MessageAssetStateError,
     MessageNotFoundError,
     NonCanonicalAssetContentError,
@@ -47,7 +48,7 @@ class CanonicalMessageService:
                     session_id=session_id,
                 )
             elif session.user_id != owner_user_id:
-                raise MessageAccessDeniedError(
+                raise MessageSessionAccessDeniedError(
                     f"Session {session_id} is not owned by this identity."
                 )
 
@@ -97,7 +98,7 @@ class CanonicalMessageService:
                 raise MessageNotFoundError(f"Session {session_id} not found.")
             owner = owner_user_id or session.user_id
             if not owner or session.user_id != owner:
-                raise MessageAccessDeniedError(
+                raise MessageSessionAccessDeniedError(
                     f"Session {session_id} is not owned by this identity."
                 )
             canonical, occurrences = await self._canonicalize_content(
@@ -163,7 +164,9 @@ class CanonicalMessageService:
                             owner_user_id=owner_user_id,
                         )
                     except PermissionError as exc:
-                        raise MessageAccessDeniedError(str(exc)) from exc
+                        raise MessageAssetAccessDeniedError(
+                            "Canonical asset is not accessible."
+                        ) from exc
                     except (KeyError, ValueError) as exc:
                         raise MessageAssetStateError(str(exc)) from exc
                     pinned[asset_id] = records
