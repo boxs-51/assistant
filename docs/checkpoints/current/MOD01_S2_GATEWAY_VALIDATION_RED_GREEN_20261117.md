@@ -49,3 +49,12 @@ selector, so S2 resolver tests did not detect the leakage.
 **Next:** exact committed-source regression; independent review of S2
 Gateway/DTO error status and Auth isolation, then separately gated
 isolated network/ASGI and UI policy-discovery acceptance.
+
+
+## Exact committed-source regression receipt
+
+- Implementation/test/document commit: `a633c3bcc672da1d881504ef63f1b91d1eed935d`.
+- Re-executed after commit on Windows project venv with the six selected test files listed in this checkpoint's regression expansion: **98 PASS / 0 FAIL / 0 SKIP in 3.00 s**; process exit 0.
+- One Starlette HTTP 422 deprecation warning; no code warning fix in this slice.
+- Post-test `git status --short` had only the two original unrelated R14 dirty docs; no S2 untracked/staged state.
+- No push, merge, release, Main Host update, ENFORCED enablement, actual model/Tool action or real network E2E.
