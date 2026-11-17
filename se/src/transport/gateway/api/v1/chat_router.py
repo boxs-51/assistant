@@ -179,7 +179,14 @@ async def parse_and_validate_request(request: Request) -> GatewayChatRequest:
     except ValidationError as val_err:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={"message": "Invalid request schema", "errors": val_err.errors()},
+            detail={
+                "message": "Invalid request schema",
+                "errors": val_err.errors(
+                    include_input=False,
+                    include_context=False,
+                    include_url=False,
+                ),
+            },
         )
     except Exception:
         raise HTTPException(status_code=400, detail="Malformed JSON.")
