@@ -61,3 +61,19 @@ Development environment: project venv Python 3.12, asyncpg 0.31.0, PostgreSQL 18
 **Decision:** OS-process restart with PostgreSQL durable SQL rehydration is PASS within the listed scope. Do not claim complete Agent resume, HITL composition or full R14 exit.
 
 [COMP02 plan](AE_R14_COMP02_RED_FIRST_PLAN_2F43E0F3.md) | [PG01 audit](AE_R14_PG01_INDEPENDENT_AUDIT_2F43E0F3.md) | [Root ledger](../../../CHECK_POINT_ACTION.md).
+
+
+## Post-commit verification (source commit 3878ab6d)
+
+After committing Phase A test/helper code at full SHA 3878ab6d674fff38126cedbda250374997da6a73, a brand-new local PostgreSQL 18.7 cluster was initialized in the ignored repo test directory and the E2E rerun with E:\assistant\venv\Scripts\python.exe.
+
+- Result: 2 passed in 13.90s; runner exit code 0; no PostgreSQL SKIP
+- Parent PID 19524; S1 launcher PID 19932 and actual server PID 22484; S2 launcher PID 26356 and actual server PID 9232
+- PostgreSQL backend PIDs: S1 26432, S2 5008; Task revision 0 to 1; claim CREATED to REJECTED; checkpoint cp-r7f
+- pg_ctl fast stop and independent status readback PASS (status exit 3); loopback port 55432 free
+- Removed exactly the stopped ephemeral PostgreSQL data directory (48.6 MiB). Kept only ignored portable PostgreSQL binaries and sanitized local receipt.
+- Sanitized receipt path: .test-runtime/r14_pg01/comp02_pytest_sanitized.txt
+- Receipt raw SHA-256: 52c750730a713167b836bdcd94214aa3a2ad9933a88ba1b0de42ac1e0265f4d7 (423 bytes). Credential/DSN marker scan clean.
+- This run validates the exact source commit; docs-only follow-up commits do not alter the executable test implementation.
+
+**Post-commit disposition:** PHASE_A1_REAL_OS_PROCESS_POSTGRES_PASS / A2_B_C_HOLD. Historical R14 overall remains HOLD.
