@@ -57,6 +57,7 @@ class AgentPolicyError(ValueError):
         "AGENT_OWNER_REQUIRED": "Owner-scoped Agent access is not permitted.",
         "AGENT_NOT_PERMITTED": "Agent is not permitted for this identity.",
         "AGENT_DEFAULT_UNAVAILABLE": "Approved server Agent is unavailable.",
+        "AGENT_RUNTIME_UNAVAILABLE": "Agent execution runtime is unavailable.",
     }
 
     def __init__(self, code: str, status_code: int) -> None:

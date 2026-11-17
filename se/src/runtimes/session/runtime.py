@@ -45,7 +45,9 @@ class SessionRuntime(BaseRuntime):
         if self.uow_factory is None:
             raise ValueError("SessionRuntime requires uow_factory.")
         if not self._subscribed:
-            self.event_bus.subscribe("transport.event.request_received", self._on_request_received)
+            self.event_bus.subscribe(
+                "chat.command.persist_admitted", self._on_admitted_request
+            )
             self.event_bus.subscribe("provider.chat.responded", self._on_provider_responded)
             self.event_bus.subscribe("provider.stream.chunk_emitted", self._on_stream_chunk)
             self.event_bus.subscribe("provider.stream.completed", self._on_stream_completed)
@@ -59,7 +61,9 @@ class SessionRuntime(BaseRuntime):
     async def stop(self) -> None:
         self._is_running = False
         if self.event_bus is not None and self._subscribed:
-            self.event_bus.unsubscribe("transport.event.request_received", self._on_request_received)
+            self.event_bus.unsubscribe(
+                "chat.command.persist_admitted", self._on_admitted_request
+            )
             self.event_bus.unsubscribe("provider.chat.responded", self._on_provider_responded)
             self.event_bus.unsubscribe("provider.stream.chunk_emitted", self._on_stream_chunk)
             self.event_bus.unsubscribe("provider.stream.completed", self._on_stream_completed)
@@ -74,6 +78,49 @@ class SessionRuntime(BaseRuntime):
                 )
             self.message_service = CanonicalMessageService(self.uow_factory)
         return self.message_service
+
+    async def _on_admitted_request(self, event: BaseEvent) -> None:
+        """Only one-time Workflow-issued admission can enter the SQL authority."""
+        workflow = getattr(
+            getattr(self.context, "container", None),
+            "workflow_runtime",
+            None,
+        )
+        consume = getattr(workflow, "consume_chat_admission", None)
+        receipt = consume(event) if callable(consume) else None
+        if receipt is None:
+            await self.event_bus.publish(BaseEvent(
+                event_name="provider.failed",
+                session_id=event.session_id,
+                turn_id=event.turn_id,
+                payload={
+                    "error": "Request was not admitted.",
+                    "error_code": "AGENT_ADMISSION_REQUIRED",
+                    "failure_domain": "AGENT_ROUTING",
+                    "retryable": False,
+                    "status_code": 403,
+                },
+            ))
+            return
+
+        payload = dict(event.payload)
+        payload.pop("_server_admission_ticket", None)
+        payload.pop("admission", None)
+        # Only ENFORCED Agent turns carry an internal route binding.
+        # DIRECT/LEGACY retain their pre-existing event payload contract.
+        if receipt.enforced:
+            payload["_server_route"] = {
+                "enforced": True,
+                "agent_id": receipt.agent_id,
+                "source": receipt.selection_source,
+                "version": getattr(receipt.policy, "version", None),
+                "policy_fingerprint": workflow._policy_fingerprint(receipt.policy),
+            }
+        else:
+            payload.pop("_server_route", None)
+        await self._on_request_received(
+            event.model_copy(update={"payload": payload})
+        )
 
     async def _on_request_received(self, event: BaseEvent):
         session_id = event.session_id
