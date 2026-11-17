@@ -109,7 +109,13 @@ def test_p1_real_upgrade_replay_and_downgrade_does_not_revoke_grants(
     database = tmp_path / "p1-upgrade.sqlite3"
     config = _config(database, monkeypatch)
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == [REVISION]
+    # The terminal permission revision is an immutable ancestor, not a
+    # permanently frozen Alembic head; future additive migrations are valid.
+    heads = script.get_heads()
+    assert len(heads) == 1
+    assert REVISION in {
+        r.revision for r in script.walk_revisions(base="base", head=heads[0])
+    }
     assert script.get_revision(REVISION).down_revision == PREVIOUS
     command.upgrade(config, PREVIOUS)
     _seed_legacy_rows(database)

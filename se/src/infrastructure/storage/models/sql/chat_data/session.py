@@ -57,3 +57,6 @@ class Message(Base):
 
     # Relationship
     session: Mapped["Session"] = relationship("Session", back_populates="messages")
+
+# Register the additive durable-turn models alongside canonical Session/Message.
+from .turn_receipt import ChatTurnReceipt, ChatTurnOutput  # noqa: E402,F401
