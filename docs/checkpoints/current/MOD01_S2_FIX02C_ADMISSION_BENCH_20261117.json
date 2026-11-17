@@ -1,0 +1,70 @@
+{
+  "admission_plus_precommit_fake_uow": {
+    "bytes_read": 1255040,
+    "cpu_ms_total": 203.125,
+    "fake_uow_commits": 160,
+    "manifest_instruction_reads": 640,
+    "mean_ms": 1.1655,
+    "n": 160,
+    "p50_ms": 1.1526,
+    "p95_ms": 1.2681,
+    "p99_ms": 1.403,
+    "throughput_per_s": 857.97,
+    "verify_calls": 320
+  },
+  "allocation_probe": {
+    "batch": 12,
+    "python_traced_current_bytes": 29824,
+    "python_traced_peak_bytes": 43791
+  },
+  "concurrent_admission_fake_uow": {
+    "bytes_read": 1255040,
+    "completed_per_second_wall": 741.11,
+    "cpu_ms_total": 203.125,
+    "manifest_instruction_reads": 640,
+    "mean_ms": 1.3043,
+    "n": 160,
+    "p50_ms": 1.1863,
+    "p95_ms": 1.3187,
+    "p99_ms": 1.7444,
+    "parallelism": 8,
+    "throughput_per_s": 766.72,
+    "verify_calls": 320,
+    "wall_seconds": 0.2159
+  },
+  "first_observed_ms": 0.6838,
+  "metadata": {
+    "backend": "real manifest SHA verification, fake in-memory Session UoW",
+    "caveats": [
+      "physical cold-cache not measured",
+      "not network ASGI or PostgreSQL",
+      "filesystem read_bytes may hit Windows file cache",
+      "CPU timing process scoped; single process",
+      "tracemalloc measured separately from timing"
+    ],
+    "mode": "ENFORCED synthetic isolated harness, not enabled on Host",
+    "samples_per_scenario": 160
+  },
+  "rejected_selector": {
+    "manifest_instruction_reads": 0,
+    "mean_ms": 0.003,
+    "n": 160,
+    "p50_ms": 0.0029,
+    "p95_ms": 0.0031,
+    "p99_ms": 0.0046,
+    "throughput_per_s": 329015.01,
+    "verify_calls": 0
+  },
+  "single_verification": {
+    "bytes_read": 627520,
+    "cpu_ms_total": 78.125,
+    "manifest_instruction_reads": 320,
+    "mean_ms": 0.4786,
+    "n": 160,
+    "p50_ms": 0.4686,
+    "p95_ms": 0.4946,
+    "p99_ms": 0.5877,
+    "throughput_per_s": 2089.63,
+    "verify_calls": 160
+  }
+}
