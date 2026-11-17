@@ -78,3 +78,10 @@ The nonstring selector event is injected directly into internal EventBus to test
 - Preserve unrelated dirty files CHECK_POINT_ACTION.md and docs/checkpoints/current/AE_R14_COMP02_PHASEA_CLEANUP_P1_RED_GREEN_20261117.md; never stage them.
 
 **Exit:** RED-first tests established / implementation HOLD. Exact-commit receipt to be appended after test-only commit.
+## 8. Exact committed-source verification
+
+- **Source/test/doc commit:** 13891f91adaa65fb280c1095156b35afaf0f57b8 (base before test-only commit: fa4f2d02c967ff801c4830d5505b3574444ca29e).
+- **Explicit RED acceptance replay on committed HEAD:** Command: venv/Scripts/python.exe -B -m pytest -q se/tests/architecture/mod01_s2_fix02a_admission_red_oracles.py --tb=no --show-capture=no. Result: **13 FAILED, 4 PASSED in 2.90 s; exit 1 EXPECTED**, with same thirteen scenarios as initial RED.
+- **Existing green regression on same committed HEAD:** exact 8-file S2-FIX-01, Gateway R2.1/SSE, S1 Agent, builtin, Session Phase2 matrix returned **114 PASSED / 0 FAIL / 0 SKIP in 3.35 s; exit 0**, with 1 existing Starlette HTTP_422 deprecation warning.
+- **Scope verification:** committed files are the non-auto-collected oracle and this checkpoint only; no production source or Client UI diff. Pre-existing R14 dirty docs remained outside staging/commit. No actual HTTP/SSE, PostgreSQL, physical tool, credential or Main Host test executed.
+- **Why RED is retained:** S2-FIX-02A was authorized to establish proof and executable acceptance gates, NOT to change Workflow/Session event ownership. Do not run the explicit RED oracle as a required-green CI gate until S2-FIX-02B implementation is accepted.
