@@ -328,9 +328,10 @@ class AgentSelectionPolicySettings(BaseModel):
             ):
                 raise ValueError("Agent alias must map directly to the canonical Agent")
         if self.mode == "ENFORCED":
-            if self.version == "mod01-s2-v1" and (
-                self.canonical_agent_id != "agent-coordinator" or self.aliases
-            ):
+            # A new policy version must be explicitly reviewed and implemented.
+            if self.version != "mod01-s2-v1":
+                raise ValueError("Unsupported ENFORCED Agent selection policy version")
+            if self.canonical_agent_id != "agent-coordinator" or self.aliases:
                 raise ValueError("S2 v1 permits only agent-coordinator with no aliases")
             for digest in (
                 self.canonical_manifest_sha256,

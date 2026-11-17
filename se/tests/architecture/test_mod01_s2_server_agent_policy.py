@@ -80,12 +80,9 @@ def test_s2_invalid_or_conflicting_selector_fails_closed(body,code,status):
     registry.get.assert_not_called()
 
 
-def test_s2_explicit_versioned_alias_never_selects_specialist():
-    p=policy(aliases={"legacy-coordinator":"agent-coordinator"},version="mod01-s2-v2")
-    selection=AgentResolver(SimpleNamespace(get=Mock())).select_product(
-        {"agent_id":"legacy-coordinator"},p)
-    assert selection.agent_id=="agent-coordinator"
-    assert selection.source=="EXPLICIT_ALIAS"
+def test_s2_future_alias_version_is_not_approved():
+    with pytest.raises((ValueError, ValidationError)):
+        policy(aliases={"legacy-coordinator":"agent-coordinator"}, version="mod01-s2-v2")
 
 
 async def invoke(body=None,*,user_id="u1",allow=True,has_catalog=True,verify=True,registry_missing=False,auth_type="jwt"):
@@ -179,7 +176,8 @@ def test_s2_loader_rejects_specialist_alias_collision():
     container=source_loader()
     with pytest.raises(AgentPolicyError):
         container.support_loader.verify_product_agent(policy(
-            version="mod01-s2-v2",aliases={"agent-web-researcher":"agent-coordinator"}))
+            mode="LEGACY", version="mod01-s2-v2",
+            aliases={"agent-web-researcher":"agent-coordinator"}))
 
 
 def test_s2_loader_rejects_manifest_or_instruction_pin_mismatch():
