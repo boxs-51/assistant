@@ -67,3 +67,13 @@ The PostgreSQL suite uses a non-test_ filename so default pytest/CI cannot accid
 | Production switch, Main Host, push/merge | NOT_TOUCHED | explicitly out of scope |
 
 **Final disposition for this design-only slice:** ADR and gated RED test suite delivered, runtime unchanged. PostgreSQL acceptance and production readiness remain HOLD, not GREEN. Preserve pre-existing dirty CHECK_POINT_ACTION.md and docs/checkpoints/current/AE_R14_COMP02_PHASEA_CLEANUP_P1_RED_GREEN_20261117.md without touching, staging or resetting either.
+
+
+## Post-commit exact-SHA test receipt (design artifacts)
+
+- **Design/test source SHA checked:** `821d74e396ee9a8d33139f4e81ab64bf8412aaed` (five scoped artifacts only).
+- **Selected regression replay at exact SHA:** 208 PASSED, 0 FAILED, 0 SKIPPED, 1 pre-existing Starlette HTTP_422 deprecation warning; 66.18 seconds wall reported by pytest. This is regression latency, NOT an admission benchmark or SLO.
+- **PostgreSQL opt-in suite replay at exact SHA:** 7 SKIPPED in 7.54 seconds, no database connected. This is **HOLD**, not PostgreSQL PASS/RED execution evidence.
+- **Guard unit tests:** 9 PASSED (included in 208); preflight strict status HOLD with missing dedicated loopback DB/role and explicit test flags. No actual PostgreSQL or Alembic DDL run.
+- **Git safety readback:** HEAD `821d74e3` at verification; only pre-existing two R14 dirty files remain, and no uncommitted `se/src` or Client changes.
+- This checkpoint receipt was added after the exact-SHA tests; its docs-only commit does not modify the verified runtime/tests.
