@@ -65,3 +65,17 @@ Launch two independent S2/S3 worker PIDs with separate database sessions against
 **Current state: DESIGN ONLY.** None of the five proposed composed E2E selectors exists or has been executed. No production runtime code change is justified, and current R14 full exit remains HOLD. Implement Phase A first with a RED-first test and real PostgreSQL process-boundary witness, audit that result, then proceed to B and C. Do not merge to Main until independent review of actual composed test receipts.
 
 [Independent PG01 audit](AE_R14_PG01_INDEPENDENT_AUDIT_2F43E0F3.md) | [Root checkpoint ledger](../../../CHECK_POINT_ACTION.md).
+
+
+## Execution update — Phase A (2026-11-17)
+
+The earlier DESIGN_ONLY state describes this plan at creation time. Subsequent Phase A implementation has demonstrated a true Windows OS process boundary with fresh PostgreSQL server sessions: S1 committed SQL state, was forcibly killed, and S2 rehydrated Task/Execution/checkpoint/CREATED claim before atomic Task completion and claim rejection. The worker uses R7-J Gateway construction and parent-owned PG01 schema; runtime application code remains unchanged.
+
+- RED: missing process worker, then Windows venv launcher PID mismatch under real PostgreSQL
+- GREEN: 2 PASS in 46.85s; hardened rerun 2 PASS in 16.58s; PostgreSQL stop readback PASS
+- R7-J original SQLite regression: 1 PASS in 29.07s
+- Scope: A1 process boundary plus SQL rehydration PASS; A2 TaskBudget/claim consumption and full Agent continuation NOT_RUN; B/C HITL/K1/K2/multiworker NOT_RUN
+
+[Exact Phase A execution receipt](AE_R14_COMP02_PHASEA_REAL_OS_PG_20261117.md).
+
+**Updated status:** A1_SCOPED_PASS / A2_B_C_HOLD; no full R14 certification.

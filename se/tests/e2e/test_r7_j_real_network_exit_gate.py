@@ -354,11 +354,16 @@ async def _build_server(
     db_path: Path | None = None,
     initialize_schema: bool = True,
     seed_session: bool = True,
+    database_url: str | None = None,
 ):
     db_path = db_path or (tmp_path / "r7-j-server.sqlite3")
-    engine = create_async_engine(
-        f"sqlite+aiosqlite:///{db_path.as_posix()}",
-        connect_args={"timeout": 5},
+    engine = (
+        create_async_engine(database_url, pool_pre_ping=True)
+        if database_url is not None
+        else create_async_engine(
+            f"sqlite+aiosqlite:///{db_path.as_posix()}",
+            connect_args={"timeout": 5},
+        )
     )
     if initialize_schema:
         async with engine.begin() as connection:
