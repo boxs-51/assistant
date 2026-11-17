@@ -229,11 +229,12 @@ class UIBridge:
         )
         if not isinstance(agent_enabled, bool):
             return {"success": False, "error": "agent_enabled phai la boolean."}
-        agent_id = str(
-            payload.get("agent_id")
-            if "agent_id" in payload
-            else self._chat_preferences.get("agent_id") or ""
-        ).strip() or None
+        raw_agent_id = payload.get(
+            "agent_id", self._chat_preferences.get("agent_id")
+        )
+        if raw_agent_id is not None and not isinstance(raw_agent_id, str):
+            return {"success": False, "error": "agent_id phai la chuoi hoac null."}
+        agent_id = (raw_agent_id or "").strip() or None
         requested_limits = payload.get(
             "agent_limits", self._chat_preferences.get("agent_limits")
         )

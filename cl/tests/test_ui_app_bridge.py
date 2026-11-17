@@ -438,3 +438,42 @@ def test_submit_prompt_passes_configured_agent_time_budgets(monkeypatch):
     request = bridge._client_runtime.chat_calls[0]
     assert request.agent_limits.timeout_seconds == 600
     assert request.agent_limits.tool_timeout_seconds == 330
+
+
+def test_mod01_no_agent_selected_roundtrips_as_null_to_gateway(monkeypatch):
+    class ImmediateThread:
+        def __init__(self, target, daemon):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    monkeypatch.setattr("cl.src.ui.bridge.threading.Thread", ImmediateThread)
+    for raw_id in (None, "", "  "):
+        bridge, _, _ = _bridge()
+        result = bridge.set_chat_preferences({
+            "provider": "mock",
+            "model": "mock-chat",
+            "execution_mode": "ONLINE_AGENT",
+            "agent_enabled": True,
+            "agent_id": raw_id,
+        })
+        assert result["success"] is True
+        assert result["data"]["agent_id"] is None
+        bridge.submit_prompt("hello", conversation_id="conversation-1")
+        request = bridge._client_runtime.chat_calls[0]
+        assert request.agent_enabled is True
+        assert request.agent_id is None
+
+
+def test_mod01_rejects_nonstring_client_agent_preference_atomically():
+    bridge, _, _ = _bridge()
+    prior = dict(bridge._chat_preferences)
+    result = bridge.set_chat_preferences({
+        "provider": "mock",
+        "model": "mock-chat",
+        "agent_enabled": True,
+        "agent_id": 42,
+    })
+    assert result["success"] is False
+    assert bridge._chat_preferences == prior

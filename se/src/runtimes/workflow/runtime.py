@@ -13,7 +13,7 @@ from ...domain.schemas.agent_execution import AgentExecutionLimits, MAX_AGENT_PR
 from ..agent.contracts.context import AgentExecutionContext
 from ..agent.adapters.messages import jsonable
 from ..agent.ids import AgentExecutionIdFactory
-from ..agent.resolver import AgentResolutionError, AgentResolver
+from ..agent.resolver import AgentResolutionError, AgentResolver, AgentSelectionError
 from ..agent.waiting_ticket import build_waiting_ticket_payload
 
 logger = structlog.get_logger(__name__)
@@ -171,12 +171,23 @@ class WorkflowRuntime(BaseRuntime):
         ):
             await self._execute_direct(event, body)
             return
-        if mode == "AGENT" and getattr(
-            self.container,
-            "agent_runtime",
-            None,
-        ):
-            await self._execute_agent(event, body)
+        if mode == "AGENT":
+            if getattr(self.container, "agent_runtime", None) is None:
+                # Do not downgrade a requested Agent into direct inference.
+                await self.event_bus.publish(BaseEvent(
+                    event_name="provider.failed",
+                    session_id=event.session_id,
+                    turn_id=event.turn_id,
+                    payload={
+                        "error": "Agent execution runtime is unavailable.",
+                        "error_code": "AGENT_RUNTIME_UNAVAILABLE",
+                        "failure_domain": "AGENT_ROUTING",
+                        "retryable": True,
+                        "status_code": 503,
+                    },
+                ))
+            else:
+                await self._execute_agent(event, body)
             return
         await self.event_bus.publish(
             BaseEvent(
@@ -543,21 +554,25 @@ class WorkflowRuntime(BaseRuntime):
                 or getattr(exc, "error_code", None)
                 or type(exc).__name__
             )
+            failure = {
+                "error": str(exc),
+                "error_code": error_code,
+                "failure_domain": getattr(exc, "failure_domain", "AGENT"),
+                "retryable": bool(getattr(exc, "retryable", False)),
+                "status_code": (
+                    403 if isinstance(exc, PermissionError)
+                    else 400 if isinstance(exc, (ValueError, LookupError))
+                    else 500
+                ),
+            }
+            if isinstance(exc, AgentSelectionError):
+                failure["selection_source"] = exc.source
+                failure["selection_field"] = exc.field
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=event.session_id,
                 turn_id=event.turn_id,
-                payload={
-                    "error": str(exc),
-                    "error_code": error_code,
-                    "failure_domain": getattr(exc, "failure_domain", "AGENT"),
-                    "retryable": bool(getattr(exc, "retryable", False)),
-                    "status_code": (
-                        403 if isinstance(exc, PermissionError)
-                        else 400 if isinstance(exc, (ValueError, LookupError))
-                        else 500
-                    ),
-                },
+                payload=failure,
             ))
 
     async def _handle_capability_executed(self, event: BaseEvent):
