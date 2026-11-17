@@ -130,7 +130,8 @@ async def test_session_runtime_creates_session_and_persists_latest_message():
     runtime.event_bus = bus
     runtime.uow_factory = lambda: uow
 
-    await runtime._on_request_received(BaseEvent(
+    # Exercise the SQL writer independently; event admission is tested in S2.
+    await runtime._persist_admitted_request(BaseEvent(
         event_name="transport.event.request_received",
         session_id="session-1",
         turn_id="turn-1",
@@ -259,7 +260,8 @@ async def test_session_runtime_rejects_session_owned_by_another_user():
     runtime.event_bus = bus
     runtime.uow_factory = lambda: uow
 
-    await runtime._on_request_received(BaseEvent(
+    # Exercise the SQL writer independently; event admission is tested in S2.
+    await runtime._persist_admitted_request(BaseEvent(
         event_name="transport.event.request_received",
         session_id="session-1",
         payload={"identity": identity().model_dump(), "request_body": {}},

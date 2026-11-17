@@ -118,11 +118,11 @@ class SessionRuntime(BaseRuntime):
             }
         else:
             payload.pop("_server_route", None)
-        await self._on_request_received(
+        await self._persist_admitted_request(
             event.model_copy(update={"payload": payload})
         )
 
-    async def _on_request_received(self, event: BaseEvent):
+    async def _persist_admitted_request(self, event: BaseEvent):
         session_id = event.session_id
         identity_data = event.payload.get("identity")
         if not session_id or not identity_data:
