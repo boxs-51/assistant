@@ -4,7 +4,7 @@
 **Branch:** feature/mod01-agent-selector-validation-red-first
 **Base:** MOD-00 424543e321d79747c16e3d5179d7b5449c93167d
 **Slice:** S1 strict supplied selectors + fail-closed AGENT runtime availability + client nullable preference.
-**Status:** RED_GREEN_TESTED / EXACT_COMMIT_ACCEPTANCE_PENDING / PRODUCT_DEFAULT_AGENT_HOLD
+**Status:** S1_SCOPED_EXACT_SOURCE_ACCEPTED / PRODUCT_DEFAULT_AGENT_HOLD / AOS2_NOT_FROZEN
 
 | Bước | Trạng thái | Bằng chứng |
 |---|---|---|
@@ -18,7 +18,8 @@
 | Initial scoped regression | PASS | 27 UI/client, 40 Agent/compat, 23 control routing, 11 delegation/TaskBudget PASS |
 | Gateway DTO additional source tests | PASS | 2 selectors confirmed null omitted and malformed metadata type retained |
 | Combined current-source regression | PASS | 16 selected test files, 103 PASS / 0 FAIL / 0 SKIP in 9.93 seconds |
-| Documentation/rollback/Git scope | PENDING | Do not stage pre-existing R14 dirty documents |
+| Implementation-commit acceptance | PASS | Source commit 52b81be26026641dcf48e718e88f807b1ed67786: same 16 files, 103 PASS / 0 FAIL / 0 SKIP in 3.52 seconds |
+| Documentation/rollback/Git scope | PASS | Only 7 MOD-01 implementation/docs files committed; R14 dirty docs excluded |
 | MOD-01 server default/alias policy | HOLD | D00-01/02 and AOS-2 still PROPOSED/NOT FROZEN |
 
 Current scope changes only resolver.py, workflow/runtime.py, client ui/bridge.py and two existing unit test files. No new Agent loop, no DB, capability grant, public API, TaskBudget or Auth modifications.
@@ -26,3 +27,10 @@ Current scope changes only resolver.py, workflow/runtime.py, client ui/bridge.py
 Next: combined RED-first regression and evidence, scope/SHA checks, commit only scoped files, rerun at exact commit. Then seek owner disposition for D00-01/02 before moving to product default Agent cutover.
 
 [MOD-01 report](MOD01_AGENT_SELECTION_ROUTING_RED_FIRST_20261117.md) | [MOD-00 source-backed ownership](MOD00_AGENT_CAPABILITY_PERSISTENCE_ARCHITECTURE_20261117.md).
+
+## Post-commit evidence
+
+- Implementation source commit: 52b81be26026641dcf48e718e88f807b1ed67786.
+- Exact implementation commit acceptance: 16 selected pytest files, 103 PASS in 3.52 seconds, no FAIL or SKIP; ran in E:\\assistant\\venv\\Scripts\\python.exe.
+- No tests claimed for server-approved default Agent, alias mapping, live provider, GUI visual, DB/restart or multiworker. Those decisions remain HOLD.
+- The later documentation-only receipt commit does not change implementation source.

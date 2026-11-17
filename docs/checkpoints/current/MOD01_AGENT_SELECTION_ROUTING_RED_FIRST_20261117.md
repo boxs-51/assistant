@@ -64,3 +64,7 @@ Không tạo selector/dispatcher/Agent loop mới. Không sửa chính sách Aut
 **HOLD:** D00-01 product default Agent source/server registry/compat aliases; D00-02 chính sách DIRECT tool rounds/LOCAL_OFFLINE/public multi-Agent migration; AOS-2 ADR-001/002 owner approval. Slice S1 chỉ xử lý validation/routing hardening và client null parity; không phải full product-default cutover.
 
 [MOD-01 checkpoint](MOD01_AGENT_SELECTION_ACTION_20261117.md) | [MOD-00 operation owners](MOD00_OWNER_ENTRYPOINT_MATRIX_20261117.csv).
+
+## 7. Exact implementation-commit acceptance
+
+At implementation commit 52b81be26026641dcf48e718e88f807b1ed67786, reran the same 16 targeted pytest files using the repo virtual environment: **103 PASS, 0 FAIL, 0 SKIP in 3.52s**. Git readback found only the two pre-existing dirty R14 checkpoint documents; they were not staged or committed. S1 is accepted only within this scope. D00-01/02, AOS-2 owner approval and full feature cutover remain HOLD.
