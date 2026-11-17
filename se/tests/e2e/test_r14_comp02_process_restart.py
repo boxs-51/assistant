@@ -21,6 +21,7 @@ import psutil
 import pytest
 
 from se.tests.e2e.r14_comp02_contract import TASK_ID, REQUEST_ID
+from se.tests.e2e.r14_comp02_owned_process import OwnedWindowsProcess
 from se.tests.integration.test_r14_pg01_postgres_races import _postgres_store
 from se.tests.integration.test_r9_h_race_matrix import _E1_EXECUTION, _E1_CHECKPOINT
 
@@ -43,45 +44,39 @@ def _unused_port() -> int:
 
 @dataclass(frozen=True)
 class _SpawnedGateway:
-    launcher: asyncio.subprocess.Process
+    launcher: OwnedWindowsProcess
     server_pid: int
     server_create_time: float
+    port: int
     url: str
     headers: dict[str, str]
 
 
-def _confirm_server_lineage(launcher_pid: int, server_pid: int) -> float:
-    """A Windows venv launcher may spawn the actual interpreter."""
+def _confirm_server_lineage(owner: OwnedWindowsProcess, server_pid: int):
+    """Job ownership remains valid even when the venv shim has exited."""
     assert server_pid != os.getpid(), "server PID equals pytest parent"
+    assert owner.owns_pid(server_pid), "server PID not in the test-owned Job"
     process = psutil.Process(server_pid)
-    if server_pid != launcher_pid:
-        assert launcher_pid in {parent.pid for parent in process.parents()}, (
-            "server PID not a descendant of the owned launcher"
-        )
     return process.create_time()
 
 
 async def _start_worker(mode, *, token, port, env, tmp_path):
-    log = (tmp_path / f"comp02-{mode}.stderr.txt").open(
-        "wb", buffering=0
+    child_env = dict(env)
+    child_env["R14_COMP02_TEST_TOKEN"] = token
+    child = OwnedWindowsProcess.start(
+        [sys.executable, "-B", "-m", WORKER_MODULE,
+         "--mode", mode, "--port", str(port)],
+        cwd=ROOT, env=child_env,
+        stderr_path=tmp_path / f"comp02-{mode}.stderr.txt",
     )
-    child = None
     try:
-        child_env = dict(env)
-        child_env["R14_COMP02_TEST_TOKEN"] = token
-        child = await asyncio.create_subprocess_exec(
-            sys.executable, "-B", "-m", WORKER_MODULE,
-            "--mode", mode, "--port", str(port),
-            cwd=str(ROOT), env=child_env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=log,
-        )
-        assert child.pid != os.getpid()
         headers = {"X-Comp02-Test-Token": token}
         url = f"http://127.0.0.1:{port}/_comp02"
         async with httpx.AsyncClient(timeout=6.0) as client:
             for _ in range(200):
-                if child.returncode is not None:
+                # The venv launcher may exit while its interpreter is live.
+                # The Job, not launcher.returncode, owns all descendants.
+                if child.active_processes() == 0:
                     break
                 try:
                     response = await client.get(url + "/ready", headers=headers)
@@ -89,70 +84,104 @@ async def _start_worker(mode, *, token, port, env, tmp_path):
                         info = response.json()
                         assert info["mode"] == mode
                         server_pid = int(info["server_pid"])
-                        birth = _confirm_server_lineage(child.pid, server_pid)
+                        birth = _confirm_server_lineage(child, server_pid)
                         return _SpawnedGateway(
                             launcher=child, server_pid=server_pid,
-                            server_create_time=birth, url=url, headers=headers,
+                            server_create_time=birth, port=port,
+                            url=url, headers=headers,
                         )
                 except (httpx.ConnectError, httpx.ConnectTimeout):
                     pass
                 await asyncio.sleep(0.15)
         raise AssertionError(
-            f"{mode} Gateway worker did not become ready; "
-            f"pid={child.pid}, rc={child.returncode}"
+            f"{mode} Gateway Job did not become ready; "
+            f"launcher_pid={child.pid}, rc={child.returncode}"
         )
-    except BaseException:
-        if child is not None and child.returncode is None:
-            try:
-                descendants = psutil.Process(child.pid).children(recursive=True)
-            except psutil.NoSuchProcess:
-                descendants = []
-            for descendant in reversed(descendants):
-                try:
-                    descendant.kill()
-                except psutil.NoSuchProcess:
-                    pass
-            child.kill()
-            await asyncio.wait_for(child.wait(), timeout=15)
+    except BaseException as initial:
+        try:
+            await child.terminate()
+        except BaseException as cleanup:
+            raise BaseExceptionGroup(
+                "COMP02 startup and Job cleanup both failed",
+                [initial, cleanup],
+            ) from None
         raise
-    finally:
-        log.close()
+
+
+def _is_same_process_alive(pid: int, create_time: float) -> bool:
+    try:
+        return psutil.Process(pid).create_time() == create_time
+    except psutil.NoSuchProcess:
+        return False
+
+
+def _port_is_free(port: int) -> bool:
+    with socket.socket() as sock:
+        sock.settimeout(0.35)
+        return sock.connect_ex(("127.0.0.1", port)) != 0
 
 
 async def _stop_child(worker: _SpawnedGateway | None, *, hard: bool):
     if worker is None:
         return
-    launcher = worker.launcher
+    owner = worker.launcher
+    soft_error = None
     try:
-        server = psutil.Process(worker.server_pid)
-    except psutil.NoSuchProcess:
-        server = None
-    if server is not None:
-        assert server.create_time() == worker.server_create_time, (
-            "refusing to signal a recycled PID"
-        )
-        if worker.server_pid != launcher.pid and launcher.returncode is None:
-            _confirm_server_lineage(launcher.pid, worker.server_pid)
-        try:
-            if hard:
-                server.kill()
-            else:
+        if not hard and owner.owns_pid(worker.server_pid):
+            # Best effort graceful shutdown, but never skip the Job finalizer.
+            try:
+                server = psutil.Process(worker.server_pid)
+                assert server.create_time() == worker.server_create_time, (
+                    "server PID was recycled"
+                )
                 server.terminate()
-            await asyncio.to_thread(server.wait, timeout=15)
-        except psutil.NoSuchProcess:
-            pass
-    if launcher.returncode is None:
+                await asyncio.to_thread(server.wait, timeout=12)
+            except (psutil.NoSuchProcess, psutil.TimeoutExpired) as exc:
+                if isinstance(exc, psutil.TimeoutExpired):
+                    soft_error = exc
+    finally:
+        # Terminate and close the ENTIRE owned Job regardless of errors above.
+        # This remains effective after the Windows venv launcher has exited.
+        await owner.terminate()
+
+    for _ in range(40):
+        if (not _is_same_process_alive(
+                worker.server_pid, worker.server_create_time)
+                and _port_is_free(worker.port)):
+            break
+        await asyncio.sleep(0.1)
+    assert not _is_same_process_alive(
+        worker.server_pid, worker.server_create_time
+    ), "owned Gateway server PID survived shutdown"
+    assert _port_is_free(worker.port), "Gateway TCP listener survived cleanup"
+    assert owner.returncode is not None, "owned launcher not reaped"
+    if soft_error is not None:
+        raise RuntimeError(
+            "graceful Gateway shutdown timed out; Job fallback completed"
+        ) from soft_error
+
+
+async def _cleanup_workers(first, second, *, original_error=None):
+    """Reclaim BOTH owned Jobs even if one cleanup fails.
+
+    Preserve the original test failure alongside cleanup failures.
+    """
+    cleanup_errors = []
+    for owned, force in ((second, False), (first, True)):
         try:
-            await asyncio.wait_for(launcher.wait(), timeout=12)
-        except asyncio.TimeoutError:
-            launcher.kill()
-            await asyncio.wait_for(launcher.wait(), timeout=12)
-    assert launcher.returncode is not None
-    if server is not None:
-        assert not server.is_running(), "server PID survived cleanup"
+            await _stop_child(owned, hard=force)
+        except BaseException as exc:
+            cleanup_errors.append(exc)
+    if cleanup_errors:
+        raise BaseExceptionGroup(
+            "COMP02 test and Job cleanup failures",
+            ([original_error] if original_error is not None else [])
+            + cleanup_errors,
+        ) from None
 
 
 @pytest.mark.e2e
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job process boundary")
 @pytest.mark.asyncio
 async def test_comp02_pg_restart_new_server_pid_retains_sql_claim_and_checkpoint(
     tmp_path,
@@ -255,5 +284,6 @@ async def test_comp02_pg_restart_new_server_pid_retains_sql_claim_and_checkpoint
                 "s1_forced_termination": True,
             }, sort_keys=True), flush=True)
         finally:
-            await _stop_child(second, hard=False)
-            await _stop_child(first, hard=True)
+            await _cleanup_workers(
+                first, second, original_error=sys.exc_info()[1]
+            )
