@@ -436,3 +436,21 @@ async def test_foreign_asset_denial_rolls_back_new_session_receipt_and_message()
             assert await uow.sessions.get_by_id(SESSION) is None
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["session_id", "owner_user_id"])
+async def test_durable_request_rejects_empty_session_or_owner_before_sql(missing):
+    from se.src.application.messages import MessageTurnNotReadyError
+
+    engine, sessions = await _database()
+    try:
+        service = CanonicalMessageService(lambda: _Uow(sessions))
+        attrs = input_request()
+        attrs[missing] = ""
+        with pytest.raises(MessageTurnNotReadyError):
+            await service.persist_request_messages(**attrs)
+        stored, receipts, outputs = await snapshot(sessions)
+        assert not stored and not receipts and not outputs
+    finally:
+        await engine.dispose()

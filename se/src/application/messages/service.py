@@ -125,7 +125,21 @@ class CanonicalMessageService:
         # An opt-in durable request must have a verified server route and
         # nonempty turn. Never make the legacy writer a silent fallback.
         if (
-            not isinstance(turn_id, str) or not 0 < len(turn_id) <= 255
+            not isinstance(session_id, str)
+            or not 0 < len(session_id) <= 255
+            or not session_id.strip()
+            or not isinstance(owner_user_id, str)
+            or not 0 < len(owner_user_id) <= 255
+            or not owner_user_id.strip()
+            or (
+                organization_id is not None
+                and (
+                    not isinstance(organization_id, str)
+                    or not 0 < len(organization_id) <= 255
+                    or not organization_id.strip()
+                )
+            )
+            or not isinstance(turn_id, str) or not 0 < len(turn_id) <= 255
             or not isinstance(agent_id, str) or not 0 < len(agent_id) <= 255
             or not isinstance(policy_fingerprint, str)
             or not re.fullmatch(r"[0-9a-f]{64}", policy_fingerprint)
