@@ -24,3 +24,19 @@ class NonCanonicalAssetContentError(MessagePersistenceError):
 
 class MessageAssetStateError(MessagePersistenceError):
     pass
+
+
+class MessageTurnConflictError(MessagePersistenceError):
+    """A committed turn/slot exists with different canonical input."""
+
+
+class MessageTurnNotReadyError(MessagePersistenceError):
+    """The durable turn authority or request receipt is not available."""
+
+
+class MessageTurnResultExpiredError(MessagePersistenceError):
+    """The output receipt remains but its original Message was deleted."""
+
+
+class MessageTurnLegacyCollisionError(MessagePersistenceError):
+    """A historical Message already uses this turn without a durable receipt."""

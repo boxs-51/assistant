@@ -354,11 +354,20 @@ class AgentSelectionPolicySettings(BaseModel):
 
 class AgentSettings(BaseModel):
     selection_policy: AgentSelectionPolicySettings = Field(default_factory=AgentSelectionPolicySettings)
+    # Operator-owned rollout gate. Even with a migrated DB, retain LEGACY as
+    # the default and never opt in from client request metadata.
+    durable_turn_writer_enabled: bool = False
     task_budget: AgentTaskBudgetSettings = Field(
         default_factory=AgentTaskBudgetSettings
     )
 
     model_config = ConfigDict(frozen=True)
+
+    @model_validator(mode="after")
+    def validate_durable_writer_gate(self) -> "AgentSettings":
+        if self.durable_turn_writer_enabled and self.selection_policy.mode != "ENFORCED":
+            raise ValueError("Durable Agent writer requires ENFORCED server policy")
+        return self
 
 
 class UserBudgetDualAccountingSettings(BaseModel):

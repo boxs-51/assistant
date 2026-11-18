@@ -207,6 +207,8 @@ async def test_pg_red_replayed_request_only_one_durable_message():
             organization_id=None,
             messages=[{"role": "user", "content": "synthetic request"}],
             turn_id="synthetic-turn-one",
+            durable_turn=True, policy_fingerprint="a" * 64,
+            agent_id="agent-coordinator",
         )
         await service.persist_request_messages(**payload)
         await service.persist_request_messages(**payload)
@@ -228,6 +230,8 @@ async def test_pg_red_parallel_distinct_connection_request_claim_once():
             organization_id=None,
             messages=[{"role": "user", "content": "concurrent synthetic"}],
             turn_id="synthetic-turn-parallel",
+            durable_turn=True, policy_fingerprint="a" * 64,
+            agent_id="agent-coordinator",
         )
         await asyncio.wait_for(asyncio.gather(
             service.persist_request_messages(**payload),
@@ -245,12 +249,22 @@ async def test_pg_red_replayed_assistant_result_only_one_output():
     async with isolated_postgres() as factory:
         await _seed_user_and_session(factory)
         service = CanonicalMessageService(lambda: _Uow(factory))
+        await service.persist_request_messages(
+            session_id="s2-pg-synthetic-session",
+            owner_user_id="s2-pg-synthetic-owner",
+            organization_id=None,
+            turn_id="synthetic-assistant-turn",
+            messages=[{"role": "user", "content": "synthetic input"}],
+            durable_turn=True, policy_fingerprint="a" * 64,
+            agent_id="agent-coordinator",
+        )
         attrs = dict(
             session_id="s2-pg-synthetic-session",
             owner_user_id="s2-pg-synthetic-owner",
             role="assistant",
             content="synthetic assistant result",
             turn_id="synthetic-assistant-turn",
+            durable_output=True, output_slot="assistant.final.0",
         )
         await service.persist_message(**attrs)
         await service.persist_message(**attrs)
@@ -258,7 +272,8 @@ async def test_pg_red_replayed_assistant_result_only_one_output():
             saved = await uow.sessions.get_messages_by_session_id(
                 "s2-pg-synthetic-session"
             )
-        assert len(saved) == 1, "replayed provider output committed twice"
+        assert len(saved) == 2, "replayed provider output committed twice"
+        assert sum(m.role == "assistant" for m in saved) == 1
 
 
 @pytest.mark.asyncio
@@ -280,6 +295,8 @@ async def test_pg_rollback_injected_failure_does_not_leave_partial_message():
                 organization_id=None,
                 messages=[{"role": "user", "content": "rollback test"}],
                 turn_id="synthetic-rollback-turn",
+                durable_turn=True, policy_fingerprint="a" * 64,
+                agent_id="agent-coordinator",
             )
         async with _Uow(factory) as uow:
             saved = await uow.sessions.get_messages_by_session_id(
@@ -298,15 +315,17 @@ async def test_pg_red_changed_same_turn_payload_is_typed_conflict():
             owner_user_id="s2-pg-synthetic-owner",
             organization_id=None,
             turn_id="synthetic-conflicting-turn",
+            durable_turn=True, policy_fingerprint="a" * 64,
+            agent_id="agent-coordinator",
         )
         await service.persist_request_messages(
             **attrs, messages=[{"role": "user", "content": "approved payload"}],
         )
-        with pytest.raises(Exception) as caught:
+        from se.src.application.messages import MessageTurnConflictError
+        with pytest.raises(MessageTurnConflictError):
             await service.persist_request_messages(
                 **attrs, messages=[{"role": "user", "content": "changed payload"}],
             )
-        assert type(caught.value).__name__ == "MessageTurnConflictError"
         async with _Uow(factory) as uow:
             saved = await uow.sessions.get_messages_by_session_id(
                 "s2-pg-synthetic-session"
@@ -327,6 +346,8 @@ async def test_pg_foreign_owner_denial_does_not_change_prior_turn():
                 owner_user_id="s2-pg-foreign-owner",
                 organization_id=None,
                 turn_id="synthetic-foreign-turn",
+                durable_turn=True, policy_fingerprint="a" * 64,
+                agent_id="agent-coordinator",
                 messages=[{"role": "user", "content": "unauthorized"}],
             )
         async with _Uow(factory) as uow:

@@ -536,6 +536,15 @@ class WorkflowRuntime(BaseRuntime):
                     != approved_route.get("policy_fingerprint")
                 ):
                     raise AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503)
+            durable_output_marker = (
+                {"_server_durable_turn": True}
+                if (
+                    isinstance(approved_route, dict)
+                    and approved_route.get("enforced") is True
+                    and event.payload.get("_server_durable_turn") is True
+                )
+                else {}
+            )
             if agent_id is None:
                 await self._execute_direct(
                     event,
@@ -788,14 +797,14 @@ class WorkflowRuntime(BaseRuntime):
                     event_name="provider.stream.completed",
                     session_id=event.session_id,
                     turn_id=event.turn_id,
-                    payload={},
+                    payload=dict(durable_output_marker),
                 ))
             else:
                 await self.event_bus.publish(BaseEvent(
                     event_name="provider.chat.responded",
                     session_id=event.session_id,
                     turn_id=event.turn_id,
-                    payload={"response": response},
+                    payload={"response": response, **durable_output_marker},
                 ))
         except Exception as exc:
             error_code = (

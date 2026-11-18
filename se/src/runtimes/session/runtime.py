@@ -3,6 +3,7 @@ from typing import Dict, Any
 from datetime import datetime, timezone
 import uuid
 import structlog
+from sqlalchemy.exc import SQLAlchemyError
 
 from ...kernel.base import BaseRuntime, RuntimeContext, RuntimeManifest
 from ...infrastructure.event_bus.bus import EventBus
@@ -10,10 +11,14 @@ from ...domain.schemas.event import BaseEvent
 from ...domain.schemas.identity import Identity
 from ...application.messages import (
     CanonicalMessageService,
+    DurableRequestOutcome,
     MessageAccessDeniedError,
     MessageSessionAccessDeniedError,
     MessageAssetAccessDeniedError,
     MessagePersistenceError,
+    MessageTurnConflictError,
+    MessageTurnLegacyCollisionError,
+    MessageTurnNotReadyError,
     NonCanonicalAssetContentError,
 )
 
@@ -81,6 +86,14 @@ class SessionRuntime(BaseRuntime):
             self.message_service = CanonicalMessageService(self.uow_factory)
         return self.message_service
 
+    def _durable_writer_enabled(self) -> bool:
+        # This is SERVER configuration, never request metadata. LEGACY stays
+        # default even when schema 32a is present.
+        container = getattr(self.context, "container", None)
+        config = getattr(container, "config", None)
+        agent = getattr(config, "agent", None)
+        return getattr(agent, "durable_turn_writer_enabled", False) is True
+
     async def _on_admitted_request(self, event: BaseEvent) -> None:
         """Only one-time Workflow-issued admission can enter the SQL authority."""
         workflow = getattr(
@@ -108,6 +121,7 @@ class SessionRuntime(BaseRuntime):
         payload = dict(event.payload)
         payload.pop("_server_admission_ticket", None)
         payload.pop("admission", None)
+        payload.pop("_server_durable_turn", None)
         # Only ENFORCED Agent turns carry an internal route binding.
         # DIRECT/LEGACY retain their pre-existing event payload contract.
         if receipt.enforced:
@@ -141,14 +155,98 @@ class SessionRuntime(BaseRuntime):
         )
         request_body = event.payload.get("request_body", {})
         messages = request_body.get("messages", [])
-        try:
-            await self._message_authority().persist_request_messages(
-                session_id=session_id,
-                owner_user_id=identity.user_id,
-                organization_id=identity.organization_id,
-                messages=messages,
-                turn_id=turn_id,
+        route = event.payload.get("_server_route")
+        durable = (
+            isinstance(route, dict) and route.get("enforced") is True
+            and self._durable_writer_enabled()
+        )
+        persist_kwargs = dict(
+            session_id=session_id,
+            owner_user_id=identity.user_id,
+            organization_id=identity.organization_id,
+            messages=messages,
+            turn_id=turn_id,
+        )
+        if durable:
+            # All route values came from the consumed server admission ticket.
+            persist_kwargs.update(
+                durable_turn=True,
+                policy_fingerprint=route.get("policy_fingerprint"),
+                agent_id=route.get("agent_id"),
             )
+        try:
+            outcome = await self._message_authority().persist_request_messages(
+                **persist_kwargs
+            )
+            if isinstance(outcome, DurableRequestOutcome) and not outcome.created:
+                # Never dispatch Context/Agent again after committed replay.
+                # A durable outbox/re-attach contract is needed to serve an
+                # already-committed result after restart.
+                await self.event_bus.publish(BaseEvent(
+                    event_name="provider.failed",
+                    session_id=event.session_id, turn_id=event.turn_id,
+                    payload={
+                        "error": "Turn was already accepted.",
+                        "error_code": "TURN_ALREADY_ADMITTED",
+                        "failure_domain": "MESSAGE_PERSISTENCE",
+                        "retryable": False, "status_code": 409,
+                    },
+                ))
+                return
+        except MessageTurnConflictError:
+            await self.event_bus.publish(BaseEvent(
+                event_name="provider.failed",
+                session_id=event.session_id, turn_id=event.turn_id,
+                payload={
+                    "error": "Turn conflicts with an accepted request.",
+                    "error_code": "TURN_PAYLOAD_CONFLICT",
+                    "failure_domain": "MESSAGE_PERSISTENCE",
+                    "retryable": False, "status_code": 409,
+                },
+            ))
+            return
+        except MessageTurnLegacyCollisionError:
+            await self.event_bus.publish(BaseEvent(
+                event_name="provider.failed",
+                session_id=event.session_id, turn_id=event.turn_id,
+                payload={
+                    "error": "Existing turn cannot be re-admitted.",
+                    "error_code": "TURN_UNTRACKED_LEGACY",
+                    "failure_domain": "MESSAGE_PERSISTENCE",
+                    "retryable": False, "status_code": 409,
+                },
+            ))
+            return
+        except MessageTurnNotReadyError:
+            await self.event_bus.publish(BaseEvent(
+                event_name="provider.failed",
+                session_id=event.session_id, turn_id=event.turn_id,
+                payload={
+                    "error": "Durable request is not available.",
+                    "error_code": "DURABLE_TURN_UNAVAILABLE",
+                    "failure_domain": "MESSAGE_PERSISTENCE",
+                    "retryable": False, "status_code": 503,
+                },
+            ))
+            return
+        except SQLAlchemyError as exc:
+            if not durable:
+                raise
+            logger.error(
+                "Durable turn SQL authority is unavailable",
+                error_type=type(exc).__name__,
+            )
+            await self.event_bus.publish(BaseEvent(
+                event_name="provider.failed",
+                session_id=event.session_id, turn_id=event.turn_id,
+                payload={
+                    "error": "Durable request storage is unavailable.",
+                    "error_code": "DURABLE_TURN_STORAGE_UNAVAILABLE",
+                    "failure_domain": "MESSAGE_PERSISTENCE",
+                    "retryable": False, "status_code": 503,
+                },
+            ))
+            return
         except MessageAccessDeniedError as exc:
             # No foreign owner, resource ID or SQL exception crosses transport.
             route = event.payload.get("_server_route")
@@ -213,13 +311,17 @@ class SessionRuntime(BaseRuntime):
                 }
             }
 
+        loaded_payload = dict(event.payload)
+        loaded_payload.pop("_server_durable_turn", None)
+        if durable and isinstance(outcome, DurableRequestOutcome) and outcome.created:
+            loaded_payload["_server_durable_turn"] = True
         await self.event_bus.publish(
             BaseEvent(
                 event_name="session.event.loaded",
                 session_id=session_id,
                 turn_id=turn_id,
                 payload={
-                    **event.payload,
+                    **loaded_payload,
                     "session_id": session_id,
                     **session_payload,
                 },
@@ -272,6 +374,7 @@ class SessionRuntime(BaseRuntime):
             content,
             event.turn_id,
             completed_at=datetime.now(timezone.utc),
+            strict_durable=event.payload.get("_server_durable_turn") is True,
         )
 
     async def _on_stream_chunk(self, event: BaseEvent):
@@ -303,14 +406,17 @@ class SessionRuntime(BaseRuntime):
             return
         content = "".join(buffer["chunks"])
         if content:
-            await self._persist_assistant_message(
+            persisted = await self._persist_assistant_message(
                 event.session_id,
                 "assistant",
                 content,
                 event.turn_id,
                 created_at=buffer["created_at"],
                 completed_at=datetime.now(timezone.utc),
+                strict_durable=event.payload.get("_server_durable_turn") is True,
             )
+            if persisted is False:
+                return
         # Remove only after content assembly/persistence succeeded. If either
         # fails, retain the buffer so a retry cannot silently lose the turn.
         self._stream_buffers.pop(key, None)
@@ -324,6 +430,7 @@ class SessionRuntime(BaseRuntime):
         *,
         created_at: datetime | None = None,
         completed_at: datetime | None = None,
+        strict_durable: bool = False,
     ):
         if not turn_id:
             logger.warning(
@@ -331,24 +438,43 @@ class SessionRuntime(BaseRuntime):
                 session_id=session_id,
             )
             return
+        persist_kwargs = dict(
+            session_id=session_id, role=role,
+            content=content, turn_id=turn_id,
+            created_at=created_at, completed_at=completed_at,
+        )
+        if strict_durable:
+            # Provenance followed the committed request across Workflow;
+            # do not bypass the SQL receipt if the rollout flag changed.
+            persist_kwargs["durable_output"] = True
+        elif self._durable_writer_enabled():
+            # Legacy/direct replies without a receipt retain old behavior,
+            # while any existing durable turn still gets an output slot.
+            persist_kwargs["durable_output_if_present"] = True
         try:
-            await self._message_authority().persist_message(
-                session_id=session_id,
-                role=role,
-                content=content,
-                turn_id=turn_id,
-                created_at=created_at,
-                completed_at=completed_at,
-            )
+            await self._message_authority().persist_message(**persist_kwargs)
+            return True
         except NonCanonicalAssetContentError as exc:
             logger.warning(
                 "Skipping non-canonical assistant media persistence",
                 session_id=session_id,
                 error=str(exc),
             )
+            return False
         except MessagePersistenceError as exc:
             logger.error(
                 "Assistant message persistence failed",
                 session_id=session_id,
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
+            return False
+        except SQLAlchemyError as exc:
+            if not (strict_durable or self._durable_writer_enabled()):
+                raise
+            # The provider response may already have been published; record
+            # the persistence failure without printing raw SQL or credentials.
+            logger.error(
+                "Durable assistant persistence unavailable",
+                error_type=type(exc).__name__,
+            )
+            return False
