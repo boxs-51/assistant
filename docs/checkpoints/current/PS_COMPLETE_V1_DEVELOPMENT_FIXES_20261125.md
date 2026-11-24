@@ -1,0 +1,16 @@
+# PS-COMPLETE-V1 — first development fixes
+2026-11-25 (+07) | DEVELOPMENT / SINGLE DEVELOPER / RELEASE HOLD
+Baseline cc57b2cd0ba962acee5813a8f06f6938bf5cfc2a; Owner authority decision: PS_COMPLETE_V1_DEVELOPMENT_AUTHORITY_20261125.md.
+## Source changes
+- PS-02.01: 4f45e25bcacf8a602f50d54274a3a3b070a9ddaa, embeddings_router.py; outer cleanup covers publication and response wait, cancels pending response Future and observes completed exception; preserves publication exception and response timeout semantics.
+- PS-01.01: b6c71cf8b5a4b57f9289b72abffe5d5f217b7c8e, agent repository, persistence and coordinator. Shared SQL Owner/Session/active predicate with history, raw internal load preserved. Durable public gate now requires JWT and returns uniform 403 on missing/ineligible Task (previous missing was 404). No legacy raw-store fallback. API-key-only callers of durable public control now denied; assess existing legacy compatibility and fixture intent rather than weakening Owner policy.
+## Observed evidence
+Combined source candidate (four files, subsequently committed as above), test job 3112a8cc40c66b29b8f1245a140f46c9 exit 0, output_complete true, 58 passed in 109.76s.
+Command: venv/Scripts/python.exe -B -m pytest -q -p no:cacheprovider --tb=short se/tests/transport/test_ps_p1_08c_task_authority_red.py se/tests/transport/test_ps_p1_08_task_history_red.py se/tests/transport/test_ps_task_signed_http_red.py se/tests/providers/test_ps_p1_embeddings_contract_red.py se/tests/transport/test_ps_embedding_subscription_red.py
+Original Task 13 RED/5 controls now 18 PASS; signed HTTP 1 PASS; embedding 39 PASS (2 RED fixed). Existing test oracles unchanged. Synthetic SQLite, signed ASGI JWT, MockTransport, manually settled real EventBus publication; no live Provider or production claims.
+Legacy regression job 159a83be50aa39ac68615cbc1a9cf9bb timed_out exit 1 after 240218ms, output_complete true, progress F.F..........F..F..... (4 failure markers; no final pytest summary or tracebacks). Selectors: se/tests/architecture/test_r8_f_branch_control_plane.py se/tests/architecture/test_r9_g_control_plane.py se/tests/transport/test_r8_g_control_plane.py se/tests/integration/test_r5_e_task_cancellation_cas.py se/tests/integration/test_r8_g_exit_gate.py. Old fixtures use api_key and some omit durable User/Session or scoped store method; exact failure attribution requires targeted rerun. No test changed to mask failures.
+## Cancel revoke test preparation
+New test se/tests/integration/test_ps_task_cancel_revoke_red.py, SHA256 14dbd7ebf3582ae614cb47ee0840338b2bbe8b110686d46b8369c51d54a2c8b0. Initial job 7eebb0461defb4d7eda7023d40e5e672 exited 1, 2 failed in 92.67s at fixture setup (SQLAlchemy User mapper missing Member); this is NOT behavioral RED. Added real UoW import for full model registration; corrected fixture not yet rerun. No cancellation writer change yet.
+
+## Next
+PS-02.01 focused fix verified, broader Provider E2E pending. PS-01.01 preflight verified, transactional mutation revoke, start/execute and service-less paths, legacy fixtures/compatibility still open. No full phase exit. Independent review NOT_RUN. No push/merge/deploy, migration or ENFORCED activation. Continue source development without canonical Issue or repeated routine Owner approvals.

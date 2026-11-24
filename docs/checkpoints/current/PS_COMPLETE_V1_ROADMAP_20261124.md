@@ -1,5 +1,5 @@
 # PS-COMPLETE-V1: Personal AI Server roadmap
-Version 1.0 | 2026-11-24 (+07) | ACTIVE priority / RELEASE HOLD
+Version 1.1 | 2026-11-25 (+07) | DEVELOPMENT / SINGLE DEVELOPER / RELEASE HOLD
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 [Owner goal](PROJECT_PERSONAL_SERVER_FIRST_20261119.md) | [PS-00 baseline](PS_COMPLETE_V1_PS00_BASELINE_20261124.md)
 
@@ -29,12 +29,16 @@ Product remains PARTIAL; no release certification.
 Dependency order PS-00 -> 01 -> 02 -> 03 -> 04 -> 05 -> 06 -> 07; safe read-only discovery may parallelize. SQLite personal first, retain PostgreSQL and Legacy compatibility. Reuse existing UoW, policies and runtimes. No broad rewrite.
 
 ## Next: PS-01.01 P1-08C Phase B
-Trace all Task callers, reuse history predicates, distinguish raw internal lookup, Owner-scoped read and transactional mutation authority. Confirm production scope; RED-first, signed isolated HTTP, revoke race and regression. Historical A01-A10: 13 FAIL/5 PASS.
+Trace all Task callers, reuse history predicates, distinguish raw internal lookup, Owner-scoped read and transactional mutation authority. Development scope authorized; RED-first, signed isolated HTTP, revoke race and regression. Historical A01-A10: 13 FAIL/5 PASS.
 
 ## 2026-11-25 progress
 [Continuation checkpoint](PS_COMPLETE_V1_CONTINUATION_20261125.md): PS-01.01 design traced; canonical production scope unresolved. PS-02.01 independent RED 2 FAIL/3 PASS; neither stage has exited. Owner authorizes autonomous continuation within applicable scope.
 
 [Signed HTTP RED](PS_COMPLETE_V1_SIGNED_HTTP_RED_20261125.md): Task mismatch/orphan/inactive returned HTTP 200; embedding regression 2 FAIL/37 PASS. Production scope and release remain HOLD.
+
+[Owner development authority decision](PS_COMPLETE_V1_DEVELOPMENT_AUTHORITY_20261125.md): canonical Issue prerequisite superseded for local development; release gates unchanged. Earlier HOLD entries above are historical.
+
+[Development fixes](PS_COMPLETE_V1_DEVELOPMENT_FIXES_20261125.md): 58 targeted PASS; commits 4f45e25b and b6c71cf8; legacy regression timeout and revoke fixture setup remain open.
 
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
