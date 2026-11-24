@@ -31,6 +31,9 @@ Dependency order PS-00 -> 01 -> 02 -> 03 -> 04 -> 05 -> 06 -> 07; safe read-only
 ## Next: PS-01.01 P1-08C Phase B
 Trace all Task callers, reuse history predicates, distinguish raw internal lookup, Owner-scoped read and transactional mutation authority. Confirm production scope; RED-first, signed isolated HTTP, revoke race and regression. Historical A01-A10: 13 FAIL/5 PASS.
 
+## 2026-11-25 progress
+[Continuation checkpoint](PS_COMPLETE_V1_CONTINUATION_20261125.md): PS-01.01 design traced; canonical production scope unresolved. PS-02.01 independent RED 2 FAIL/3 PASS; neither stage has exited. Owner authorizes autonomous continuation within applicable scope.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 

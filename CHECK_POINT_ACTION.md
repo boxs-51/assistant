@@ -1,10 +1,10 @@
 # CHECK_POINT_ACTION — assistant Project Work Ledger
 
 Current track: Personal AI Server / PS-COMPLETE-V1.
-Updated 2026-11-24 (+07).
+Updated 2026-11-25 (+07).
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 Branch: feature/mod01-s2-server-default-red-first.
-Status: PS-00 custody / personal product PARTIAL / RELEASE HOLD / ENFORCED OFF constraint.
+Status: PS-00 complete; PS-01.01 design HOLD; PS-02.01 RED verified / personal product PARTIAL / RELEASE HOLD / ENFORCED OFF constraint.
 
 ## Current entry points
 - [Active roadmap and Goal Ledger](docs/checkpoints/current/PS_COMPLETE_V1_ROADMAP_20261124.md)
@@ -12,10 +12,13 @@ Status: PS-00 custody / personal product PARTIAL / RELEASE HOLD / ENFORCED OFF c
 - [Owner objective](docs/checkpoints/current/PROJECT_PERSONAL_SERVER_FIRST_20261119.md)
 - [P1-08C Phase A RED](docs/checkpoints/current/PS_P1_08C_A_TASK_AUTHORITY_RED_20261124.md)
 
+- [PS-01.01 and PS-02.01 continuation](docs/checkpoints/current/PS_COMPLETE_V1_CONTINUATION_20261125.md)
+
 ## Current handoff
 PS-00: source custody committed; documentation reconciliation and final Git readback.
 PS-01.01: P1-08C Phase B; historical 13 FAIL/5 PASS. Trace authority, scope design, fix after applicable approval, verify tests.
-PS-01.02 onward: Agent lifecycle, Provider, Context/Memory, Capability, Storage, Client, integration.
+PS-02.01: independent offline embedding subscription RED (2 FAIL / 3 PASS); source fix HOLD. See continuation checkpoint.
+PS-01.02 onward: Agent lifecycle, Provider, Context/Memory, Capability, Storage, Client, integration. Owner allows autonomous stage progression within canonical scope; no routine repeated approval.
 
 Every work slice: inspect current source/authority, trace root cause, test, record exact evidence and gaps, update checkpoint, commit explicit paths locally, verify clean status. WIP is not release. No push/merge/deploy or ENFORCED activation implicit.
 
