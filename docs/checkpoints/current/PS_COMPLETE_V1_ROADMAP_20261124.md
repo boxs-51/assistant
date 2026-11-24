@@ -34,6 +34,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 ## 2026-11-25 progress
 [Continuation checkpoint](PS_COMPLETE_V1_CONTINUATION_20261125.md): PS-01.01 design traced; canonical production scope unresolved. PS-02.01 independent RED 2 FAIL/3 PASS; neither stage has exited. Owner authorizes autonomous continuation within applicable scope.
 
+[Signed HTTP RED](PS_COMPLETE_V1_SIGNED_HTTP_RED_20261125.md): Task mismatch/orphan/inactive returned HTTP 200; embedding regression 2 FAIL/37 PASS. Production scope and release remain HOLD.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
