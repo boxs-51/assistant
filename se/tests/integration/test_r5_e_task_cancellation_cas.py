@@ -330,6 +330,7 @@ async def test_r5_e_closed_waiting_task_cannot_resume(tmp_path):
 
 @pytest.mark.asyncio
 async def test_r5_e_coordinator_cancels_durably_before_local_drain(tmp_path):
+    from se.src.infrastructure.storage.core.unit_of_work import SqlAlchemyUnitOfWork  # noqa: F401
     engine, sessions, service, store = await _setup(tmp_path)
     try:
         registry = AgentRegistry()
@@ -359,8 +360,14 @@ async def test_r5_e_coordinator_cancels_durably_before_local_drain(tmp_path):
             execution_supervisor=supervisor,
             task_budget_service=service,
         )
-        identity = _identity()
-        session = coordinator.create_session(identity, ["worker"])
+        from se.src.infrastructure.storage.models.sql.user_data.user import User
+        identity = _identity().model_copy(update={"auth_type": "jwt"})
+        async with sessions() as db:
+            await db.execute(User.__table__.insert(), dict(
+                id=identity.user_id, email="r5-e@qa.invalid",
+                password_hash="disabled", status="active"))
+            await db.commit()
+        session = await coordinator.create_session_async(identity, ["worker"])
         task = await coordinator.create_task_async(
             session.session_id,
             "worker",

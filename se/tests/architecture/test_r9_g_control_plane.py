@@ -531,8 +531,8 @@ async def test_r9_g_coordinator_dispatches_explicit_commands():
     )
 
     class Store:
-        async def load_task(self, task_id):
-            assert task_id == TASK
+        async def load_owned_task(self, task_id, owner_user_id):
+            assert task_id == TASK and owner_user_id == USER
             return task_record
 
     registry = SimpleNamespace(get=lambda _agent_id: None)
@@ -579,13 +579,13 @@ async def test_r9_g_coordinator_dispatches_explicit_commands():
             branch_id=BRANCH,
             source_execution_id=SOURCE,
         ),
-        _identity(),
+        Identity(user_id=USER, auth_type="jwt", scopes={"*"}),
     )
     discard = await coordinator.discard_task_branch(
-        TASK, AgentTaskBranchResolutionRequest(branch_id=BRANCH), _identity()
+        TASK, AgentTaskBranchResolutionRequest(branch_id=BRANCH), Identity(user_id=USER, auth_type="jwt", scopes={"*"})
     )
     adopt = await coordinator.adopt_task_branch(
-        TASK, AgentTaskBranchResolutionRequest(branch_id=BRANCH), _identity()
+        TASK, AgentTaskBranchResolutionRequest(branch_id=BRANCH), Identity(user_id=USER, auth_type="jwt", scopes={"*"})
     )
     aggregate = await coordinator.aggregate_task_branches(
         TASK,
@@ -594,7 +594,7 @@ async def test_r9_g_coordinator_dispatches_explicit_commands():
             target_branch_id=BRANCH,
             source_branch_ids=[BRANCH, "branch-2"],
         ),
-        _identity(),
+        Identity(user_id=USER, auth_type="jwt", scopes={"*"}),
     )
     assert retry.started is True
     assert discard.resolution_state == "DISCARDED"

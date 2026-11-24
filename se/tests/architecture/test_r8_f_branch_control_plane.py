@@ -18,7 +18,7 @@ USER = "user-r8-f-durable-api"
 def _identity(user_id=USER):
     return Identity(
         user_id=user_id,
-        auth_type="api_key",
+        auth_type="jwt",
         scopes={"*"},
     )
 
@@ -45,8 +45,8 @@ class _Store:
             updated_at=None,
         )
 
-    async def load_task(self, task_id):
-        return self.task if task_id == TASK else None
+    async def load_owned_task(self, task_id, owner_user_id):
+        return self.task if task_id == TASK and owner_user_id == USER else None
 
     async def list_task_branches(self, task_id):
         return [self.branch] if task_id == TASK else []
@@ -149,3 +149,11 @@ async def test_r8_f_fork_transport_principal_is_identity_owned():
             _identity("foreign"),
         )
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_r8_f_same_owner_api_key_cannot_read_durable_branches():
+    coordinator = MultiAgentCoordinator(AgentRegistry(), durable_store=_Store())
+    with pytest.raises(PermissionError):
+        await coordinator.list_task_branches_durable(
+            TASK, Identity(user_id=USER, auth_type="api_key", scopes={"*"}))

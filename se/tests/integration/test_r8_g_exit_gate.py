@@ -57,6 +57,17 @@ def _store(sessions) -> DurableAgentStore:
     return DurableAgentStore(lambda: _Uow(sessions))
 
 
+async def _seed_owner_scope(sessions, source):
+    from se.src.infrastructure.storage.models.sql.user_data.user import User
+    from se.src.infrastructure.storage.models.sql.agent import AgentSessionRecord
+    async with sessions() as db:
+        await db.execute(User.__table__.insert(), dict(
+            id=USER, email="r8-g@qa.invalid", password_hash="disabled", status="active"))
+        await db.execute(AgentSessionRecord.__table__.insert(), dict(
+            id=source["session_id"], owner_user_id=USER))
+        await db.commit()
+
+
 class _RuntimeProbe:
     def __init__(self, *, block: bool = False):
         self.contexts = []
@@ -321,6 +332,7 @@ async def test_r8_g_g2_root_compat_runner_does_not_block_fork_ownership(
         await asyncio.wait_for(root_started.wait(), timeout=1)
         assert not root_runner.done()
 
+        await _seed_owner_scope(sessions, source)
         response = await coordinator.fork_task(
             source["task_id"],
             _request(
@@ -328,7 +340,7 @@ async def test_r8_g_g2_root_compat_runner_does_not_block_fork_ownership(
                 "fork-r8-g-g2-root-compat",
                 "overlay-root-compat",
             ),
-            _identity(),
+            _identity().model_copy(update={"auth_type": "jwt"}),
         )
         await asyncio.wait_for(runtime.started.wait(), timeout=1)
 
@@ -502,9 +514,10 @@ async def test_r8_g_g4_restart_safe_cancel_settles_dormant_fork(tmp_path):
         assert coordinator._tasks == {}
         assert coordinator._sessions == {}
 
+        await _seed_owner_scope(sessions, source)
         result = await coordinator.cancel_task_and_wait(
             source["task_id"],
-            _identity(),
+            _identity().model_copy(update={"auth_type": "jwt"}),
         )
 
         budget = await service.get_budget(source["task_id"])

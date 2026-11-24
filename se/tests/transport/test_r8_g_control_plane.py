@@ -125,8 +125,8 @@ class _DurableTaskStore:
             updated_at=2.0,
         )
 
-    async def load_task(self, task_id):
-        return self.task if task_id == TASK else None
+    async def load_owned_task(self, task_id, owner_user_id):
+        return self.task if task_id == TASK and owner_user_id == USER else None
 
 
 class _BudgetService:
@@ -134,7 +134,8 @@ class _BudgetService:
         self.source = source
         self.calls = []
 
-    async def cancel_task(self, task_id, *, values):
+    async def cancel_task(self, task_id, *, values, owner_user_id):
+        assert owner_user_id == USER
         self.calls.append((task_id, values))
         return SimpleNamespace(
             **{
@@ -169,7 +170,7 @@ async def test_r8_g_durable_cancel_works_with_empty_coordinator_caches():
     assert coordinator._sessions == {}
     assert coordinator._tasks == {}
 
-    result = await coordinator.cancel_task_and_wait(TASK, _identity())
+    result = await coordinator.cancel_task_and_wait(TASK, _identity().model_copy(update={"auth_type": "jwt"}))
 
     assert result.task_id == TASK
     assert result.status.value == "CANCELLED"
@@ -202,7 +203,7 @@ async def test_r8_g_durable_cancel_rejects_foreign_principal_before_mutation():
     with pytest.raises(PermissionError):
         await coordinator.cancel_task_and_wait(
             TASK,
-            _identity("foreign-user"),
+            _identity("foreign-user").model_copy(update={"auth_type": "jwt"}),
         )
 
     assert budget.calls == []

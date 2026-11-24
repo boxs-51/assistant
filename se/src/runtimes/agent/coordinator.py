@@ -566,11 +566,10 @@ class MultiAgentCoordinator:
             task = self._tasks.get(task_id)
             if task is None:
                 task = self._task_from_record(source)
-            else:
-                self._sync_task_from_record(task, source)
 
             durable = await self.task_budget_service.cancel_task(
                 task_id,
+                owner_user_id=identity.user_id,
                 values={
                     "wait_reasons": list(
                         getattr(source, "wait_reasons", None) or []

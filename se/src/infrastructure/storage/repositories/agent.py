@@ -240,6 +240,14 @@ class AgentRepository(BaseRepository):
         )
         return result.scalar_one_or_none()
 
+    async def get_owned_task_for_update(self, task_id: str, owner_user_id: str):
+        """Revalidate and lock Owner/Session after the canonical Task writer fence."""
+        result = await self.session.execute(
+            self._owned_task_query(select(AgentTaskRecord), owner_user_id)
+            .where(AgentTaskRecord.id == task_id).with_for_update()
+        )
+        return result.scalar_one_or_none()
+
     async def list_owned_task_summaries(self, owner_user_id: str):
         """Recent bounded metadata only; require matching active Owner and Session."""
         task = AgentTaskRecord

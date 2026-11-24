@@ -1029,6 +1029,7 @@ class TaskBudgetService:
         task_id: str,
         *,
         values: dict[str, Any] | None = None,
+        owner_user_id: str | None = None,
     ):
         """Cancel Task authority and settle exact dormant R8 admissions."""
 
@@ -1044,6 +1045,11 @@ class TaskBudgetService:
                     task = await uow.agents.lock_task_gc_serialization_fence(
                         task_id
                     )
+                    if owner_user_id is not None:
+                        if not owner_user_id or await uow.agents.get_owned_task_for_update(
+                            task_id, owner_user_id
+                        ) is None:
+                            raise PermissionError("Agent task access denied.")
                     if task is None:
                         raise TaskBudgetRequiredError(
                             f"Unknown AgentTask: {task_id}"
