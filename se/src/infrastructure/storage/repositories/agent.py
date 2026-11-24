@@ -221,19 +221,33 @@ class AgentRepository(BaseRepository):
         )
         return result.scalar_one_or_none()
 
-    async def list_owned_task_summaries(self, owner_user_id: str):
-        """Recent bounded metadata only; require matching active Owner and Session."""
+    @staticmethod
+    def _owned_task_query(statement, owner_user_id: str):
         from ..models.sql.user_data.user import User
         task = AgentTaskRecord
+        return (statement
+                .join(AgentSessionRecord, AgentSessionRecord.id == task.session_id)
+                .join(User, User.id == AgentSessionRecord.owner_user_id)
+                .where(task.created_by == owner_user_id,
+                       AgentSessionRecord.owner_user_id == owner_user_id,
+                       User.status == "active"))
+
+    async def get_owned_task(self, task_id: str, owner_user_id: str):
+        """Read a Task only with matching current Owner and Session authority."""
         result = await self.session.execute(
-            select(task.id.label("task_id"), task.session_id, task.assigned_agent_id,
-                   task.status, task.updated_at)
-            .join(AgentSessionRecord, AgentSessionRecord.id == task.session_id)
-            .join(User, User.id == AgentSessionRecord.owner_user_id)
-            .where(task.created_by == owner_user_id,
-                   AgentSessionRecord.owner_user_id == owner_user_id,
-                   User.status == "active")
-            .order_by(task.updated_at.desc(), task.id.desc()).limit(50)
+            self._owned_task_query(select(AgentTaskRecord), owner_user_id)
+            .where(AgentTaskRecord.id == task_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def list_owned_task_summaries(self, owner_user_id: str):
+        """Recent bounded metadata only; require matching active Owner and Session."""
+        task = AgentTaskRecord
+        result = await self.session.execute(
+            self._owned_task_query(
+                select(task.id.label("task_id"), task.session_id, task.assigned_agent_id,
+                       task.status, task.updated_at), owner_user_id
+            ).order_by(task.updated_at.desc(), task.id.desc()).limit(50)
         )
         return [dict(row) for row in result.mappings().all()]
 

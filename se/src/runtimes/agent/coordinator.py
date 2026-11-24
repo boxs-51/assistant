@@ -339,10 +339,10 @@ class MultiAgentCoordinator:
     ):
         if self.durable_store is None:
             raise RuntimeError("Durable AgentTask storage is unavailable.")
-        task = await self.durable_store.load_task(task_id)
+        if identity.auth_type != "jwt" or not identity.user_id:
+            raise PermissionError("Owner Task access requires authentication.")
+        task = await self.durable_store.load_owned_task(task_id, identity.user_id)
         if task is None:
-            raise LookupError("Agent task not found.")
-        if str(task.created_by) != str(identity.user_id or ""):
             raise PermissionError("Agent task access denied.")
         return task
 
