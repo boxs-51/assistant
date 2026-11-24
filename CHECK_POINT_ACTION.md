@@ -4,7 +4,7 @@ Current track: Personal AI Server / PS-COMPLETE-V1.
 Updated 2026-11-25 (+07).
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 Branch: feature/mod01-s2-server-default-red-first.
-Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01.01 read gate fixed (mutation and compatibility open); PS-02.01 cleanup fixed; personal product PARTIAL / RELEASE HOLD / ENFORCED OFF constraint.
+Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01.01 read gate and Cancel revoke fixed (other mutation/admission open); PS-02.01 cleanup fixed; personal product PARTIAL / RELEASE HOLD / ENFORCED OFF constraint.
 
 ## Current entry points
 - [Active roadmap and Goal Ledger](docs/checkpoints/current/PS_COMPLETE_V1_ROADMAP_20261124.md)
@@ -20,9 +20,11 @@ Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01.01 read gate fixed
 
 - [Development fixes and test evidence](docs/checkpoints/current/PS_COMPLETE_V1_DEVELOPMENT_FIXES_20261125.md)
 
+- [Cancel authority and compatibility](docs/checkpoints/current/PS_COMPLETE_V1_CANCEL_AUTHORITY_20261125.md)
+
 ## Current handoff
 PS-00: source custody committed; documentation reconciliation and final Git readback.
-PS-01.01: P1-08C Phase B; historical 13 FAIL/5 PASS; signed HTTP aggregate RED mismatch/orphan/inactive=200. Scoped read fix b6c71cf8; mutation and legacy compatibility remain open.
+PS-01.01: P1-08C Phase B; historical 13 FAIL/5 PASS; signed HTTP aggregate RED mismatch/orphan/inactive=200. Scoped read fix b6c71cf8; Cancel writer fix e5fc9752, 42 selected PASS. Start/execute and other mutation-side authority remain open.
 PS-02.01: cleanup fix 4f45e25b; targeted GREEN. See continuation checkpoint.
 PS-01.02 onward: Agent lifecycle, Provider, Context/Memory, Capability, Storage, Client, integration. Owner explicitly authorizes autonomous development within roadmap, no canonical Issue prerequisite; release gates unchanged.
 

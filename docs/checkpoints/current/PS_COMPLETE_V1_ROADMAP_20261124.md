@@ -40,6 +40,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Development fixes](PS_COMPLETE_V1_DEVELOPMENT_FIXES_20261125.md): 58 targeted PASS; commits 4f45e25b and b6c71cf8; legacy regression timeout and revoke fixture setup remain open.
 
+[Cancel authority and compatibility](PS_COMPLETE_V1_CANCEL_AUTHORITY_20261125.md): source e5fc9752; behavioral RED fixed, 42 selected PASS. Next public start/execute admission and remaining mutation paths. No stage exit yet.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
