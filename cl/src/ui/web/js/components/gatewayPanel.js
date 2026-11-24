@@ -1,4 +1,5 @@
 import { safeEnum } from '../utils/security.js';
+import { getAuthGeneration } from '../state/conversationStore.js';
 
 const state = {
   snapshot: null,
@@ -7,6 +8,8 @@ const state = {
   authMode: 'login',
 };
 let agentPollTimer = null;
+let agentMonitor = null;
+let agentStart = null;
 
 const RISK_PRESENTATION_VALUES = ['low', 'medium', 'high', 'critical'];
 
@@ -48,15 +51,16 @@ function renderOverview(panel) {
   const gateway = state.snapshot?.gateway || {};
   const preferences = state.snapshot?.preferences || {};
   const connected = Boolean(gateway.connected);
+  const ownerOnly = Boolean(gateway.owner_only);
   const principalLabel = gateway.principal_type === 'guest' ? 'Guest' : 'User';
   const agents = state.snapshot?.agents || [];
   view.innerHTML = `
     <div class="studio-card status-card">
-      <div><span class="studio-kicker">GATEWAY</span><h3>${connected ? `Connected · ${principalLabel}` : 'Disconnected'}</h3></div>
+      <div><span class="studio-kicker">GATEWAY</span><h3>${connected ? `Connected · ${principalLabel}` : (gateway.auth_required ? 'Sign in required' : 'Disconnected')}</h3></div>
       <span class="studio-dot ${connected ? 'online' : ''}"></span>
     </div>
     ${gateway.error ? `<div class="studio-alert">${escapeHtml(gateway.error)}</div>` : ''}
-    ${connected && gateway.principal_type === 'user' ? '<button id="studio-logout" class="gateway-button secondary wide">Sign out and continue as guest</button>' : ''}
+    ${connected && gateway.principal_type === 'user' ? `<button id="studio-logout" class="gateway-button secondary wide">${ownerOnly ? "Sign out" : "Sign out and continue as guest"}</button>` : ''}
     <div class="studio-card">
       <span class="studio-kicker">CHAT RUNTIME</span>
       <label>Provider</label>
@@ -91,7 +95,7 @@ function renderOverview(panel) {
     try {
       await callBridge('logout');
       await refresh(panel, 'overview');
-      setOutput(panel, { message: 'Signed out. A guest session is now active.' });
+      setOutput(panel, { message: ownerOnly ? 'Signed out. Sign in as Owner to continue.' : 'Signed out. A guest session is now active.' });
     } catch (error) {
       setOutput(panel, error.message, true);
     }
@@ -143,7 +147,12 @@ function mergedSkills() {
       description: definition.description || byName.get(name)?.description,
       base_risk: definition.metadata?.base_risk ?? byName.get(name)?.base_risk ?? 'MEDIUM',
       loaded: true,
-      serverManaged: true,
+      callerPublished: definition.source === 'HTTP_CALLER' &&
+        definition.metadata?.provenance === 'HTTP_CALLER' &&
+        definition.metadata?.server_managed === false,
+      serverManaged: !(definition.source === 'HTTP_CALLER' &&
+        definition.metadata?.provenance === 'HTTP_CALLER' &&
+        definition.metadata?.server_managed === false),
     });
   });
   return [...byName.values()];
@@ -159,8 +168,8 @@ function renderSkills(panel) {
         <article class="studio-card resource-card">
           <div class="resource-title"><strong>${escapeHtml(skill.name)}</strong><span class="risk ${normalizeRiskPresentation(skill.base_risk)}">${normalizeRiskPresentation(skill.base_risk).toUpperCase()}</span></div>
           <p>${escapeHtml(skill.description || '')}</p>
-          <button class="gateway-button ${skill.loaded ? 'secondary' : 'primary'}" ${skill.serverManaged ? 'disabled' : `data-skill="${escapeHtml(skill.name)}" data-action="${skill.loaded ? 'deactivate' : 'activate'}"`}>
-            ${skill.serverManaged ? 'Server ready' : (skill.loaded ? 'Unload' : 'Activate')}
+          <button class="gateway-button ${skill.loaded ? 'secondary' : 'primary'}" ${skill.serverManaged ? 'disabled' : `data-skill="${escapeHtml(skill.name)}" data-action="${skill.callerPublished ? 'revoke' : skill.loaded ? 'deactivate' : 'activate'}"`}>
+            ${skill.serverManaged ? 'Server ready' : (skill.callerPublished ? 'Revoke (permanent)' : skill.loaded ? 'Unload' : 'Activate')}
           </button>
         </article>`).join('') : '<div class="studio-empty">Không tìm thấy Skill.</div>'}
     </div>
@@ -169,8 +178,14 @@ function renderSkills(panel) {
     button.addEventListener('click', async () => {
       button.disabled = true;
       try {
-        const method = button.dataset.action === 'activate' ? 'activate_skill' : 'deactivate_skill';
-        await callBridge(method, button.dataset.skill);
+        const action = button.dataset.action;
+        if (action === 'revoke' && !window.confirm('Thu hoi Skill vinh vien? ID nay khong the kich hoat lai theo chinh sach hien tai.')) {
+          button.disabled = false;
+          return;
+        }
+        const method = action === 'activate' ? 'activate_skill' : 'deactivate_skill';
+        if (action === 'revoke') await callBridge(method, button.dataset.skill, true);
+        else await callBridge(method, button.dataset.skill);
         await refresh(panel, 'skills');
         setOutput(panel, `${button.dataset.skill}: ${button.dataset.action} thành công.`);
       } catch (error) {
@@ -263,44 +278,100 @@ function assignmentOptions(items, field) {
   `).join('') || '<span class="studio-empty">None</span>';
 }
 
-function monitorAgentTask(panel, taskId) {
-  if (agentPollTimer) clearInterval(agentPollTimer);
-  const monitor = panel.querySelector('#agent-monitor');
-  if (!monitor) return;
-  monitor.classList.remove('hidden');
+function stopAgentMonitor() {
+  if (agentPollTimer !== null) clearInterval(agentPollTimer);
+  agentPollTimer = null;
+  agentMonitor = null;
+}
 
+const terminalAgentTask = task => ['COMPLETED','FAILED','CANCELLED'].includes(task.status);
+
+function updateAgentRunButton(panel) {
+  const button = panel.querySelector('#run-agent');
+  if (button) button.disabled = Boolean(agentStart ||
+    (agentMonitor && !terminalAgentTask(agentMonitor.task)));
+}
+
+function monitorAgentTask(panel, initialTask, generation) {
+  stopAgentMonitor();
+  if (generation !== getAuthGeneration()) return;
+  const taskId = initialTask.task_id;
+  const active = {task: initialTask, paint: null};
+  agentMonitor = active;
+  let finished = false;
+  let pending = false;
+  let timer = null;
+  const current = () => !finished && generation === getAuthGeneration() &&
+    agentMonitor === active && agentPollTimer === timer;
+  const stop = () => {
+    finished = true;
+    if (agentMonitor === active && agentPollTimer === timer) {
+      clearInterval(timer);
+      agentPollTimer = null;
+      updateAgentRunButton(panel);
+    }
+  };
+  const terminal = terminalAgentTask;
   const paint = task => {
+    if (agentMonitor !== active || generation !== getAuthGeneration()) return;
+    active.task = task;
+    const monitor = panel.querySelector('#agent-monitor');
+    if (!monitor) return;
+    monitor.classList.remove('hidden');
+    updateAgentRunButton(panel);
     monitor.innerHTML = `
-      <div class="resource-title"><strong>Task ${escapeHtml(task.task_id)}</strong><span class="gateway-status running">${escapeHtml(task.status)}</span></div>
-      ${task.output ? `<pre class="gateway-result">${escapeHtml(resultText(task.output))}</pre>` : '<p>Agent đang xử lý ở background…</p>'}
-      ${['COMPLETED', 'FAILED', 'CANCELLED'].includes(task.status) ? '' : '<button id="cancel-running-agent" class="gateway-button secondary wide">Cancel task</button>'}
+      <div class="resource-title"><strong>Task ${escapeHtml(task.task_id)}</strong><span class="gateway-status ${terminal(task) ? (task.status === 'COMPLETED' ? 'success' : 'idle') : 'running'}">${escapeHtml(task.status || 'UNKNOWN')}</span></div>
+      ${task.output != null ? `<pre class="gateway-result">${escapeHtml(resultText(task.output))}</pre>` : '<p>' + escapeHtml(task.error || (task.status === 'WAITING' ? 'Waiting: ' + (task.wait_reasons || []).join(', ') : 'Task status: ' + (task.status || 'UNKNOWN'))) + '</p>'}
+      ${terminal(task) || finished ? '' : '<button id="cancel-running-agent" class="gateway-button secondary wide">Cancel task</button>'}
     `;
+    if (finished && !terminal(task)) {
+      monitor.innerHTML += '<button id="refresh-agent-status" class="gateway-button secondary wide">Refresh task status</button>';
+      monitor.querySelector('#refresh-agent-status')?.addEventListener('click', () => {
+        if (agentMonitor === active && generation === getAuthGeneration()) monitorAgentTask(panel, active.task, generation);
+      });
+    }
     monitor.querySelector('#cancel-running-agent')?.addEventListener('click', async () => {
+      if (!current() || pending) return;
+      pending = true;
       try {
-        const cancelled = await callBridge('cancel_agent_task', taskId);
-        paint(cancelled);
+        const result = await window.pywebview.api.cancel_agent_task(taskId,generation);
+        if (!current()) return;
+        if (!result?.success || result.auth_generation !== generation || result.data?.task_id !== taskId)
+          throw new Error(result?.error || 'Task cancellation not confirmed.');
+        paint(result.data);
+        if (terminal(result.data)) stop();
       } catch (error) {
-        setOutput(panel, error.message, true);
-      }
+        if (current()) setOutput(panel,error.message,true);
+      } finally { pending = false; }
     });
   };
-
-  paint({ task_id: taskId, status: 'RUNNING' });
-  agentPollTimer = setInterval(async () => {
+  active.paint = () => paint(active.task);
+  paint(initialTask);
+  if (terminal(initialTask)) {
+    finished = true;
+    return;
+  }
+  timer = setInterval(async () => {
+    if (!current()) { stop(); return; }
+    if (pending) return;
+    pending = true;
     try {
-      const task = await callBridge('get_agent_task_status', taskId);
-      paint(task);
-      if (['COMPLETED', 'FAILED', 'CANCELLED'].includes(task.status)) {
-        clearInterval(agentPollTimer);
-        agentPollTimer = null;
-        setOutput(panel, task, task.status === 'FAILED');
+      const result = await window.pywebview.api.get_agent_task_status(taskId,generation);
+      if (!current()) { stop(); return; }
+      if (!result?.success || result.auth_generation !== generation || result.data?.task_id !== taskId)
+        throw new Error(result?.error || 'Task status not confirmed.');
+      paint(result.data);
+      if (terminal(result.data)) {
+        stop();
+        setOutput(panel,result.data,result.data.status === 'FAILED');
       }
     } catch (error) {
-      clearInterval(agentPollTimer);
-      agentPollTimer = null;
-      setOutput(panel, error.message, true);
-    }
-  }, 1000);
+      if (current()) setOutput(panel,error.message,true);
+      stop();
+      active.paint();
+    } finally { pending = false; }
+  },1000);
+  agentPollTimer = timer;
 }
 
 function renderAgents(panel) {
@@ -308,15 +379,23 @@ function renderAgents(panel) {
   const agents = state.snapshot?.agents || [];
   const skills = mergedSkills().filter(item => item.loaded);
   const tools = mergedTools();
+  const generation = getAuthGeneration();
+  let copiedDefinition = null;
+  const ownAgentIds = new Set(capabilityItems('AGENT').filter(item =>
+    item.definition?.source === 'HTTP_CALLER' &&
+    item.definition?.metadata?.provenance === 'HTTP_CALLER' &&
+    item.definition?.metadata?.caller_owner_user_id === state.snapshot?.gateway?.user_id
+  ).map(item => item.capability_id));
   view.innerHTML = `
     <div class="studio-section-head"><div><span class="studio-kicker">AUTOMATION</span><h3>Agents</h3></div><span>${agents.length} registered</span></div>
     <details class="studio-card" open>
-      <summary>Create agent</summary>
+      <summary id="agent-form-title">Create agent</summary>
+      <p id="agent-copy-note" class="hidden">Save a changed configuration under a new ID. Existing Agent and Task history stay unchanged.</p>
       <label>Name</label><input id="agent-name" placeholder="review-agent">
       <label>Goal</label><input id="agent-goal" placeholder="Review the project">
       <label>Instruction</label><textarea id="agent-instruction" placeholder="Act carefully and report findings."></textarea>
-      <label>Skills</label><div class="studio-checks">${assignmentOptions(skills, 'skills')}</div>
-      <label>Tools</label><div class="studio-checks">${assignmentOptions(tools, 'tools')}</div>
+      <label>Skills</label><div class="studio-checks" id="agent-skills-choices">${assignmentOptions(skills, 'skills')}</div>
+      <label>Tools</label><div class="studio-checks" id="agent-tools-choices">${assignmentOptions(tools, 'tools')}</div>
       <button id="save-agent" class="gateway-button primary wide">Save agent</button>
     </details>
     <div class="studio-card">
@@ -325,36 +404,144 @@ function renderAgents(panel) {
       <textarea id="run-agent-prompt" placeholder="Describe the task..."></textarea>
       <button id="run-agent" class="gateway-button primary wide">Start task</button>
     </div>
+    <div class="studio-card">
+      <label>Recent tasks</label>
+      <button id="load-agent-history" class="gateway-button secondary wide">Load recent tasks</button>
+      <select id="agent-history-id"><option value="">Select a saved task</option></select>
+      <button id="reopen-agent-task" class="gateway-button secondary wide">Open task status</button>
+    </div>
     <div id="agent-monitor" class="studio-card hidden"></div>
-    <div class="studio-list">${agents.map(agent => `<article class="studio-card resource-card"><strong>${escapeHtml(agent.name)}</strong><p>${escapeHtml(agent.goal || '')}</p><small>${agent.skills?.length || 0} skills · ${agent.tools?.length || 0} tools</small></article>`).join('')}</div>
+    <div class="studio-list">${agents.map(agent => `<article class="studio-card resource-card"><strong>${escapeHtml(agent.name)}</strong><p>${escapeHtml(agent.goal || '')}</p><small>${agent.skills?.length || 0} skills · ${agent.tools?.length || 0} tools</small>${ownAgentIds.has(agent.name) ? `<button class="gateway-button secondary" data-copy-agent="${escapeHtml(agent.name)}">Copy / edit</button>` : ''}</article>`).join('')}</div>
   `;
+  let copyRequest = 0;
+  view.querySelectorAll('[data-copy-agent]').forEach(button => button.addEventListener('click', async () => {
+    const request = ++copyRequest;
+    try {
+      const result = await window.pywebview.api.get_personal_agent_configuration(button.dataset.copyAgent, generation);
+      if (request !== copyRequest || generation !== getAuthGeneration() || !view.contains(button)) return;
+      if (!result?.success || result.auth_generation !== generation || result.data?.state !== 'ACTIVE') {
+        throw new Error(result?.error || 'Agent configuration is unavailable.');
+      }
+      const definition = result.data.definition;
+      if (definition?.name !== button.dataset.copyAgent) throw new Error('Agent identity mismatch.');
+      copiedDefinition = definition;
+      view.querySelector('#agent-form-title').textContent = 'Copy / edit Agent';
+      view.querySelector('#agent-copy-note').classList.remove('hidden');
+      view.querySelector('#agent-name').value = definition.name + '-v2';
+      view.querySelector('#agent-goal').value = definition.goal;
+      view.querySelector('#agent-instruction').value = definition.instruction;
+      for (const field of ['skills','tools']) {
+        const wrapper = view.querySelector('#agent-' + field + '-choices');
+        const available = field === 'skills' ? skills : tools;
+        const present = new Set(available.map(item => item.name || item.capability_id));
+        const missing = (definition[field] || []).filter(name => !present.has(name));
+        wrapper.innerHTML = assignmentOptions([...available,...missing.map(name => ({name}))],field);
+        for (const input of wrapper.querySelectorAll('input')) input.checked = (definition[field] || []).includes(input.value);
+      }
+    } catch (error) {
+      if (request === copyRequest && generation === getAuthGeneration()) setOutput(panel,error.message,true);
+    }
+  }));
   view.querySelector('#save-agent').addEventListener('click', async () => {
+    if (generation !== getAuthGeneration()) return;
     const selected = field => [...view.querySelectorAll(`[data-assignment="${field}"]:checked`)].map(input => input.value);
     const payload = {
+      ...(copiedDefinition || {}),
       name: view.querySelector('#agent-name').value.trim(),
       goal: view.querySelector('#agent-goal').value.trim(),
       instruction: view.querySelector('#agent-instruction').value.trim(),
       skills: selected('skills'),
       tools: selected('tools'),
     };
+    if (copiedDefinition && payload.name === copiedDefinition.name) {
+      setOutput(panel, 'Use a new Agent ID; the existing definition is immutable.', true);
+      return;
+    }
     try {
-      const result = await callBridge('save_agent', payload);
-      setOutput(panel, result);
+      const result = await window.pywebview.api.save_agent(payload, generation);
+      if (generation !== getAuthGeneration()) return;
+      if (!result?.success || result.auth_generation !== generation) {
+        throw new Error(result?.error || 'Agent save not confirmed.');
+      }
+      setOutput(panel, result.data);
       await refresh(panel, 'agents');
     } catch (error) {
-      setOutput(panel, error.message, true);
+      if (generation === getAuthGeneration()) setOutput(panel, error.message, true);
     }
   });
-  view.querySelector('#run-agent').addEventListener('click', async () => {
+  const historyButton = view.querySelector('#load-agent-history');
+  const historySelect = view.querySelector('#agent-history-id');
+  const reopenButton = view.querySelector('#reopen-agent-task');
+  let historyIds = new Set();
+  let historySequence = 0;
+  historyButton.addEventListener('click', async () => {
+    if (generation !== getAuthGeneration()) return;
+    const request = ++historySequence;
     try {
-      const result = await callBridge('run_agent', {
+      const result = await window.pywebview.api.list_agent_tasks(generation);
+      if (generation !== getAuthGeneration() || request !== historySequence ||
+          !view.contains(historyButton)) return;
+      if (!result?.success || result.auth_generation !== generation || !Array.isArray(result.data))
+        throw new Error(result?.error || 'Task history unavailable.');
+      historyIds = new Set(result.data.map(task => task.task_id));
+      historySelect.innerHTML = '<option value="">Select a saved task</option>' +
+        result.data.map(task => '<option value="' + escapeHtml(task.task_id) + '">' +
+          escapeHtml(task.assigned_agent_id + ' · ' + task.status + ' · ' + task.task_id) +
+          '</option>').join('');
+    } catch (error) {
+      if (generation === getAuthGeneration() && request === historySequence && view.contains(historyButton))
+        setOutput(panel,error.message,true);
+    }
+  });
+  reopenButton.addEventListener('click', async () => {
+    const taskId = historySelect.value;
+    if (generation !== getAuthGeneration() || !historyIds.has(taskId) || agentStart ||
+        (agentMonitor && !terminalAgentTask(agentMonitor.task))) return;
+    const start = {};
+    agentStart = start;
+    updateAgentRunButton(panel);
+    try {
+      const result = await window.pywebview.api.get_agent_task_status(taskId,generation);
+      if (generation !== getAuthGeneration() || agentStart !== start) return;
+      if (!result?.success || result.auth_generation !== generation || result.data?.task_id !== taskId)
+        throw new Error(result?.error || 'Task status unavailable.');
+      monitorAgentTask(panel,result.data,generation);
+      setOutput(panel,result.data,result.data.status === 'FAILED');
+    } catch (error) {
+      if (generation === getAuthGeneration() && agentStart === start) setOutput(panel,error.message,true);
+    } finally {
+      if (agentStart === start) {
+        agentStart = null;
+        updateAgentRunButton(panel);
+      }
+    }
+  });
+  const runButton = view.querySelector('#run-agent');
+  if (agentMonitor) agentMonitor.paint();
+  updateAgentRunButton(panel);
+  runButton.addEventListener('click', async () => {
+    if (generation !== getAuthGeneration() || runButton.disabled || agentStart ||
+        (agentMonitor && !terminalAgentTask(agentMonitor.task))) return;
+    const start = {};
+    agentStart = start;
+    updateAgentRunButton(panel);
+    try {
+      const result = await window.pywebview.api.run_agent({
         agent_id: view.querySelector('#run-agent-id').value,
         prompt: view.querySelector('#run-agent-prompt').value,
-      });
-      setOutput(panel, result);
-      monitorAgentTask(panel, result.task.task_id);
+      }, generation);
+      if (generation !== getAuthGeneration() || agentStart !== start) return;
+      if (!result?.success || result.auth_generation !== generation || !result.data?.task?.task_id)
+        throw new Error(result?.error || 'Task start not confirmed.');
+      setOutput(panel, result.data);
+      monitorAgentTask(panel, result.data.task, generation);
     } catch (error) {
-      setOutput(panel, error.message, true);
+      if (generation === getAuthGeneration()) setOutput(panel, error.message, true);
+    } finally {
+      if (agentStart === start) {
+        agentStart = null;
+        updateAgentRunButton(panel);
+      }
     }
   });
 }
@@ -385,19 +572,33 @@ function render(panel) {
   renderAgents(panel);
   renderActivity(panel);
   showTab(panel, state.activeTab);
+  const ownerOnly = Boolean(state.snapshot?.gateway?.owner_only);
+  if (ownerOnly && state.authMode !== 'login') showAuthMode(panel, 'login');
+  for (const mode of ['register', 'reset']) {
+    const tab = panel.querySelector('[data-auth-mode="' + mode + '"]');
+    const view = panel.querySelector('[data-auth-view="' + mode + '"]');
+    if (tab) tab.style.display = ownerOnly ? 'none' : '';
+    if (view) view.style.display = ownerOnly ? 'none' : '';
+  }
   const connected = Boolean(state.snapshot?.gateway?.connected);
   const badge = panel.querySelector('#studio-connection');
-  badge.textContent = connected ? 'Online' : 'Offline';
+  badge.textContent = connected ? 'Online' :
+    (state.snapshot?.gateway?.auth_required ? 'Sign in required' : 'Offline');
   badge.className = `gateway-status ${connected ? 'success' : 'idle'}`;
 }
 
+let refreshSequence = 0;
 async function refresh(panel, keepTab = state.activeTab) {
+  const generation = getAuthGeneration();
+  const request = ++refreshSequence;
   state.activeTab = keepTab;
   try {
-    state.snapshot = await callBridge('get_app_snapshot');
+    const snapshot = await callBridge('get_app_snapshot');
+    if (generation !== getAuthGeneration() || request !== refreshSequence) return;
+    state.snapshot = snapshot;
     render(panel);
   } catch (error) {
-    setOutput(panel, error.message, true);
+    if (generation === getAuthGeneration() && request === refreshSequence) setOutput(panel, error.message, true);
   }
 }
 
@@ -420,6 +621,19 @@ function setAuthPending(form, pending) {
 function assertMatchingPasswords(password, confirmation) {
   if (password.length < 6) throw new Error('Password must contain at least 6 characters.');
   if (password !== confirmation) throw new Error('Passwords do not match.');
+}
+
+export function resetGatewayPanelIdentity() {
+  stopAgentMonitor();
+  agentStart = null;
+  ++refreshSequence;
+  state.snapshot = null;
+  state.selectedTool = null;
+  const panel = document.getElementById('gateway-panel');
+  if (!panel) return;
+  setOutput(panel, 'Ready.');
+  render(panel);
+  refresh(panel);
 }
 
 export function initGatewayPanel() {

@@ -38,6 +38,7 @@ class AuthSessionStore:
             key: session.get(key)
             for key in (
                 "access_token",
+                "gateway_url",
                 "refresh_token",
                 "principal_type",
                 "user_id",

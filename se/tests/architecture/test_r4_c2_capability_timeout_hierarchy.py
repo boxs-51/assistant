@@ -11,6 +11,7 @@ from se.src.runtimes.agent.adapters.tool import CapabilityToolExecutionAdapter
 from se.src.runtimes.agent.contracts.context import AgentExecutionContext
 from se.src.runtimes.agent.contracts.policy import PolicyDecision
 from se.src.runtimes.agent.contracts.tool import ToolExecutionRequest
+from se.src.runtimes.capability.contracts.result import CapabilityResult
 from se.src.runtimes.capability.contracts.definition import (
     CapabilityDefinition,
     CapabilityExecutionMode,
@@ -63,8 +64,9 @@ class _Runtime:
 
     async def execute_capability(self, **kwargs):
         self.kwargs = kwargs
-        return SimpleNamespace(
+        return CapabilityResult(
             invocation_id=kwargs["invocation_id"],
+            capability_id=kwargs["capability_id"],
             output={"ok": True},
             metadata={},
         )

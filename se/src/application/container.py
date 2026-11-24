@@ -28,6 +28,9 @@ class ApplicationContainer:
     capability_runtime: Optional[Any] = None
     capability_registry: Optional[Any] = None
     authorization_service: Optional[Any] = None
+    # Not installed until the existing Auth/Capability owner exposes a
+    # canonical transactionally locked grant-epoch authority (CR-02).
+    chat_grant_epoch_authority: Optional[Any] = None
     provider_runtime: Optional[Any] = None
     direct_chat_runtime: Optional[Any] = None
     asset_service: Optional[Any] = None

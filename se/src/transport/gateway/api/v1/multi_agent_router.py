@@ -246,6 +246,19 @@ async def create_agent_task(
         raise map_error(error) from error
 
 
+@router.get("/tasks")
+async def list_agent_tasks(
+    coordinator=Depends(get_coordinator),
+    identity: Identity = Depends(get_current_identity),
+):
+    try:
+        return await coordinator.list_task_history(identity)
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail="Owner Task history access denied.") from error
+    except Exception as error:
+        raise HTTPException(status_code=503, detail="Task history unavailable.") from error
+
+
 @router.get("/tasks/{task_id}")
 async def get_agent_task(
     task_id: str,
@@ -253,6 +266,9 @@ async def get_agent_task(
     identity: Identity = Depends(get_current_identity),
 ):
     try:
+        readback = getattr(coordinator, "get_task_readback", None)
+        if callable(readback):
+            return await readback(task_id, identity)
         return coordinator.get_task(task_id, identity)
     except Exception as error:
         raise map_error(error) from error

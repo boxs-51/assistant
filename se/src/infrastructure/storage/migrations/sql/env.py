@@ -40,7 +40,21 @@ from se.src.infrastructure.storage.models.sql import capability
 from se.src.infrastructure.storage.models.sql import assets
 from se.src.infrastructure.storage.models.sql import memory
 from se.src.infrastructure.storage.models.sql import user_budget
-target_metadata = Base.metadata
+# Personal authority uses the same publication record shape in canonical
+# SQL; keep it in Alembic comparison without letting Base.create_all bypass
+# the explicit migration/marker.
+from sqlalchemy import MetaData, Table, Column, String, CheckConstraint
+from se.src.infrastructure.storage.models.sql.capability.publication import CapabilityPublicationRecord
+personal_publication_metadata = MetaData()
+personal_publications = CapabilityPublicationRecord.__table__.to_metadata(
+    personal_publication_metadata, schema=None)
+personal_publications.append_constraint(CheckConstraint(
+    "revision > 0", name="ck_personal_pub_revision"))
+personal_publications.append_constraint(CheckConstraint(
+    "state IN ('ACTIVE','REVOKED')", name="ck_personal_pub_state"))
+Table("alembic_version_skill_publications", personal_publication_metadata,
+      Column("version_num", String(32), primary_key=True))
+target_metadata = [Base.metadata, personal_publication_metadata]
 
 # --- CẤU HÌNH DATABASE URL ---
 # Lấy URL từ cấu hình của ứng dụng thay vì hardcode

@@ -199,6 +199,26 @@ class ContextBuilderAdapter(ContextBuilderPort):
                 for message in (loaded.session.messages if loaded.session else [])
             ]
 
+        # The normal Agent loop carries committed results in prior_messages,
+        # including resume/recovery. Apply the existing model-only projection
+        # to that history as well, without mutating the durable transcript.
+        history = [
+            message.model_copy(update={
+                "content": InferenceMessage(
+                    role="tool",
+                    content=_model_facing_success_output(
+                        message.name, jsonable(message.content)
+                    ),
+                ).content,
+            })
+            if (message.role == "tool"
+                and message.name == _F7T_SCREENSHOT_CAPABILITY_ID
+                and message.metadata.get("success") is not False
+                and message.metadata.get("is_error") is not True)
+            else message
+            for message in history
+        ]
+
         if self._context_assembler is None:
             instruction = (context.agent.instruction if context.agent else "").strip()
             if instruction and not any(

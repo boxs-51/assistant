@@ -262,17 +262,6 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                     "invocation_id": request.invocation_id,
                 },
             )
-            context.record_usage(tool_invocations=1)
-            return ToolExecutionResult(
-                execution_id=context.execution_id,
-                iteration=request.iteration,
-                invocation_id=result.invocation_id,
-                tool_call_id=request.tool_call_id,
-                capability_id=request.capability_id,
-                success=True,
-                output=result.output,
-                metadata=dict(result.metadata),
-            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -288,6 +277,19 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                 retryable=normalized.retryable,
                 metadata=dict(normalized.details),
             )
+
+        self._validate_capability_result(result, request.invocation_id, request.capability_id)
+        context.record_usage(tool_invocations=1)
+        return ToolExecutionResult(
+            execution_id=context.execution_id,
+            iteration=request.iteration,
+            invocation_id=result.invocation_id,
+            tool_call_id=request.tool_call_id,
+            capability_id=request.capability_id,
+            success=True,
+            output=result.output,
+            metadata=dict(result.metadata),
+        )
 
     async def continue_invocation(
         self,
@@ -328,19 +330,6 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                 continuation_dispatch_guard=(
                     continuation_dispatch_guard
                 ),
-            )
-            return ToolExecutionResult(
-                execution_id=context.execution_id,
-                iteration=context.iteration,
-                invocation_id=action.invocation_id,
-                tool_call_id=action.tool_call_id,
-                capability_id=action.capability_id,
-                success=True,
-                output=result.output,
-                metadata={
-                    **dict(result.metadata),
-                    "r7_resume_action": action.action.value,
-                },
             )
         except asyncio.CancelledError:
             raise
@@ -387,6 +376,30 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                 retryable=normalized.retryable,
                 metadata=metadata,
             )
+
+        self._validate_capability_result(result, action.invocation_id, action.capability_id)
+        return ToolExecutionResult(
+            execution_id=context.execution_id,
+            iteration=context.iteration,
+            invocation_id=action.invocation_id,
+            tool_call_id=action.tool_call_id,
+            capability_id=action.capability_id,
+            success=True,
+            output=result.output,
+            metadata={
+                **dict(result.metadata),
+                "r7_resume_action": action.action.value,
+            },
+        )
+
+    @staticmethod
+    def _validate_capability_result(result, invocation_id: str, capability_id: str) -> None:
+        """Do not invent a terminal outcome from an invalid successful-return envelope."""
+        if (getattr(result, "invocation_id", None) != invocation_id
+                or getattr(result, "capability_id", None) != capability_id):
+            raise ValueError("Capability result identity does not match invocation.")
+        if getattr(result, "success", None) is not True:
+            raise ValueError("Capability result violates successful-return contract.")
 
     def _client_local_target(
         self,

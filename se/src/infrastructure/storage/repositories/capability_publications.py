@@ -637,6 +637,11 @@ class CapabilityPublicationRepository:
         return None
 
 
+async def open_personal_sqlite_publication_authority(db_url):
+    from .personal_sqlite_publications import open_personal_sqlite_publication_authority as open_authority
+    return await open_authority(db_url)
+
+
 __all__ = [
     "CapabilityPublicationRepository",
     "PublicationAuthorityError",

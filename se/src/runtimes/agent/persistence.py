@@ -372,6 +372,10 @@ class DurableAgentStore:
             await uow.commit()
             return record
 
+    async def list_owned_task_summaries(self, owner_user_id: str):
+        async with self.uow_factory() as uow:
+            return await uow.agents.list_owned_task_summaries(owner_user_id)
+
     async def compare_and_set_task(
         self,
         task_id: str,

@@ -28,13 +28,24 @@ from .....domain.schemas import (
 )
 from ...file_extension import FileHelper
 from ....exceptions import ResponseValidationError
-from ....core.tool_contract import ProviderToolNameMap
+from ....core.tool_contract import ProviderToolNameMap, ProviderToolContractError
 
 import structlog
 logger = structlog.get_logger(__name__)
 
 
 class ResponseChats:
+
+    @staticmethod
+    def _finish_reason(native, tool_calls):
+        # Unknown/future provider termination is not successful completion.
+        mapping = {"STOP": "tool_calls" if tool_calls else "stop",
+                   "MAX_TOKENS": "length", "SAFETY": "content_filter",
+                   "RECITATION": "content_filter"}
+        if not isinstance(native, str) or native.upper() not in mapping:
+            raise ResponseValidationError(
+                "Unsupported Gemini finish reason.", provider_name="gemini")
+        return mapping[native.upper()]
 
     @staticmethod
     def _gateway_usage_from_metadata(
@@ -213,7 +224,13 @@ class ResponseChats:
                 fc = part["functionCall"]
                 tool_name = fc.get("name", "")
                 if tool_names is not None and tool_name:
-                    tool_name = tool_names.logical_name(tool_name)
+                    try:
+                        tool_name = tool_names.logical_name(tool_name)
+                    except ProviderToolContractError:
+                        raise ResponseValidationError(
+                            "Gemini returned an unknown provider tool name.",
+                            provider_name="gemini",
+                        ) from None
                 tool_args = fc.get("args", {})
 
                 if isinstance(tool_args, (dict, list)):
@@ -408,14 +425,8 @@ class ResponseChats:
                 )
                 
                 # Chuẩn hóa finish_reason
-                gemini_finish_reason = candidate.get("finishReason", "STOP").upper()
-                reason_mapping = {
-                    "STOP": "tool_calls" if tool_calls else "stop",
-                    "MAX_TOKENS": "length",
-                    "SAFETY": "content_filter",
-                    "RECITATION": "content_filter",
-                }
-                finish_reason = reason_mapping.get(gemini_finish_reason, "stop")
+                finish_reason = self._finish_reason(
+                    candidate.get("finishReason", "STOP"), tool_calls)
 
                 choices.append(GatewayChoice(
                     index=idx,
@@ -437,8 +448,7 @@ class ResponseChats:
             else:
                 raise TypeError("Gemini usageMetadata must be an object")
             metadata= ResponseMetaData(
-                provider="gemini",
-                raw_response=response_data
+                provider="gemini"
             )
 
             return GatewayResponse(
@@ -450,12 +460,11 @@ class ResponseChats:
             )
         except ResponseValidationError:
             raise
-        except (KeyError, IndexError, AttributeError, TypeError, ValueError, json.JSONDecodeError) as e:
-            logger.error("Hỏng cấu trúc response từ Gemini:", error=str(e), response=response.text)
+        except (KeyError, IndexError, AttributeError, TypeError, ValueError) as exc:
+            logger.error("gemini_response_invalid", error_type=type(exc).__name__)
             raise ResponseValidationError(
-                f"Hỏng cấu trúc response từ Gemini: {str(e)}", 
-                provider_name="google"
-            ) from e
+                "Invalid Gemini response structure.", provider_name="gemini"
+            ) from None
 
     async def adapt_chat_stream(
         self,
@@ -475,7 +484,7 @@ class ResponseChats:
         stream_id = f"chatcmpl-{uuid.uuid4()}"
         buffer = ""
 
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
         json_decoder = json.JSONDecoder()
 
         async def process_object(obj: Dict[str, Any]):
@@ -542,24 +551,7 @@ class ResponseChats:
                 ) = parsed_candidates[0]
 
                 if "finishReason" in candidate:
-                    gemini_finish_reason = str(
-                        candidate["finishReason"]
-                    ).upper()
-
-                    reason_mapping = {
-                        "STOP": "stop",
-                        "MAX_TOKENS": "length",
-                        "SAFETY": "content_filter",
-                        "RECITATION": "content_filter",
-                    }
-
-                    finish_reason = reason_mapping.get(
-                        gemini_finish_reason,
-                        "stop",
-                    )
-
-                if tool_calls and finish_reason == "stop":
-                    finish_reason = "tool_calls"
+                    finish_reason = self._finish_reason(candidate["finishReason"], tool_calls)
 
                 metadata_parts.extend(
                     p.model_dump(mode="json", exclude_none=True)
@@ -610,6 +602,9 @@ class ResponseChats:
                 gateway_usage = self._gateway_usage_from_metadata(
                     usage_data
                 )
+            elif usage_data is not None:
+                raise ResponseValidationError(
+                    "Invalid Gemini stream usage metadata.", provider_name="gemini")
 
             if (
                 not text_delta
@@ -650,110 +645,90 @@ class ResponseChats:
                 metadata=metadata,
             )
 
+        async def validated_object(obj):
+            try:
+                return await process_object(obj)
+            except ResponseValidationError:
+                raise
+            except (KeyError, IndexError, AttributeError, TypeError, ValueError) as exc:
+                logger.warning("gemini_stream_response_invalid", error_type=type(exc).__name__)
+                raise ResponseValidationError(
+                    "Invalid Gemini stream response structure.", provider_name="gemini"
+                ) from None
+
+        mode, state = None, "first"
+
+        def invalid_frame():
+            return ResponseValidationError(
+                "Invalid or incomplete Gemini stream framing.", provider_name="gemini")
+
+        def frames(final=False):
+            nonlocal buffer, mode, state
+            while True:
+                buffer = buffer.lstrip()
+                if not buffer:
+                    if final and (mode is None or state in ("object", "separator", "array_first")):
+                        raise invalid_frame()
+                    return
+                if state == "closed":
+                    raise invalid_frame()
+                if mode is None:
+                    if buffer.startswith("["):
+                        mode, state, buffer = "array", "array_first", buffer[1:]
+                        continue
+                    mode, state = ("objects", "object") if buffer.startswith("{") else ("prefixed", "prefix")
+                if state == "separator":
+                    if buffer[0] == "]":
+                        state, buffer = "closed", buffer[1:]
+                    elif buffer[0] == ",":
+                        state, buffer = "object", buffer[1:]
+                    else:
+                        raise invalid_frame()
+                    continue
+                if state == "array_first":
+                    if buffer[0] == "]":
+                        state, buffer = "closed", buffer[1:]
+                        continue
+                    state = "object"
+                if state == "prefix":
+                    prefixes = ("data:", "payload:")
+                    prefix = next((p for p in prefixes if buffer.startswith(p)), None)
+                    if prefix is None:
+                        if not final and any(p.startswith(buffer) for p in prefixes):
+                            return
+                        raise invalid_frame()
+                    buffer, state = buffer[len(prefix):], "object"
+                    continue
+                if not buffer.startswith("{"):
+                    raise invalid_frame()
+                try:
+                    obj, end = json_decoder.raw_decode(buffer)
+                except json.JSONDecodeError:
+                    if final:
+                        raise invalid_frame() from None
+                    return
+                buffer = buffer[end:]
+                state = "separator" if mode == "array" else "prefix" if mode == "prefixed" else "next"
+                yield obj
+
+        def decode(data, final=False):
+            try:
+                return decoder.decode(data, final=final)
+            except UnicodeDecodeError:
+                raise ResponseValidationError(
+                    "Invalid UTF-8 in Gemini stream.", provider_name="gemini") from None
+
         async for byte_chunk in response.aiter_bytes():
             if not byte_chunk:
                 continue
-
-            buffer += decoder.decode(
-                byte_chunk,
-                final=False,
-            )
-
-            while True:
-                # Bỏ whitespace / delimiter ở đầu.
-                buffer = buffer.lstrip()
-
-                while buffer.startswith((",", "[", "]")):
-                    buffer = buffer[1:].lstrip()
-
-                if not buffer:
-                    break
-
-                # Một số gateway/provider có prefix kiểu:
-                # payload:
-                # data:
-                #
-                # Tìm JSON object đầu tiên.
-                if not buffer.startswith("{"):
-                    start_index = buffer.find("{")
-
-                    if start_index == -1:
-                        # Chưa đủ dữ liệu để tìm JSON object.
-                        break
-
-                    buffer = buffer[start_index:]
-
-                try:
-                    obj, end_index = json_decoder.raw_decode(buffer)
-                except json.JSONDecodeError:
-                    # JSON chưa hoàn chỉnh.
-                    # Giữ nguyên buffer và chờ network chunk tiếp theo.
-                    break
-
-                # Xóa chính xác object vừa decode.
-                buffer = buffer[end_index:]
-
-                if not isinstance(obj, dict):
-                    logger.warning(
-                        "gemini_stream_unexpected_json_type",
-                        json_type=type(obj).__name__,
-                    )
-                    continue
-
-                chunk = await process_object(obj)
-
+            buffer += decode(byte_chunk)
+            for obj in frames():
+                chunk = await validated_object(obj)
                 if chunk is not None:
                     yield chunk
 
-        # Flush UTF-8 decoder.
-        final_str = decoder.decode(b"", final=True)
-
-        if final_str:
-            buffer += final_str
-
-        # Process object cuối nếu stream kết thúc ngay sau một object.
-        while True:
-            buffer = buffer.lstrip()
-
-            while buffer.startswith((",", "[", "]")):
-                buffer = buffer[1:].lstrip()
-
-            if not buffer:
-                break
-
-            if not buffer.startswith("{"):
-                start_index = buffer.find("{")
-
-                if start_index == -1:
-                    logger.warning(
-                        "gemini_stream_unparsed_tail",
-                        buffer=buffer[:1000],
-                    )
-                    raise ResponseValidationError(
-                        "Invalid trailing data in Gemini stream.",
-                        provider_name="gemini",
-                    )
-
-                buffer = buffer[start_index:]
-
-            try:
-                obj, end_index = json_decoder.raw_decode(buffer)
-            except json.JSONDecodeError:
-                logger.warning(
-                    "gemini_stream_incomplete_tail",
-                    buffer=buffer[:1000],
-                )
-                raise ResponseValidationError(
-                    "Incomplete JSON object at end of Gemini stream.",
-                    provider_name="gemini",
-                )
-
-            buffer = buffer[end_index:]
-
-            if not isinstance(obj, dict):
-                continue
-
-            chunk = await process_object(obj)
-
+        buffer += decode(b"", final=True)
+        for obj in frames(final=True):
+            chunk = await validated_object(obj)
             if chunk is not None:
                 yield chunk

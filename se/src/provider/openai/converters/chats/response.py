@@ -66,9 +66,9 @@ class ResponseChats:
             raise
         except (json.JSONDecodeError, TypeError, ValueError) as exc:
             raise ResponseValidationError(
-                f"Invalid response structure from OpenAI-compatible API: {exc}",
+                "Invalid response structure from OpenAI-compatible API.",
                 provider_name="openai",
-            ) from exc
+            ) from None
 
     async def adapt_chat_stream(
         self,
@@ -78,23 +78,25 @@ class ResponseChats:
     ) -> AsyncGenerator[GatewayStreamChunk, None]:
         """Convert OpenAI SSE chunks and restore canonical tool names."""
 
+        seen = set()
+        finished = set()
         async for line in response.aiter_lines():
             line = (
                 line.decode("utf-8").strip()
                 if isinstance(line, bytes)
                 else line.strip()
             )
-            if not line.startswith("data: "):
+            if not line.startswith("data:"):
                 continue
 
-            data = line[len("data: "):]
+            data = line[len("data:"):].lstrip()
             if data == "[DONE]":
                 break
 
             try:
                 chunk_json = json.loads(data)
-                if not isinstance(chunk_json, dict):
-                    raise TypeError("stream chunk must be a JSON object")
+                if not isinstance(chunk_json, dict) or "error" in chunk_json:
+                    raise TypeError("stream chunk must be a successful JSON object")
 
                 self._restore_tool_names(
                     chunk_json,
@@ -105,11 +107,30 @@ class ResponseChats:
                     "provider": "openai",
                     "provider_response_id": chunk_json.get("id"),
                 }
-                yield GatewayStreamChunk.model_validate(chunk_json)
+                chunk = GatewayStreamChunk.model_validate(chunk_json)
+                for choice in chunk.choices:
+                    seen.add(choice.index)
+                    reason = choice.finish_reason
+                    if reason is not None:
+                        if reason not in {"stop", "length", "tool_calls", "content_filter"}:
+                            raise ResponseValidationError(
+                                "Unsupported OpenAI-compatible finish reason.",
+                                provider_name="openai",
+                            )
+                        finished.add(choice.index)
+                    elif (choice.delta.content or choice.delta.reasoning_content
+                          or choice.delta.tool_calls):
+                        finished.discard(choice.index)
+                yield chunk
             except ResponseValidationError:
                 raise
             except (json.JSONDecodeError, TypeError, ValueError) as exc:
                 raise ResponseValidationError(
-                    f"Invalid stream chunk from OpenAI-compatible API: {exc}",
+                    "Invalid stream chunk from OpenAI-compatible API.",
                     provider_name="openai",
-                ) from exc
+                ) from None
+        if not seen or finished != seen:
+            raise ResponseValidationError(
+                "OpenAI-compatible stream ended without final finish evidence.",
+                provider_name="openai",
+            )

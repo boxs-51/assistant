@@ -19,11 +19,12 @@ import {
 import { initSidebar, SessionsPage } from './components/sidebar.js';
 import { initEditor } from './components/editor.js';
 import { initResizers } from './components/resizer.js';
-import { initGatewayPanel } from './components/gatewayPanel.js';
+import { initGatewayPanel, resetGatewayPanelIdentity } from './components/gatewayPanel.js';
 import {
   beginConversationSelection,
   createNewConversation,
   getActiveConversationId,
+  getAuthGeneration,
   getConversationDraftText,
   restoreConversationDraftAfterSubmitFailure,
   getActiveExecutionState,
@@ -36,7 +37,10 @@ import {
   shouldAcceptConversationEvent,
 } from './state/conversationStore.js';
 
+const canonicalObjectUrls = new Set();
+
 async function resolveCanonicalAssetContent(attachment, options = {}) {
+  const generation = getAuthGeneration();
   const assetId = attachment?.asset_id;
   if (!assetId) return null;
   if (!window.pywebview?.api?.read_asset_content) {
@@ -47,7 +51,11 @@ async function resolveCanonicalAssetContent(attachment, options = {}) {
     assetId,
     null,
     maxBytes,
+    generation,
   );
+  if (generation !== getAuthGeneration() || result?.auth_generation !== generation) {
+    throw new Error('Asset identity changed.');
+  }
   if (!result?.success) {
     throw new Error(result?.error || 'Unable to read canonical asset content.');
   }
@@ -63,10 +71,13 @@ function base64ToObjectUrl(base64Data, mimeType) {
 }
 
 async function createCanonicalAssetObjectUrl(attachment, options = {}) {
+  const generation = getAuthGeneration();
   const content = await resolveCanonicalAssetContent(attachment, options);
-  if (!content) return null;
+  if (!content || generation !== getAuthGeneration()) return null;
+  const url = base64ToObjectUrl(content.base64_data, content.mime_type);
+  canonicalObjectUrls.add(url);
   return {
-    url: base64ToObjectUrl(content.base64_data, content.mime_type),
+    url,
     content,
   };
 }
@@ -82,6 +93,10 @@ function syncActiveConversationExecutionUi() {
   if (execution?.state === 'BUSY') {
     setInputState(false);
     showPendingIndicator();
+  } else if (execution?.state === 'INDETERMINATE' || execution?.state === 'RECONCILING') {
+    // An ambiguous POST must not become an implicit resend of the same turn.
+    removePendingIndicator();
+    setInputState(false);
   } else {
     removePendingIndicator();
     setInputState(true);
@@ -175,9 +190,12 @@ function handleConversationExecutionState(payload) {
 
 function handleConversationIdentityChanged(payload = {}) {
   resetConversationState(payload?.generation);
+  resetGatewayPanelIdentity();
+  for (const url of canonicalObjectUrls) URL.revokeObjectURL(url);
+  canonicalObjectUrls.clear();
   clearConversationConsole();
   removePendingIndicator();
-  resetInputForIdentity(Boolean(payload?.authenticated));
+  resetInputForIdentity(Boolean(payload?.authenticated), getAuthGeneration());
   notifyActiveConversationChanged();
   setTimeout(() => {
     SessionsPage.load();

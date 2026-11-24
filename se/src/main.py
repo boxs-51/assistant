@@ -90,6 +90,7 @@ from .application.user_inference_quota import (
     UserInferenceQuotaService,
 )
 from .application.policy.authorization import AuthorizationService
+from .application.policy.chat_grant_epoch import ChatGrantEpochAuthority
 from .agent.registry import AgentRegistry
 from .tool.registry import ToolRegistry
 from .runtimes.capability.registry import CapabilityRegistry
@@ -985,6 +986,7 @@ async def bootstrap_runtime_kernel(
     security_services: Dict[str, Any] = None,
     skill_publication_authority: Any = None,
     skill_publication_engine: Any = None,
+    on_container_created: Any = None,
 ) -> ApplicationContainer:
     """Khởi tạo EventBus, Container, các Runtimes và kích hoạt Boot Sequence cho Kernel."""
     eventing_manager.register_subscribers()
@@ -1094,7 +1096,16 @@ async def bootstrap_runtime_kernel(
             max_media_bytes=config.assets.max_upload_bytes,
         )
 
-    message_service = CanonicalMessageService(uow_factory)
+    # The existing membership/Role/Permission graph is the CR-02 owner.
+    # Only active when the opt-in post-audit flag is explicitly configured;
+    # legacy bootstrap does not change its public behavior.
+    chat_grant_epoch_authority = ChatGrantEpochAuthority(
+        catalog=capability_catalog,
+        authorization_service=authorization_service,
+    )
+    message_service = CanonicalMessageService(
+        uow_factory, grant_epoch_authority=chat_grant_epoch_authority,
+    )
 
     # 1. Tạo ApplicationContainer trước
     container = ApplicationContainer(
@@ -1110,6 +1121,7 @@ async def bootstrap_runtime_kernel(
         tool_registry=ToolRegistry(),
         capability_registry=capability_registry,
         authorization_service=authorization_service,
+        chat_grant_epoch_authority=chat_grant_epoch_authority,
         asset_service=asset_service,
         message_service=message_service,
         agent_execution_id_factory=agent_execution_id_factory,
@@ -1129,6 +1141,9 @@ async def bootstrap_runtime_kernel(
     )
     container.skill_publication_authority = skill_publication_authority
     container.skill_publication_engine = skill_publication_engine
+    # Retain partial ownership before launching the MCP worker or Kernel.
+    if on_container_created is not None:
+        on_container_created(container)
     eventing_manager.set_dependency_container(container)
     await container.mcp_manager.start_health_checker()
 
@@ -1451,87 +1466,128 @@ async def bootstrap_runtime_kernel(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Quản lý tập trung toàn bộ vòng đời ứng dụng (Startup & Graceful Shutdown)."""
+    """Own startup resources from acquisition until final teardown."""
     logger.info("Starting AI Gateway Application...")
-
-    # 1. Startup Sequence
     config = bootstrap_observability(app.state.bootstrap_config)
     FastAPIInstrumentor.instrument_app(app)
 
-    # Local resources
     cb_manager = CircuitBreakerManager(config=config.circuit_breaker)
-    http_client = httpx.AsyncClient(timeout=config.provider.timeout)
-    storage_engine, uow_factory = await bootstrap_storage(config)
-    await _observe_legacy_waiting_residue(uow_factory)
-    eventing_manager = EventingManager(storage_engine=storage_engine)
-    security_services = bootstrap_security(config=config, storage_engine=storage_engine, 
-                                           uow_factory=uow_factory, cb_manager=cb_manager,
-                                           eventing_manager=eventing_manager)
-    skill_publication_engine, skill_publication_authority = (
-        await bootstrap_skill_publication_authority()
-    )
+    http_client = None
+    storage_engine = None
+    eventing_manager = None
+    skill_publication_engine = None
+    container = None
+    recovery_control_plane = None
+    primary_error: BaseException | None = None
+
+    def retain_container(created: ApplicationContainer) -> None:
+        nonlocal container
+        container = created
 
     try:
+        http_client = httpx.AsyncClient(timeout=config.provider.timeout)
+        storage_engine, uow_factory = await bootstrap_storage(config)
+        await _observe_legacy_waiting_residue(uow_factory)
+        eventing_manager = EventingManager(storage_engine=storage_engine)
+        security_services = bootstrap_security(
+            config=config, storage_engine=storage_engine,
+            uow_factory=uow_factory, cb_manager=cb_manager,
+            eventing_manager=eventing_manager,
+        )
+        skill_publication_engine, skill_publication_authority = (
+            await bootstrap_skill_publication_authority()
+        )
+        # The personal launcher uses the canonical SQLite store only when no
+        # PostgreSQL authority was configured. A PG startup failure never falls back.
+        if (skill_publication_authority is None
+                and getattr(app.state, "personal_agent_durability", False)):
+            from .infrastructure.storage.repositories.capability_publications import (
+                open_personal_sqlite_publication_authority,
+            )
+            driver = storage_engine.drivers.get("sqlite")
+            if driver is None:
+                raise RuntimeError("Personal SQLite publication requires canonical storage.")
+            skill_publication_engine, skill_publication_authority = (
+                await open_personal_sqlite_publication_authority(driver.db_url)
+            )
         container = await bootstrap_runtime_kernel(
             config=config, storage_engine=storage_engine, uow_factory=uow_factory,
-            http_client=http_client, cb_manager=cb_manager, security_services=security_services,
-            eventing_manager=eventing_manager,
+            http_client=http_client, cb_manager=cb_manager,
+            security_services=security_services, eventing_manager=eventing_manager,
             skill_publication_authority=skill_publication_authority,
             skill_publication_engine=skill_publication_engine,
+            on_container_created=retain_container,
         )
-    except BaseException:
-        if skill_publication_engine is not None:
-            await skill_publication_engine.dispose()
-        raise
 
-    # AE-R12-H1-A owns only stale RUNNING evacuation.  Its immediate bounded
-    # startup sweep completes before traffic is served; periodic work never
-    # enters recovery planning/activation or AgentRuntime.
-    recovery_control_plane = H1ARecoveryControlPlane(
-        StaleLeaseScanCoordinator(container.agent_durable_store),
-        container.agent_durable_store,
-        container.task_budget_service,
-    )
-    await recovery_control_plane.start()
+        if getattr(app.state, "personal_agent_durability", False):
+            from .application.personal_agents import hydrate_owner_agents
+            await hydrate_owner_agents(container)
+            container.personal_agent_durability = True
 
-    # Chỉ gán duy nhất app.state.container
-    app.state.container = container
-
-    try:
-        yield  # --- APPLICATION IS RUNNING AND SERVING TRAFFIC ---
+        # H1-A may acquire workers before start() returns.
+        recovery_control_plane = H1ARecoveryControlPlane(
+            StaleLeaseScanCoordinator(container.agent_durable_store),
+            container.agent_durable_store, container.task_budget_service,
+        )
+        await recovery_control_plane.start()
+        app.state.container = container
+        yield
+    except BaseException as exc:
+        primary_error = exc
     finally:
-        # 2. Shutdown Sequence (Dọn dẹp trong try...finally)
+        # Never publish an incompletely bootstrapped container.
+        if hasattr(app.state, "container"):
+            del app.state.container
         logger.info("Initiating Application Shutdown sequence...")
+        cleanup_errors: list[BaseException] = []
 
-        # Quiesce/drain H1-A before any dependency it uses can be disposed.
-        await recovery_control_plane.quiesce()
+        async def clean(resource: Any, method: str) -> None:
+            if resource is None:
+                return
+            operation = getattr(resource, method, None)
+            if operation is None:
+                return
+            try:
+                await operation()
+            except BaseException as exc:
+                cleanup_errors.append(exc)
 
-        if container.agent_execution_supervisor:
-            await container.agent_execution_supervisor.quiesce()
+        # Preserve the existing dependency-aware shutdown ordering.
+        await clean(recovery_control_plane, "quiesce")
+        if container is not None:
+            await clean(container.agent_execution_supervisor, "quiesce")
+            await clean(container.agent_runtime, "quiesce_f7t_publication")
+        runtime_kernel = (
+            getattr(container, "runtime_kernel", None)
+            if container is not None else None
+        )
+        if runtime_kernel is None and callable(getattr(eventing_manager, "shutdown", None)):
+            # No Kernel owns Eventing yet: release its WebSocket manager here.
+            await clean(eventing_manager, "shutdown")
+        else:
+            # An attached Kernel owns the full Eventing shutdown.
+            await clean(eventing_manager, "quiesce")
+        if container is not None:
+            await clean(container.multi_agent_coordinator, "shutdown")
+            await clean(container.agent_execution_supervisor, "shutdown")
+            await clean(container.runtime_kernel, "shutdown")
+            await clean(container.mcp_manager, "stop")
+        await clean(skill_publication_engine, "dispose")
+        await clean(http_client, "aclose")
+        await clean(storage_engine, "disconnect")
 
-        if container.agent_runtime:
-            await container.agent_runtime.quiesce_f7t_publication()
-
-        await eventing_manager.quiesce()
-
-        if container.multi_agent_coordinator:
-            await container.multi_agent_coordinator.shutdown()
-
-        if container.agent_execution_supervisor:
-            await container.agent_execution_supervisor.shutdown()
-
-        if container.runtime_kernel:
-            await container.runtime_kernel.shutdown()
-
-        if container.mcp_manager:
-            await container.mcp_manager.stop()
-
-        if skill_publication_engine is not None:
-            await skill_publication_engine.dispose()
-
-        await http_client.aclose()
-        await storage_engine.disconnect()
-
+        # Never mask the initiating failure with a later teardown error.
+        if primary_error is not None:
+            if cleanup_errors:
+                raise BaseExceptionGroup(
+                    "Application failure with cleanup failures",
+                    [primary_error, *cleanup_errors],
+                )
+            raise primary_error
+        if len(cleanup_errors) == 1:
+            raise cleanup_errors[0]
+        if cleanup_errors:
+            raise BaseExceptionGroup("Application cleanup failures", cleanup_errors)
         logger.info("Shutdown sequence completed cleanly.")
 
 

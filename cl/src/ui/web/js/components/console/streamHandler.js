@@ -13,6 +13,7 @@ export class StreamManager {
     this.currentStreamThoughtText = '';
     this.currentStreamCitations = null;
     this.createPartBlock = createPartBlockFn;
+    this.lastTerminalMedia = null;
   }
 
   flushStream() {
@@ -46,8 +47,32 @@ export class StreamManager {
   }
 
   handleStreamChunk(data, consoleElem, triggerCallback) {
+    const parts = normalizeToContentParts(data);
+    const chunk = data.data || {};
+    const hasMedia = parts.some(p =>
+      ['image', 'audio', 'video', 'file'].includes(p.type) &&
+      p.data?.attachment?.source === 'asset');
+    if (hasMedia && Array.isArray(chunk.metadata?.content_parts)) {
+      // Full ordered metadata is authoritative for this media-bearing frame.
+      // Finish any earlier text block, then render each part exactly once.
+      const scope = data.execution_id && chunk.turn_id && chunk.id
+        ? JSON.stringify([data.auth_generation, data.conversation_id,
+            data.execution_id, chunk.turn_id, chunk.id]) : null;
+      const terminal = Boolean(chunk.choices?.[0]?.finish_reason);
+      if (terminal && scope && this.lastTerminalMedia === scope) return;
+      this.flushStream();
+      for (const part of parts) {
+        const block = this.createPartBlock(part, 'assistant');
+        if (block) consoleElem.appendChild(block);
+      }
+      if (terminal && scope) this.lastTerminalMedia = scope;
+      return;
+    }
+    const delta = chunk.choices?.[0]?.delta;
+    if (!this.isStreaming && !delta?.content && !delta?.reasoning_content && !parts.length) {
+      return;
+    }
     if (!this.isStreaming) {
-      const parts = normalizeToContentParts(data);
       parts.forEach(p => {
         if (p.type !== 'text') {
           const b = this.createPartBlock(p, 'assistant');
@@ -70,14 +95,14 @@ export class StreamManager {
     }
 
     // 1. Xử lý Thought Chunk
-    const thoughtChunk = data.data?.choices[0]?.delta?.reasoning_content || null;
+    const thoughtChunk = data.data?.choices?.[0]?.delta?.reasoning_content || null;
     if (thoughtChunk && this.currentStreamBlock) {
       this.currentStreamThoughtText += thoughtChunk;
       appendThoughtToBlock(this.currentStreamBlock, this.currentStreamThoughtText);
     }
 
     // 2. Xử lý Main Content Chunk
-    const textChunk = data.data?.choices[0]?.delta?.content || null;
+    const textChunk = data.data?.choices?.[0]?.delta?.content || null;
     if (textChunk) {
       finishThoughtBlock(this.currentStreamBlock);
       this.currentStreamText += textChunk;
@@ -88,7 +113,7 @@ export class StreamManager {
     }
 
     // 3. Xử lý Citations ở Chunk cuối cùng
-    const citations = data.data?.choices[0]?.metadata?.citations || null;
+    const citations = data.data?.choices?.[0]?.metadata?.citations || null;
     if (citations && this.currentStreamBlock) {
       this.currentStreamCitations = citations;
       const updatedText = updateBlockWithCitations(this.currentStreamBlock, citations);

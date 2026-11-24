@@ -26,6 +26,7 @@ class ResponseMetaData(GatewayBaseModel) :
 class GatewayResponse(GatewayBaseModel):
     """Phản hồi Non-Streaming hoàn chỉnh."""
     id: str = Field(default_factory=str)
+    session_id: Optional[str] = None
     model: str
     choices: List[GatewayChoice] = Field(default_factory=list)
     usage: GatewayUsage = Field(default_factory=GatewayUsage)
@@ -48,6 +49,8 @@ class GatewayStreamChoice(GatewayBaseModel):
 class GatewayStreamChunk(GatewayBaseModel):
     """Phản hồi Streaming hoàn chỉnh theo chuẩn SSE."""
     id: str = Field(default_factory=str)
+    session_id: Optional[str] = None
+    turn_id: Optional[str] = None
     model: str
     choices: List[GatewayStreamChoice]
     object: str = "gateway_stream_chunk"

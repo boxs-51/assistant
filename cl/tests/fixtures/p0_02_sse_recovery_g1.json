@@ -1,0 +1,93 @@
+{
+  "case_id": "P0-02-SSE-RECOVERY-G1-20261120",
+  "owner": "synthetic-owner-1",
+  "session_id": "sse-recovery-s1",
+  "client_operation_id": "synthetic-op-00000000000000000000000000000001",
+  "intent": "repeated prompt",
+  "base_sequence": 0,
+  "request": {
+    "model": "mock",
+    "messages": [
+      {
+        "role": "user",
+        "content": "repeated prompt"
+      }
+    ],
+    "session_id": "sse-recovery-s1",
+    "agent_enabled": false,
+    "config": {
+      "stream": true
+    }
+  },
+  "stream_chunk": {
+    "id": "synthetic-chunk",
+    "model": "mock",
+    "session_id": "sse-recovery-s1",
+    "turn_id": "server-t1",
+    "choices": [
+      {
+        "index": 0,
+        "delta": {
+          "content": "partial-text"
+        }
+      }
+    ]
+  },
+  "history": {
+    "user_only": [
+      {
+        "id": "u1",
+        "role": "user",
+        "content": "repeated prompt",
+        "turn_id": "server-t1",
+        "sequence": 1
+      }
+    ],
+    "committed": [
+      {
+        "id": "u1",
+        "role": "user",
+        "content": "repeated prompt",
+        "turn_id": "server-t1",
+        "sequence": 1
+      },
+      {
+        "id": "a1",
+        "role": "assistant",
+        "content": "partial-text",
+        "turn_id": "server-t1",
+        "sequence": 2
+      }
+    ],
+    "identical_turns": [
+      {
+        "id": "u1",
+        "role": "user",
+        "content": "repeated prompt",
+        "turn_id": "server-t1",
+        "sequence": 1
+      },
+      {
+        "id": "a1",
+        "role": "assistant",
+        "content": "same answer",
+        "turn_id": "server-t1",
+        "sequence": 2
+      },
+      {
+        "id": "u2",
+        "role": "user",
+        "content": "repeated prompt",
+        "turn_id": "server-t2",
+        "sequence": 3
+      },
+      {
+        "id": "a2",
+        "role": "assistant",
+        "content": "same answer",
+        "turn_id": "server-t2",
+        "sequence": 4
+      }
+    ]
+  }
+}

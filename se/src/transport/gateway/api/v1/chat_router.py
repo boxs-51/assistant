@@ -1,6 +1,7 @@
 # src/transport/gateway/api/v1/chat_router.py
 import time
 import json
+import hmac
 import uuid
 import asyncio
 import structlog
@@ -9,6 +10,7 @@ from typing import AsyncGenerator, Any
 from fastapi import APIRouter, Request, HTTPException, Depends, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 
 from .....domain.schemas import GatewayChatRequest
 from .....domain.schemas.agent_execution import AgentExecutionLimits, MAX_AGENT_PROPOSED_TASK_SECONDS
@@ -24,6 +26,14 @@ from ...dependencies import get_event_bus, get_config
 from .....infrastructure.config.core import ConfigSchema
 from .....infrastructure.event_bus.bus import EventBus
 from .....application.container import ApplicationContainer
+from .....application.messages.idempotency import digest_idempotency_key, fingerprint_client_intent
+from .....application.messages.status import ChatTurnStatusService
+from .....application.messages.sql_failure import classify_sql_failure
+from .....application.messages.errors import (
+    MessageSessionAccessDeniedError, MessageTurnConflictError,
+    MessageTurnNotReadyError,
+)
+from .....infrastructure.storage.repositories.chat_data.turn_receipts import TurnReceiptRepository
 from .....application.connection_affinity import (
     ConnectionAffinityError,
     validate_connection_affinity,
@@ -192,6 +202,164 @@ async def parse_and_validate_request(request: Request) -> GatewayChatRequest:
         raise HTTPException(status_code=400, detail="Malformed JSON.")
 
 
+def _durable_replay_sse(prior):
+    """Semantic replay via SSE; no Agent/Tool or provider re-execution.
+
+    Original chunk timing cannot be reconstructed from canonical Message.
+    Return one complete delta plus DONE for committed output, one pending
+    frame WITHOUT DONE, or the same sanitized failure frame as live SSE.
+    """
+    async def frames():
+        if prior.status_code == 200:
+            original = prior.body["response"]
+            choice = original["choices"][0]
+            message = choice["message"]
+            chunk = {
+                "id": original["id"],
+                "object": "chat.completion.chunk",
+                "choices": [{
+                    "index": choice["index"],
+                    "delta": {
+                        "role": message["role"],
+                        "content": message["content"],
+                    },
+                    "finish_reason": choice.get("finish_reason", "stop"),
+                }],
+            }
+            yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+        elif prior.status_code == 202:
+            yield f"data: {json.dumps(prior.body, ensure_ascii=False)}\n\n"
+        else:
+            yield (
+                "data: "
+                + json.dumps(prior.body["detail"], ensure_ascii=False)
+                + "\n\n"
+            )
+            yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        frames(), media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache", "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+async def _durable_http_idempotency_preflight(
+    request: Request, chat_request: GatewayChatRequest, identity: Identity,
+    config: ConfigSchema, container: ApplicationContainer,
+):
+    """Read-only pre-admission lookup; SQL claim happens after Agent admission."""
+    agent = getattr(config, "agent", None)
+    selection = getattr(agent, "selection_policy", None)
+    if not (
+        chat_request.agent_enabled
+        and getattr(selection, "mode", None) == "ENFORCED"
+        and getattr(agent, "durable_turn_writer_enabled", False) is True
+        and getattr(agent, "post_audit_lifecycle_enabled", False) is True
+    ):
+        return None, None
+    # CR-02 has no canonical SQL grant-revocation epoch owner yet. Never
+    # disclose an existing turn status before this authority is installed.
+    if getattr(container, "chat_grant_epoch_authority", None) is None:
+        raise HTTPException(status_code=503, detail={
+            "error_code": "CHAT_GRANT_EPOCH_UNAVAILABLE",
+        })
+    keys = request.headers.getlist("Idempotency-Key")
+    if len(keys) != 1:
+        raise HTTPException(status_code=428, detail={
+            "error_code": "IDEMPOTENCY_KEY_REQUIRED",
+        })
+    try:
+        key_hash = digest_idempotency_key(keys[0])
+        intent_hash = fingerprint_client_intent(
+            chat_request.model_dump(mode="json", exclude_none=True)
+        )
+    except ValueError:
+        raise HTTPException(status_code=400, detail={
+            "error_code": "IDEMPOTENCY_KEY_INVALID",
+        }) from None
+    owner = str(identity.user_id or "")
+    if not owner:
+        raise HTTPException(status_code=403, detail={
+            "error_code": "AGENT_OWNER_REQUIRED",
+        })
+    if identity.auth_type != "jwt":
+        raise HTTPException(status_code=403, detail={
+            "error_code": "AGENT_OWNER_REQUIRED",
+        })
+    status_service = ChatTurnStatusService(
+        container.uow_factory, container.chat_grant_epoch_authority,
+    )
+    try:
+        prior = await status_service.find(
+            owner_user_id=owner,
+            organization_id=identity.organization_id,
+            key_digest=key_hash,
+            expected_intent_digest=intent_hash,
+        )
+    except MessageSessionAccessDeniedError:
+        raise HTTPException(status_code=403, detail={
+            "error_code": "CHAT_STATUS_NOT_ACCESSIBLE",
+        }) from None
+    except MessageTurnConflictError:
+        raise HTTPException(status_code=409, detail={
+            "error_code": "IDEMPOTENCY_KEY_CONFLICT",
+        }) from None
+    except MessageTurnNotReadyError:
+        raise HTTPException(status_code=503, detail={
+            "error_code": "CHAT_STATUS_UNAVAILABLE",
+        }) from None
+    except SQLAlchemyError as exc:
+        failure = classify_sql_failure(exc)
+        raise HTTPException(
+            status_code=failure.status_code,
+            detail={"error_code": failure.error_code},
+        ) from None
+    if prior is not None:
+        if (
+            chat_request.config is not None
+            and chat_request.config.stream
+            and (
+                prior.status_code in (200, 202)
+                or (
+                    prior.body.get("status") == "FAILED"
+                    and isinstance(prior.body.get("detail"), dict)
+                )
+            )
+        ):
+            return _durable_replay_sse(prior), None
+        if prior.status_code == 200:
+            # The identical object already sent by the committed outbox.
+            response_content = prior.body["response"]
+        elif (
+            prior.status_code >= 400
+            and prior.body.get("status")
+                in {"FAILED", "IDEMPOTENCY_KEY_EXPIRED", "RESULT_EXPIRED"}
+            and isinstance(prior.body.get("detail"), dict)
+        ):
+            # Match the first request's HTTPException detail envelope while
+            # the dedicated /status API retains its owner-scoped metadata.
+            response_content = {"detail": prior.body["detail"]}
+        else:
+            response_content = prior.body
+        return JSONResponse(
+            status_code=prior.status_code,
+            content=response_content,
+            headers=(
+                {"Retry-After": "2"}
+                if prior.status_code == 202 else {}
+            ),
+        ), None
+    return None, {
+        "key_digest": key_hash, "intent_digest": intent_hash,
+        "endpoint": "/v1/chat/completions",
+        "attempt_id": str(uuid.uuid4()),
+    }
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions_proxy(
     request: Request, 
@@ -202,6 +370,81 @@ async def chat_completions_proxy(
 ):
     start_time = time.perf_counter()
     chat_request = await parse_and_validate_request(request)
+    cached, server_idempotency = await _durable_http_idempotency_preflight(
+        request, chat_request, identity, config, container,
+    )
+    if cached is not None:
+        return cached
+    durable_http = server_idempotency is not None
+    accepted_attempt_id = (
+        server_idempotency["attempt_id"] if durable_http else None
+    )
+    accepted_execution_epoch: int | None = None
+    accepted_execution_id: str | None = None
+
+    async def _on_execution_claimed(evt: BaseEvent):
+        nonlocal accepted_execution_epoch, accepted_execution_id
+        if not (
+            durable_http and evt.session_id == session_id
+            and evt.turn_id == turn_id
+            and evt.payload.get("attempt_id") == accepted_attempt_id
+        ):
+            return
+        epoch = evt.payload.get("execution_epoch")
+        execution_id = evt.payload.get("execution_id")
+        if (
+            not isinstance(epoch, int) or isinstance(epoch, bool)
+            or epoch < 1 or not isinstance(execution_id, str) or not execution_id
+        ):
+            return
+        if accepted_execution_epoch is None or epoch > accepted_execution_epoch:
+            accepted_execution_epoch = epoch
+            accepted_execution_id = execution_id
+
+    def _matches_raw_failure(evt: BaseEvent) -> bool:
+        if evt.session_id != session_id or evt.turn_id != turn_id:
+            return False
+        if not durable_http:
+            return True
+        # Before the SQL execution claim, admission/storage failure may be
+        # returned by provider.failed only with the exact server attempt.
+        # After claim, raw provider failure is not an authoritative terminal:
+        # ONLY committed chat.output.failed may settle the HTTP/SSE attempt.
+        return (
+            accepted_execution_epoch is None
+            and evt.payload.get("_server_attempt_id") == accepted_attempt_id
+        )
+
+    def _matches_pending(evt: BaseEvent) -> bool:
+        if evt.session_id != session_id or evt.turn_id != turn_id:
+            return False
+        if not durable_http:
+            return True
+        if evt.payload.get("attempt_id") != accepted_attempt_id:
+            return False
+        # Unclaimed duplicate request returns 202 for its own attempt.
+        if accepted_execution_epoch is None:
+            return evt.payload.get("execution_epoch") is None
+        return (
+            evt.payload.get("execution_epoch") == accepted_execution_epoch
+            and evt.payload.get("execution_id") == accepted_execution_id
+        )
+
+    def _matches_advanced_terminal(evt: BaseEvent) -> bool:
+        return (
+            durable_http and accepted_execution_epoch is not None
+            and evt.session_id == session_id and evt.turn_id == turn_id
+            and evt.payload.get("attempt_id") == accepted_attempt_id
+            and evt.payload.get("execution_epoch") == accepted_execution_epoch
+            and evt.payload.get("execution_id") == accepted_execution_id
+        )
+    def _matches_direct_terminal(evt: BaseEvent) -> bool:
+        # Correlate one HTTP turn, not merely a shared Session.
+        return (
+            requires_direct_commit
+            and evt.session_id == session_id and evt.turn_id == turn_id
+        )
+
     connection_snapshot = None
     if chat_request.connection_id:
         try:
@@ -226,10 +469,14 @@ async def chat_completions_proxy(
     )
     turn_id = f"turn_{uuid.uuid4().hex}"
     is_stream = bool(chat_request.config and chat_request.config.stream)
+    # DIRECT does not use the ENFORCED Agent receipt/outbox. Its transport
+    # terminal is nevertheless owned by SessionRuntime after Message commit.
+    requires_direct_commit = not chat_request.agent_enabled and not durable_http
     agent_activity_stream = bool(
         is_stream
         and chat_request.agent_enabled
         and chat_request.config.agent_activity_stream
+        and not durable_http
     )
     request_payload = chat_request.model_dump(exclude_none=True)
     request_payload["_chat_execution_mode"] = chat_request.execution_mode.value
@@ -250,8 +497,22 @@ async def chat_completions_proxy(
 
             async def _on_chunk(evt: BaseEvent):
                 if evt.session_id == session_id and evt.turn_id == turn_id:
+                    if durable_http and not (
+                        accepted_execution_epoch is not None
+                        and evt.payload.get("_server_attempt_id")
+                            == accepted_attempt_id
+                        and evt.payload.get("_server_execution_epoch")
+                            == accepted_execution_epoch
+                        and evt.payload.get("_server_execution_id")
+                            == accepted_execution_id
+                    ):
+                        return
                     chunk = evt.payload.get("chunk")
                     sse = evt.payload.get("sse")
+                    if requires_direct_commit and isinstance(chunk, dict):
+                        # A client may have omitted session_id on initial DIRECT request.
+                        chunk = {**chunk, "session_id": session_id, "turn_id": turn_id}
+                        sse = None
                     if not sse:
                         sse = f"data: {json.dumps(chunk)}\n\n" if chunk else None
                     if sse:
@@ -266,11 +527,14 @@ async def chat_completions_proxy(
                         )
 
             async def _on_complete(evt: BaseEvent):
+                if durable_http or requires_direct_commit:
+                    # Raw Provider completion is not a committed Assistant output.
+                    return
                 if evt.session_id == session_id and evt.turn_id == turn_id:
                     await queue.put(("done", None, False, time.monotonic()))
 
             async def _on_fail(evt: BaseEvent):
-                if evt.session_id == session_id and evt.turn_id == turn_id:
+                if _matches_raw_failure(evt):
                     await queue.put(
                         (
                             "error",
@@ -282,6 +546,26 @@ async def chat_completions_proxy(
                             time.monotonic(),
                         )
                     )
+
+            async def _on_committed(evt: BaseEvent):
+                if _matches_advanced_terminal(evt) or _matches_direct_terminal(evt):
+                    await queue.put(("done", None, False, time.monotonic()))
+
+            async def _on_durable_failed(evt: BaseEvent):
+                if _matches_advanced_terminal(evt) or _matches_direct_terminal(evt):
+                    await queue.put((
+                        "error",
+                        _transport_failure_payload(
+                            evt.payload, default_error="Durable output failed"
+                        ),
+                        False, time.monotonic(),
+                    ))
+
+            async def _on_pending(evt: BaseEvent):
+                if _matches_pending(evt):
+                    await queue.put((
+                        "pending", evt.payload, False, time.monotonic(),
+                    ))
 
             async def _on_agent_event(evt: BaseEvent):
                 if evt.session_id != session_id or evt.turn_id != turn_id:
@@ -304,6 +588,12 @@ async def chat_completions_proxy(
                 event_bus.subscribe("provider.stream.chunk_emitted", _on_chunk)
                 event_bus.subscribe("provider.stream.completed", _on_complete)
                 event_bus.subscribe("provider.failed", _on_fail)
+                event_bus.subscribe("chat.request.pending", _on_pending)
+                if durable_http:
+                    event_bus.subscribe("chat.execution.claimed", _on_execution_claimed)
+                if durable_http or requires_direct_commit:
+                    event_bus.subscribe("chat.output.committed", _on_committed)
+                    event_bus.subscribe("chat.output.failed", _on_durable_failed)
                 if agent_activity_stream:
                     for event_name in AGENT_STREAM_EVENT_NAMES:
                         event_bus.subscribe(event_name, _on_agent_event)
@@ -317,6 +607,10 @@ async def chat_completions_proxy(
                             "request_body": request_payload,
                             "identity": identity_data,
                             "turn_id": turn_id,
+                            **(
+                                {"_server_idempotency": server_idempotency}
+                                if server_idempotency is not None else {}
+                            ),
                         },
                     )
                 )
@@ -424,6 +718,11 @@ async def chat_completions_proxy(
                         yield "data: [DONE]\n\n"
                         break
 
+                    if item_kind == "pending":
+                        # Status is not a committed completion. Do not emit a
+                        # successful SSE [DONE] for the losing attempt.
+                        yield f"data: {json.dumps(item)}\n\n"
+                        break
                     if item_kind == "done":
                         duration = round(time.perf_counter() - start_time, 4)
                         logger.info(
@@ -455,6 +754,12 @@ async def chat_completions_proxy(
                 event_bus.unsubscribe("provider.stream.chunk_emitted", _on_chunk)
                 event_bus.unsubscribe("provider.stream.completed", _on_complete)
                 event_bus.unsubscribe("provider.failed", _on_fail)
+                event_bus.unsubscribe("chat.request.pending", _on_pending)
+                if durable_http:
+                    event_bus.unsubscribe("chat.execution.claimed", _on_execution_claimed)
+                if durable_http or requires_direct_commit:
+                    event_bus.unsubscribe("chat.output.committed", _on_committed)
+                    event_bus.unsubscribe("chat.output.failed", _on_durable_failed)
                 if agent_activity_stream:
                     for event_name in AGENT_STREAM_EVENT_NAMES:
                         event_bus.unsubscribe(event_name, _on_agent_event)
@@ -477,11 +782,31 @@ async def chat_completions_proxy(
         future = loop.create_future()
 
         async def _on_response(evt: BaseEvent):
+            if durable_http or requires_direct_commit:
+                return
             if evt.session_id == session_id and evt.turn_id == turn_id and not future.done():
                 future.set_result(evt.payload)
 
+        async def _on_pending_response(evt: BaseEvent):
+            if _matches_pending(evt) and not future.done():
+                future.set_result({
+                    "_http_status": 202,
+                    "response": evt.payload,
+                })
+
+        async def _on_committed_response(evt: BaseEvent):
+            if (_matches_advanced_terminal(evt) or _matches_direct_terminal(evt)) and not future.done():
+                future.set_result(evt.payload)
+
+        async def _on_durable_failure_response(evt: BaseEvent):
+            if (_matches_advanced_terminal(evt) or _matches_direct_terminal(evt)) and not future.done():
+                future.set_exception(HTTPException(
+                    status_code=evt.payload.get("status_code", 503),
+                    detail=_transport_failure_detail(evt.payload),
+                ))
+
         async def _on_failure(evt: BaseEvent):
-            if evt.session_id == session_id and evt.turn_id == turn_id and not future.done():
+            if _matches_raw_failure(evt) and not future.done():
                 future.set_exception(
                     HTTPException(
                         status_code=evt.payload.get("status_code", 500),
@@ -491,6 +816,12 @@ async def chat_completions_proxy(
 
         event_bus.subscribe("provider.chat.responded", _on_response)
         event_bus.subscribe("provider.failed", _on_failure)
+        event_bus.subscribe("chat.request.pending", _on_pending_response)
+        if durable_http:
+            event_bus.subscribe("chat.execution.claimed", _on_execution_claimed)
+        if durable_http or requires_direct_commit:
+            event_bus.subscribe("chat.output.committed", _on_committed_response)
+            event_bus.subscribe("chat.output.failed", _on_durable_failure_response)
 
         legacy_timeout_val = config.provider.timeout or 60
         if chat_request.agent_enabled:
@@ -547,6 +878,10 @@ async def chat_completions_proxy(
                 "request_body": request_payload,
                 "identity": identity_data,
                 "turn_id": turn_id,
+                **(
+                    {"_server_idempotency": server_idempotency}
+                    if server_idempotency is not None else {}
+                ),
             },
         )
 
@@ -598,7 +933,14 @@ async def chat_completions_proxy(
             response_body = response_payload.get("response", response_payload)
             http_status = int(response_payload.get("_http_status", 200))
             if http_status != 200:
-                return JSONResponse(status_code=http_status, content=response_body)
+                return JSONResponse(
+                    status_code=http_status, content=response_body,
+                    headers={"Retry-After": "2"} if http_status == 202 else {},
+                )
+            if requires_direct_commit and isinstance(response_body, dict):
+                # Additive DIRECT wire field: lets an API client find the
+                # newly created canonical Session even if it supplied no ID.
+                return {**response_body, "session_id": session_id}
             return response_body
 
         except asyncio.TimeoutError:
@@ -642,3 +984,87 @@ async def chat_completions_proxy(
                 future.cancel()
             event_bus.unsubscribe("provider.chat.responded", _on_response)
             event_bus.unsubscribe("provider.failed", _on_failure)
+            event_bus.unsubscribe("chat.request.pending", _on_pending_response)
+            if durable_http:
+                event_bus.unsubscribe("chat.execution.claimed", _on_execution_claimed)
+            if durable_http or requires_direct_commit:
+                event_bus.unsubscribe("chat.output.committed", _on_committed_response)
+                event_bus.unsubscribe("chat.output.failed", _on_durable_failure_response)
+
+
+@router.get("/v1/chat/completions/status")
+async def durable_chat_turn_status(
+    request: Request,
+    identity: Identity = Depends(get_current_identity),
+    config: ConfigSchema = Depends(get_config),
+    container: ApplicationContainer = Depends(get_container),
+):
+    """Read committed result/pending status by header; never execute an Agent.
+
+    The key is a header, not a URL query parameter (which may be logged).
+    This resource is off unless the owner enabled post-audit lifecycle and
+    canonical PostgreSQL grant-epoch authorization is wired.
+    """
+    settings = getattr(config, "agent", None)
+    policy = getattr(settings, "selection_policy", None)
+    if not (
+        getattr(policy, "mode", None) == "ENFORCED"
+        and getattr(settings, "durable_turn_writer_enabled", False) is True
+        and getattr(settings, "post_audit_lifecycle_enabled", False) is True
+        and getattr(container, "chat_grant_epoch_authority", None) is not None
+    ):
+        raise HTTPException(status_code=503, detail={
+            "error_code": "CHAT_STATUS_UNAVAILABLE",
+        })
+    if identity.auth_type != "jwt" or not identity.user_id:
+        raise HTTPException(status_code=403, detail={
+            "error_code": "CHAT_STATUS_NOT_ACCESSIBLE",
+        })
+    keys = request.headers.getlist("Idempotency-Key")
+    if len(keys) != 1:
+        raise HTTPException(status_code=428, detail={
+            "error_code": "IDEMPOTENCY_KEY_REQUIRED",
+        })
+    try:
+        digest = digest_idempotency_key(keys[0])
+        status_result = await ChatTurnStatusService(
+            container.uow_factory, container.chat_grant_epoch_authority,
+        ).find(
+            owner_user_id=identity.user_id,
+            organization_id=identity.organization_id,
+            key_digest=digest,
+        )
+    except ValueError:
+        raise HTTPException(status_code=400, detail={
+            "error_code": "IDEMPOTENCY_KEY_INVALID",
+        }) from None
+    except MessageSessionAccessDeniedError:
+        raise HTTPException(status_code=403, detail={
+            "error_code": "CHAT_STATUS_NOT_ACCESSIBLE",
+        }) from None
+    except MessageTurnConflictError:
+        raise HTTPException(status_code=409, detail={
+            "error_code": "IDEMPOTENCY_KEY_CONFLICT",
+        }) from None
+    except MessageTurnNotReadyError:
+        raise HTTPException(status_code=503, detail={
+            "error_code": "CHAT_STATUS_UNAVAILABLE",
+        }) from None
+    except SQLAlchemyError as exc:
+        failure = classify_sql_failure(exc)
+        raise HTTPException(
+            status_code=failure.status_code,
+            detail={"error_code": failure.error_code},
+        ) from None
+    if status_result is None:
+        raise HTTPException(status_code=404, detail={
+            "error_code": "CHAT_TURN_NOT_FOUND",
+        })
+    return JSONResponse(
+        status_code=status_result.status_code,
+        content=status_result.body,
+        headers=(
+            {"Retry-After": "2"}
+            if status_result.status_code == 202 else {}
+        ),
+    )

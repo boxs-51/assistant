@@ -19,6 +19,19 @@ class AuthorizationService:
         capability: BaseCapabilityDriver | CapabilityDefinition,
     ) -> AuthorizationDecision:
         definition = capability.definition if isinstance(capability, BaseCapabilityDriver) else capability
+        # HTTP caller Agents keep their original user principal, even if
+        # the capability has no additional scopes. Never mistake USER data
+        # for a server-managed SYSTEM manifest.
+        metadata = getattr(definition, "metadata", {}) or {}
+        if "caller_owner_user_id" in metadata:
+            owner = metadata["caller_owner_user_id"]
+            subject = (
+                identity.user_id if isinstance(identity, Identity)
+                else identity.get("user_id") if isinstance(identity, dict)
+                else None
+            )
+            if not isinstance(owner, str) or not owner or subject != owner:
+                return AuthorizationDecision.DENY
         required_scopes = set(getattr(definition, "required_scopes", []))
         required_permissions = set(
             getattr(definition, "metadata", {}).get("required_permissions", [])

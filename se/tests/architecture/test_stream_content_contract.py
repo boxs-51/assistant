@@ -85,6 +85,8 @@ async def test_session_stream_buffer_survives_failed_persist_for_retry():
         calls += 1
         if calls == 1:
             raise RuntimeError("temporary persistence failure")
+        # Real SessionRuntime persistence returns True after SQL commit.
+        return True
 
     runtime._persist_assistant_message = persist
     event = BaseEvent(

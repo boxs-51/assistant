@@ -310,6 +310,28 @@ class MultiAgentCoordinator:
         self._require_session(task.session_id, identity)
         return task
 
+    async def list_task_history(self, identity: Identity):
+        if identity.auth_type != "jwt" or not identity.user_id:
+            raise PermissionError("Owner Task history requires authentication.")
+        if self.durable_store is None:
+            raise RuntimeError("Durable Task history unavailable.")
+        return await self.durable_store.list_owned_task_summaries(identity.user_id)
+
+    async def get_task_readback(
+        self,
+        task_id: str,
+        identity: Identity,
+    ) -> AgentTask:
+        """GET-only Owner readback from canonical durable Task storage.
+
+        In-memory _tasks/_sessions are process-local and cannot prove a
+        completed Task after restart. Never start/activate an execution here.
+        """
+        if self.durable_store is None:
+            return self.get_task(task_id, identity)
+        record = await self._load_owned_task_record(task_id, identity)
+        return self._task_from_record(record)
+
     async def _load_owned_task_record(
         self,
         task_id: str,

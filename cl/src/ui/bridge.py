@@ -4,6 +4,8 @@ import uuid
 import logging
 import threading
 import time
+import requests
+from ..core.gateway_client import GatewayLLMClient, GatewayStreamError
 import webview
 from .workspace import WorkspaceManager
 from .session import SessionManager
@@ -34,21 +36,27 @@ class UIBridgeJSFacade:
     def set_chat_preferences(self, payload: dict): return self._bridge.set_chat_preferences(payload)
     def list_models(self, provider: str): return self._bridge.list_models(provider)
     def activate_skill(self, skill_name: str): return self._bridge.activate_skill(skill_name)
-    def deactivate_skill(self, skill_name: str): return self._bridge.deactivate_skill(skill_name)
+    def deactivate_skill(self, skill_name: str, revoke_publication: bool = False):
+        return self._bridge.deactivate_skill(skill_name, revoke_publication)
     def execute_tool(self, tool_name: str = None, tool_arguments: dict = None):
         return self._bridge.execute_tool(tool_name, tool_arguments)
-    def save_agent(self, payload: dict): return self._bridge.save_agent(payload)
-    def run_agent(self, payload: dict): return self._bridge.run_agent(payload)
-    def get_agent_task_status(self, task_id: str): return self._bridge.get_agent_task_status(task_id)
-    def cancel_agent_task(self, task_id: str): return self._bridge.cancel_agent_task(task_id)
+    def get_personal_agent_configuration(self, agent_id: str, auth_generation=None):
+        return self._bridge.get_personal_agent_configuration(agent_id, auth_generation)
+    def save_agent(self, payload: dict, auth_generation=None):
+        return self._bridge.save_agent(payload, auth_generation)
+    def run_agent(self, payload: dict, auth_generation=None): return self._bridge.run_agent(payload, auth_generation)
+    def list_agent_tasks(self, auth_generation=None): return self._bridge.list_agent_tasks(auth_generation)
+    def get_agent_task_status(self, task_id: str, auth_generation=None): return self._bridge.get_agent_task_status(task_id, auth_generation)
+    def cancel_agent_task(self, task_id: str, auth_generation=None): return self._bridge.cancel_agent_task(task_id, auth_generation)
 
-    def read_asset_content(self, asset_id: str, byte_range: str = None, max_bytes: int = None):
-        return self._bridge.read_asset_content(asset_id, byte_range, max_bytes)
+    def read_asset_content(self, asset_id: str, byte_range: str = None, max_bytes: int = None, auth_generation=None):
+        return self._bridge.read_asset_content(asset_id, byte_range, max_bytes, auth_generation)
     def submit_prompt(self, text: str, files: list = None, conversation_id: str = None):
         return self._bridge.submit_prompt(text, files, conversation_id)
     def get_sessions(self): return self._bridge.get_sessions()
     def get_session(self, session_id: str): return self._bridge.get_session(session_id)
-    def prepare_files_async(self, files: list): return self._bridge.prepare_files_async(files)
+    def prepare_files_async(self, files: list, request_ids: dict = None, auth_generation=None):
+        return self._bridge.prepare_files_async(files, request_ids, auth_generation)
     def respond_approval(self, choice: bool, approval_id: str = None):
         return self._bridge.respond_approval(choice, approval_id)
 
@@ -75,6 +83,8 @@ class UIBridge:
         self._state_lock = threading.RLock()
         self._activity = []
         self._auth_generation = 0
+        self._asset_auth_transition = False
+        self._skill_action_lock = threading.RLock()
         self._chat_preferences = {
             "provider": "gemini",
             "model": "gemini-2.5-flash",
@@ -95,6 +105,10 @@ class UIBridge:
         hitl.set_approval_callback(self.hitl.show_dialog)
 
     def login(self, payload: dict):
+        with self._state_lock:
+            if self._asset_auth_transition:
+                return {"success": False, "error": "Authentication transition in progress."}
+            self._asset_auth_transition = True
         try:
             data = self._client_runtime.login(payload)
             self._notify_identity_changed(authenticated=True)
@@ -108,6 +122,9 @@ class UIBridge:
                 "success": False,
                 "error": str(error),
             }
+        finally:
+            with self._state_lock:
+                self._asset_auth_transition = False
 
     def _auth_action(self, action, payload: dict):
         try:
@@ -129,10 +146,18 @@ class UIBridge:
         return self._auth_action(self._client_runtime.confirm_password_reset, payload)
 
     def logout(self):
-        result = self._auth_action(lambda _payload: self._client_runtime.logout(), {})
-        if result.get("success"):
-            self._notify_identity_changed(authenticated=False)
-        return result
+        with self._state_lock:
+            if self._asset_auth_transition:
+                return {"success": False, "error": "Authentication transition in progress."}
+            self._asset_auth_transition = True
+        try:
+            result = self._auth_action(lambda _payload: self._client_runtime.logout(), {})
+            if result.get("success"):
+                self._notify_identity_changed(authenticated=False)
+            return result
+        finally:
+            with self._state_lock:
+                self._asset_auth_transition = False
 
     def _record_activity(self, action: str, status: str, detail=None):
         item = {
@@ -172,6 +197,8 @@ class UIBridge:
         agents = []
         gateway_status = {
             "connected": self._client_runtime.ready,
+            "owner_only": not getattr(self._client_runtime, "allow_guest", True),
+            "auth_required": getattr(getattr(self._client_runtime, "state", None), "value", None) == "AUTH_REQUIRED",
             "principal_type": getattr(self._client_runtime, "principal_type", None),
             "user_id": getattr(self._client_runtime, "owner_id", None),
         }
@@ -263,30 +290,74 @@ class UIBridge:
             return {"success": False, "error": str(error)}
 
     def activate_skill(self, skill_name: str):
-        try:
-            if not self._client_runtime.ready:
-                raise RuntimeError("Vui lòng đăng nhập trước khi kích hoạt Skill.")
-            skill = self._engine.registry.activate_skill(skill_name)
-            registered = self._engine.gateway_client.register_skill({
-                "name": skill["name"],
-                "description": skill.get("description", skill["name"]),
-                "version": skill.get("version", "1.0"),
-                "instruction": skill["content"],
-                "metadata": {"base_risk": skill.get("base_risk", "MEDIUM")},
-            })
-            self._record_activity("skill.activate", "success", skill_name)
-            return {
-                "success": True,
-                "data": {"skill": self._public_skill(skill), "registration": registered},
-            }
-        except Exception as error:
-            self._record_activity("skill.activate", "error", str(error))
-            return {"success": False, "error": str(error)}
+        registry = self._engine.registry
+        with self._skill_action_lock:
+            was_loaded = bool(registry.skills.get(skill_name, {}).get("loaded"))
+            try:
+                scope = self._asset_scope()
+                skill = registry.activate_skill(skill_name)
+                with self._state_lock:
+                    if not self._asset_scope_current(scope):
+                        raise PermissionError("Skill identity changed.")
+                registered = scope[2].register_skill({
+                    "name": skill["name"],
+                    "description": skill.get("description", skill["name"]),
+                    "version": skill.get("version", "1.0"),
+                    "instruction": skill["content"],
+                    "metadata": {"base_risk": skill.get("base_risk", "MEDIUM")},
+                })
+                with self._state_lock:
+                    if not self._asset_scope_current(scope):
+                        raise PermissionError("Skill identity changed.")
+                    self._record_activity("skill.activate", "success", skill_name)
+                    return {"success": True, "data": {
+                        "skill": self._public_skill(skill), "registration": registered}}
+            except Exception:
+                if not was_loaded and registry.skills.get(skill_name, {}).get("loaded"):
+                    try:
+                        registry.deactivate_skill(skill_name)
+                    except Exception:
+                        return {"success": False, "error": "Skill publication failed; local rollback failed."}
+                # An ambiguous POST may have committed remotely. Do not auto-replay.
+                return {"success": False, "error": "Skill publication not confirmed. Refresh Server state."}
 
-    def deactivate_skill(self, skill_name: str):
-        unloaded = self._engine.registry.deactivate_skill(skill_name)
-        self._record_activity("skill.deactivate", "success" if unloaded else "error", skill_name)
-        return {"success": unloaded, "data": {"name": skill_name, "loaded": False}}
+    def deactivate_skill(self, skill_name: str, revoke_publication: bool = False):
+        if type(revoke_publication) is not bool:
+            return {"success": False, "error": "Explicit revoke confirmation must be boolean."}
+        registry = self._engine.registry
+        with self._skill_action_lock:
+            try:
+                scope = self._asset_scope()
+                gateway = scope[2]
+                matches = [item for item in gateway.list_capabilities("SKILL")
+                           if item.get("capability_id") == skill_name]
+                if len(matches) > 1:
+                    raise ValueError("Ambiguous Skill publication.")
+                if matches:
+                    definition = matches[0].get("definition") or {}
+                    metadata = definition.get("metadata") or {}
+                    if (definition.get("source") != "HTTP_CALLER"
+                        or metadata.get("provenance") != "HTTP_CALLER"
+                        or metadata.get("server_managed") is not False):
+                        return {"success": False, "error": "Server-managed Skill cannot be revoked here."}
+                    if not revoke_publication:
+                        return {"success": False, "error": "Published Skill requires explicit permanent revoke confirmation."}
+                    with self._state_lock:
+                        if not self._asset_scope_current(scope):
+                            raise PermissionError("Skill identity changed.")
+                    gateway.revoke_skill(skill_name)
+                elif revoke_publication:
+                    return {"success": False, "error": "No visible caller publication to revoke."}
+                with self._state_lock:
+                    if not self._asset_scope_current(scope):
+                        raise PermissionError("Skill identity changed.")
+                    local = registry.skills.get(skill_name)
+                    unloaded = not local or not local.get("loaded") or registry.deactivate_skill(skill_name)
+                    self._record_activity("skill.deactivate", "success" if unloaded else "error", skill_name)
+                    return {"success": bool(unloaded), "data": {
+                        "name": skill_name, "loaded": False, "publication_revoked": bool(matches)}}
+            except Exception:
+                return {"success": False, "error": "Skill state not confirmed. Refresh Server state."}
 
     def execute_tool(self, tool_name: str = None, tool_arguments: dict = None):
         if not isinstance(tool_name, str) or not tool_name.strip():
@@ -317,56 +388,113 @@ class UIBridge:
             self._record_activity("tool.execute", "error", str(error))
             return {"success": False, "error": str(error)}
 
-    def save_agent(self, payload: dict):
+    def get_personal_agent_configuration(self, agent_id: str, auth_generation=None):
         try:
-            result = self._engine.gateway_client.register_capability_agent(payload)
-            self._record_activity("agent.save", "success", payload.get("name"))
-            return {"success": True, "data": result}
-        except Exception as error:
-            self._record_activity("agent.save", "error", str(error))
-            return {"success": False, "error": str(error)}
+            scope = self._asset_scope(auth_generation)
+            result = scope[2].get_personal_agent_configuration(agent_id)
+            with self._state_lock:
+                if not self._asset_scope_current(scope):
+                    raise PermissionError("Agent identity changed.")
+                if (not isinstance(result, dict) or not isinstance(result.get("definition"), dict)
+                        or result["definition"].get("name") != agent_id):
+                    raise ValueError("Agent configuration identity mismatch.")
+                return {"success": True, "data": result, "auth_generation": scope[0]}
+        except Exception:
+            return {"success": False, "error": "Owner Agent configuration unavailable."}
 
-    def run_agent(self, payload: dict):
+    def save_agent(self, payload: dict, auth_generation=None):
         try:
+            scope = self._asset_scope(auth_generation)
+            result = scope[2].register_capability_agent(payload)
+            with self._state_lock:
+                if not self._asset_scope_current(scope):
+                    raise PermissionError("Agent identity changed.")
+                self._record_activity("agent.save", "success", payload.get("name"))
+                return {"success": True, "data": result, "auth_generation": scope[0]}
+        except Exception:
+            return {"success": False, "error": "Agent save not confirmed. Refresh Server state; use a new ID for a changed definition."}
+
+    def run_agent(self, payload: dict, auth_generation=None):
+        try:
+            scope = self._asset_scope(auth_generation)
+            gateway = scope[2]
             agent_id = str(payload.get("agent_id") or "").strip()
             prompt = str(payload.get("prompt") or "").strip()
             if not agent_id or not prompt:
-                raise ValueError("Agent và prompt không được để trống.")
-            session = self._engine.gateway_client.create_agent_session([agent_id])
+                raise ValueError("Agent and prompt are required.")
             with self._state_lock:
+                if not self._asset_scope_current(scope):
+                    raise PermissionError("Agent identity changed.")
                 model = self._chat_preferences["model"]
-            task_payload = {
-                "session_id": session["session_id"],
-                "assigned_agent_id": agent_id,
-                "input": {"prompt": prompt, "model": model},
-            }
-            connection_id = getattr(self._client_runtime, "connection_id", None)
+                connection_id = getattr(self._client_runtime, "connection_id", None)
+            session = gateway.create_agent_session([agent_id])
+            with self._state_lock:
+                if not self._asset_scope_current(scope):
+                    raise PermissionError("Agent identity changed.")
+            task_payload = {"session_id": session["session_id"],
+                            "assigned_agent_id": agent_id,
+                            "input": {"prompt": prompt, "model": model}}
             if connection_id:
                 task_payload["connection_id"] = connection_id
-            task = self._engine.gateway_client.create_agent_task(task_payload)
-            started = self._engine.gateway_client.start_agent_task(task["task_id"])
-            self._record_activity("agent.run", "running", agent_id)
-            return {"success": True, "data": {"session": session, "task": started}}
-        except Exception as error:
-            self._record_activity("agent.run", "error", str(error))
-            return {"success": False, "error": str(error)}
+            task = gateway.create_agent_task(task_payload)
+            with self._state_lock:
+                if not self._asset_scope_current(scope):
+                    raise PermissionError("Agent identity changed.")
+            started = gateway.start_agent_task(task["task_id"])
+            with self._state_lock:
+                if not self._asset_scope_current(scope):
+                    raise PermissionError("Agent identity changed.")
+                if started.get("task_id") != task["task_id"]:
+                    raise ValueError("Task response identity mismatch.")
+                self._record_activity("agent.run", "running", agent_id)
+                return {"success": True, "data": {"session": session, "task": started},
+                        "auth_generation": scope[0]}
+        except Exception:
+            return {"success": False, "error": "Task start not confirmed. Check Server state before retrying."}
 
-    def get_agent_task_status(self, task_id: str):
+    def list_agent_tasks(self, auth_generation=None):
         try:
-            task = self._engine.gateway_client.get_agent_task(task_id)
-            return {"success": True, "data": task}
-        except Exception as error:
-            return {"success": False, "error": str(error)}
+            scope = self._asset_scope(auth_generation)
+            result = scope[2].list_agent_tasks()
+            fields = {"task_id", "session_id", "assigned_agent_id", "status", "updated_at"}
+            if not isinstance(result, list) or len(result) > 50:
+                raise ValueError("Invalid Task history.")
+            seen = set()
+            for item in result:
+                if (not isinstance(item, dict) or set(item) != fields
+                        or any(not isinstance(item[key], str) or not item[key]
+                               for key in fields)
+                        or item["task_id"] in seen):
+                    raise ValueError("Invalid Task history.")
+                seen.add(item["task_id"])
+            with self._state_lock:
+                if not self._asset_scope_current(scope):
+                    raise PermissionError("Task identity changed.")
+                return {"success": True, "data": result, "auth_generation": scope[0]}
+        except Exception:
+            return {"success": False, "error": "Owner Task history unavailable."}
 
-    def cancel_agent_task(self, task_id: str):
+    def _agent_task_action(self, task_id, auth_generation, *, cancel=False):
         try:
-            task = self._engine.gateway_client.cancel_agent_task(task_id)
-            self._record_activity("agent.cancel", "success", task_id)
-            return {"success": True, "data": task}
-        except Exception as error:
-            self._record_activity("agent.cancel", "error", str(error))
-            return {"success": False, "error": str(error)}
-    
+            scope = self._asset_scope(auth_generation)
+            gateway = scope[2]
+            action = gateway.cancel_agent_task if cancel else gateway.get_agent_task
+            task = action(task_id)
+            with self._state_lock:
+                if not self._asset_scope_current(scope) or task.get("task_id") != task_id:
+                    raise PermissionError("Task identity changed.")
+                if cancel:
+                    self._record_activity("agent.cancel", "success", task_id)
+                return {"success": True, "data": task, "auth_generation": scope[0]}
+        except Exception:
+            return {"success": False, "error": "Task state not confirmed. Refresh Server state."}
+
+    def get_agent_task_status(self, task_id: str, auth_generation=None):
+        return self._agent_task_action(task_id, auth_generation)
+
+    def cancel_agent_task(self, task_id: str, auth_generation=None):
+        return self._agent_task_action(task_id, auth_generation, cancel=True)
+
     def set_window(self, window: webview.Window):
         self._window = window
 
@@ -506,119 +634,136 @@ class UIBridge:
                 parts.append({"type": "file", "data": {"attachment": attachment}})
         return parts
 
-    def _upload_asset_worker(self, file_path: str) -> None:
-        progress = {"path": file_path, "progress": 5}
-        self._eval_js(
-            "window.onFilePrepareProgress && window.onFilePrepareProgress("
-            + json.dumps(progress, ensure_ascii=False)
-            + ")"
-        )
-        try:
-            descriptor = self._engine.gateway_client.upload_asset(file_path)
-            attachment = self._canonical_attachment_from_descriptor(descriptor)
-            payload = {"path": file_path, "payload": attachment}
-            self._eval_js(
-                "window.onFilePrepareComplete && window.onFilePrepareComplete("
-                + json.dumps(payload, ensure_ascii=False)
-                + ")"
-            )
-        except Exception as error:
-            logger.exception("Canonical asset upload failed: %s", file_path)
-            payload = {"path": file_path, "error": str(error)}
-            self._eval_js(
-                "window.onFilePrepareError && window.onFilePrepareError("
-                + json.dumps(payload, ensure_ascii=False)
-                + ")"
-            )
+    def _asset_scope(self, expected_generation=None):
+        with self._state_lock:
+            if (self._asset_auth_transition or not self._client_runtime.ready
+                or (expected_generation is not None and
+                    (type(expected_generation) is not int or expected_generation != self._auth_generation))):
+                raise PermissionError("Gateway authentication is not ready or identity changed.")
+            gateway = self._engine.gateway_client
+            snapshot = gateway.asset_request_snapshot() if isinstance(gateway, GatewayLLMClient) else gateway
+            return self._auth_generation, gateway, snapshot
 
-    def prepare_files_async(self, files: list):
+    def _asset_scope_current(self, scope):
+        generation, gateway, snapshot = scope
+        return (
+            not self._asset_auth_transition and self._client_runtime.ready
+            and generation == self._auth_generation
+            and gateway is self._engine.gateway_client
+            and (not isinstance(gateway, GatewayLLMClient)
+                 or gateway.headers.get("Authorization") == snapshot.headers.get("Authorization"))
+        )
+
+    def _emit_asset_event(self, scope, name, payload, request_id=None):
+        with self._state_lock:
+            if not self._asset_scope_current(scope):
+                return
+            payload["auth_generation"] = scope[0]
+            if request_id is not None:
+                payload["request_id"] = request_id
+            self._eval_js("window." + name + " && window." + name + "("
+                          + json.dumps(payload, ensure_ascii=False) + ")")
+
+    def _upload_asset_worker(self, file_path: str, scope=None, request_id=None):
+        try:
+            scope = scope if scope is not None else self._asset_scope()
+            with self._state_lock:
+                if not self._asset_scope_current(scope):
+                    return
+            self._emit_asset_event(scope, "onFilePrepareProgress",
+                                   {"path": file_path, "progress": 5}, request_id)
+            descriptor = scope[2].upload_asset(file_path)
+            attachment = self._canonical_attachment_from_descriptor(descriptor)
+            self._emit_asset_event(scope, "onFilePrepareComplete",
+                                   {"path": file_path, "payload": attachment}, request_id)
+        except Exception as error:
+            if scope is not None:
+                self._emit_asset_event(scope, "onFilePrepareError",
+                                       {"path": file_path, "error": "Canonical asset upload failed."}, request_id)
+
+    def prepare_files_async(self, files: list, request_ids: dict = None, auth_generation=None):
         if not files:
             return None
         with self._state_lock:
             execution_mode = self._chat_preferences.get("execution_mode")
-        if execution_mode == "LOCAL_OFFLINE":
-            return self.encoder.encode_async(files)
-        if not self._client_runtime.ready:
-            for file_path in files:
-                payload = {
-                    "path": file_path,
-                    "error": "Gateway authentication is not ready.",
-                }
-                self._eval_js(
-                    "window.onFilePrepareError && window.onFilePrepareError("
-                    + json.dumps(payload, ensure_ascii=False)
-                    + ")"
-                )
-            return None
+            generation = self._auth_generation
+            if auth_generation is not None and (type(auth_generation) is not int or auth_generation != generation):
+                return None
+            if execution_mode == "LOCAL_OFFLINE":
+                if request_ids is None:
+                    return self.encoder.encode_async(files)
+                def emit_offline(js_code):
+                    with self._state_lock:
+                        if generation == self._auth_generation and not self._asset_auth_transition:
+                            self._eval_js(js_code)
+                return self.encoder.encode_async(files, request_ids, generation, emit_offline)
+            try:
+                scope = self._asset_scope()
+            except PermissionError:
+                for file_path in files:
+                    payload = {"path": file_path, "error": "Gateway authentication is not ready.",
+                               "auth_generation": generation, "request_id": (request_ids or {}).get(file_path)}
+                    self._eval_js("window.onFilePrepareError && window.onFilePrepareError("
+                                  + json.dumps(payload, ensure_ascii=False) + ")")
+                return None
         for file_path in files:
-            threading.Thread(
-                target=self._upload_asset_worker,
-                args=(file_path,),
-                daemon=True,
-            ).start()
+            threading.Thread(target=self._upload_asset_worker,
+                             args=(file_path, scope, (request_ids or {}).get(file_path)),
+                             daemon=True).start()
         return None
 
-    def read_asset_content(
-        self,
-        asset_id: str,
-        byte_range: str = None,
-        max_bytes: int = None,
-    ):
+    def read_asset_content(self, asset_id: str, byte_range: str = None, max_bytes: int = None, auth_generation=None):
+        import re
         try:
-            metadata = self._engine.gateway_client.asset_metadata(asset_id)
-
-            if max_bytes is not None:
-                try:
-                    bounded_max_bytes = int(max_bytes)
-                except (TypeError, ValueError) as error:
-                    raise ValueError(
-                        "Canonical asset content bound must be an integer."
-                    ) from error
-                if bounded_max_bytes <= 0:
-                    raise ValueError(
-                        "Canonical asset content bound must be positive."
-                    )
-                bounded_max_bytes = min(
-                    bounded_max_bytes,
-                    MAX_CANONICAL_IN_MEMORY_CONTENT_BYTES,
-                )
-
-                raw_size = metadata.get("size_bytes")
-                try:
-                    asset_size = int(raw_size)
-                except (TypeError, ValueError) as error:
-                    raise ValueError(
-                        "Canonical asset size metadata is unavailable or invalid."
-                    ) from error
-                if asset_size < 0:
-                    raise ValueError(
-                        "Canonical asset size metadata must be non-negative."
-                    )
-                if asset_size > bounded_max_bytes:
-                    raise ValueError(
-                        "Canonical asset exceeds the bounded in-memory content "
-                        f"limit ({asset_size} > {bounded_max_bytes} bytes)."
-                    )
-
-            content = self._engine.gateway_client.asset_content(
-                asset_id,
-                byte_range=byte_range,
-            )
-            return {
-                "success": True,
-                "data": {
+            scope = self._asset_scope(auth_generation)
+            if not isinstance(asset_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", asset_id):
+                raise ValueError("Invalid canonical asset identity.")
+            bound = MAX_CANONICAL_IN_MEMORY_CONTENT_BYTES if max_bytes is None else max_bytes
+            if type(bound) is not int or bound <= 0:
+                raise ValueError("Canonical asset content bound must be positive.")
+            bound = min(bound, MAX_CANONICAL_IN_MEMORY_CONTENT_BYTES)
+            gateway = scope[2]
+            metadata = gateway.asset_metadata(asset_id)
+            if metadata.get("asset_id") != asset_id or metadata.get("state") != "READY":
+                raise ValueError("Canonical asset metadata mismatch.")
+            size = metadata.get("size_bytes")
+            if type(size) is not int or size < 0:
+                raise ValueError("Canonical asset size metadata is invalid.")
+            expected = size
+            if byte_range is not None:
+                match = re.fullmatch(r"bytes=([0-9]{1,19})-([0-9]{0,19})", byte_range)
+                if not match or size == 0:
+                    raise ValueError("Invalid canonical asset range.")
+                start = int(match[1])
+                end = min(int(match[2]), size - 1) if match[2] else size - 1
+                if not 0 <= start <= end:
+                    raise ValueError("Invalid canonical asset range.")
+                expected = end - start + 1
+            if expected > bound:
+                raise ValueError(f"Canonical asset exceeds the bounded in-memory content limit ({expected} > {bound} bytes).")
+            with self._state_lock:
+                if not self._asset_scope_current(scope):
+                    raise PermissionError("Asset identity changed.")
+            kwargs = {"byte_range": byte_range}
+            if isinstance(gateway, GatewayLLMClient):
+                kwargs["max_bytes"] = bound
+            content = gateway.asset_content(asset_id, **kwargs)
+            if len(content) != expected or len(content) > bound:
+                raise ValueError("Canonical asset content size mismatch.")
+            encoded = base64.b64encode(content).decode("ascii")
+            with self._state_lock:
+                if not self._asset_scope_current(scope):
+                    raise PermissionError("Asset identity changed.")
+                return {"success": True, "auth_generation": scope[0], "data": {
                     "asset_id": asset_id,
                     "filename": metadata.get("filename"),
-                    "mime_type": (
-                        metadata.get("mime_type")
-                        or "application/octet-stream"
-                    ),
-                    "base64_data": base64.b64encode(content).decode("ascii"),
-                },
-            }
-        except Exception as error:
-            logger.exception("Canonical asset content read failed: %s", asset_id)
+                    "mime_type": metadata.get("mime_type") or "application/octet-stream",
+                    "base64_data": encoded,
+                }}
+        except (PermissionError, ValueError) as error:
             return {"success": False, "error": str(error)}
+        except Exception:
+            return {"success": False, "error": "Canonical asset content read failed."}
 
     def submit_prompt(self, text: str, files: list = None, conversation_id: str = None):
         requested_cid = str(conversation_id).strip() if conversation_id else None
@@ -651,6 +796,7 @@ class UIBridge:
         def _worker():
             acquired = False
             execution_started = False
+            terminal_state = "TERMINAL"
             try:
                 lock.acquire()
                 acquired = True
@@ -737,15 +883,41 @@ class UIBridge:
                                     btype="stream_content",
                                     data=chunk.model_dump(mode="json"),
                                 )
-            except Exception as e:
-                _scoped_render(role="system", text=f"❌ Lỗi: {str(e)}")
+            except GatewayStreamError as error:
+                transport_unknown = error.error_code in {
+                    "SSE_INCOMPLETE", "SSE_INVALID_FRAME",
+                    "SSE_INVALID_CHUNK", "SSE_FRAME_TOO_LARGE",
+                }
+                terminal_state = "INDETERMINATE" if transport_unknown else "FAILED"
+                _scoped_render(
+                    role="system",
+                    text=(
+                        "⚠️ Kết quả chưa xác định. Hãy tải lại lịch sử hội thoại trước khi gửi tiếp."
+                        if transport_unknown else f"❌ Chat thất bại ({error.error_code})."
+                    ),
+                )
+            except (requests.ConnectionError, requests.Timeout):
+                terminal_state = "INDETERMINATE"
+                _scoped_render(
+                    role="system",
+                    text="⚠️ Mất kết nối: kết quả chưa xác định. Hãy tải lại lịch sử trước khi gửi tiếp.",
+                )
+            except requests.HTTPError as error:
+                terminal_state = "FAILED"
+                status = getattr(getattr(error, "response", None), "status_code", None)
+                _scoped_render(role="system", text=f"❌ Gateway trả lỗi HTTP {status or 'không xác định'}.")
+            except Exception as error:
+                terminal_state = "FAILED"
+                logger.warning("Chat execution failed", extra={"error_type": type(error).__name__})
+                _scoped_render(role="system", text="❌ Không thể hoàn thành hội thoại.")
             finally:
                 if execution_started:
+                    # stream_end only flushes text; it does not signal success.
                     _scoped_render(role="assistant", btype="stream_end")
                     self._emit_conversation_execution_state(
                         cid,
                         execution_id,
-                        "TERMINAL",
+                        terminal_state,
                         auth_generation,
                     )
                 if acquired:
@@ -813,10 +985,19 @@ class UIBridge:
             return {"success": False, "endpoint": endpoint, "error": str(error)}
 
     # --- Uỷ quyền API cho frontend JS gọi ---
+    def _owner_sign_in_required(self):
+        return (
+            not getattr(self._client_runtime, "allow_guest", True)
+            and getattr(getattr(self._client_runtime, "state", None), "value", None)
+            == "AUTH_REQUIRED"
+        )
+
     def get_sessions(self):
         # Sidebar initialization races with the Gateway panel during pywebview
         # startup, so session bootstrap must not depend on panel ordering.
         self._client_runtime.start()
+        if self._owner_sign_in_required():
+            return []
         return self._engine.gateway_client.get_sessions()
 
     def get_session(self, session_id: str):
@@ -824,6 +1005,8 @@ class UIBridge:
         if not sid or len(sid) > 256:
             raise ValueError("session_id không hợp lệ")
         self._client_runtime.start()
+        if self._owner_sign_in_required():
+            raise PermissionError("Owner sign-in is required to view session history.")
         session = self._engine.gateway_client.get_session(sid)
         if not isinstance(session, dict) or str(session.get("session_id") or "") != sid:
             raise ValueError("Gateway trả về session_id không khớp")

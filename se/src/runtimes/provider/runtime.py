@@ -17,6 +17,7 @@ from ...provider.exceptions import (
 from ...infrastructure.event_bus.bus import EventBus
 from ...domain.schemas.event import BaseEvent
 from ...application.assets.generated import GeneratedAssetCanonicalizer
+from ...context.compaction import ContextWindowExceeded, ContextLimitsUnavailable
 from ...application.assets.hydration import CanonicalAssetHydrationService
 from ...application.assets.projection import CanonicalAssetProviderProjectionHook
 from ...application.user_inference_quota import (
@@ -249,6 +250,27 @@ class ProviderRuntime(BaseRuntime):
             "timeout": context.config.provider.timeout,
         }
         self.chat_handler = ChatExecutionHandler(**handler_kwargs)
+        self.chat_handler.context_compaction_enabled = bool(
+            context.config.provider.context_compaction_enabled
+        )
+        if self.chat_handler.context_compaction_enabled:
+            context_engine = getattr(
+                getattr(context.container, "context_runtime", None),
+                "context_engine", None,
+            )
+            if context_engine is not None:
+                self.chat_handler.context_summary_resolver = (
+                    context_engine.get_verified_compaction_summary
+                )
+        summary_model = context.config.provider.summary_model
+        if summary_model:
+            engine = getattr(context.container.context_runtime, "context_engine", None)
+            if engine is None:
+                raise RuntimeError("ContextEngine unavailable for summary binding.")
+            engine.configure_summary(
+                model_router=self.chat_handler, http_client=self._http_client,
+                model=summary_model,
+            )
         self.chat_handler.inference_quota = self._inference_quota
         self.chat_handler.provider_first_response_timeout_seconds = getattr(
             context.config.provider,
@@ -316,6 +338,7 @@ class ProviderRuntime(BaseRuntime):
         is_stream = config.get("stream", False)
         session_id = event.session_id
         start_time = time.time()
+        stream_aborted = False
 
         try:
             quota_kwargs = {}
@@ -374,6 +397,11 @@ class ProviderRuntime(BaseRuntime):
                                 "sse": chunk.to_sse(),
                             },
                         ))
+                except Exception:
+                    # Only an interrupted producer/iteration owns this
+                    # signal, never a failed completion/SQL dispatch.
+                    stream_aborted = True
+                    raise
                 finally:
                     aclose = getattr(stream, "aclose", None)
                     if callable(aclose):
@@ -393,16 +421,31 @@ class ProviderRuntime(BaseRuntime):
                     payload={"latency": time.time() - start_time}
                 ))
 
+        except (ContextWindowExceeded, ContextLimitsUnavailable) as exc:
+            exceeded = isinstance(exc, ContextWindowExceeded)
+            await self.event_bus.publish(BaseEvent(
+                event_name="provider.failed",
+                session_id=session_id,
+                turn_id=event.turn_id,
+                payload={
+                    "error": ("Model context window exceeded." if exceeded
+                              else "Model context limits are unavailable."),
+                    "error_code": ("CONTEXT_WINDOW_EXCEEDED" if exceeded
+                                   else "CONTEXT_LIMITS_UNAVAILABLE"),
+                    "status_code": 413 if exceeded else 503,
+                    **({"_server_stream_aborted": True} if stream_aborted else {}),
+                },
+            ))
         except NoAvailableProviderError as e:
             logger.critical("Provider execution failed: No provider available", error=str(e))
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=session_id,
                 turn_id=event.turn_id,
-                payload=_provider_failure_payload(
-                    e,
-                    status_code=503,
-                )
+                payload={
+                    **_provider_failure_payload(e, status_code=503),
+                    **({"_server_stream_aborted": True} if stream_aborted else {}),
+                }
             ))
         except Exception as e:
             logger.error("Unhandled error in ProviderRuntime", error=str(e))
@@ -410,10 +453,10 @@ class ProviderRuntime(BaseRuntime):
                 event_name="provider.failed",
                 session_id=session_id,
                 turn_id=event.turn_id,
-                payload=_provider_failure_payload(
-                    e,
-                    status_code=500,
-                )
+                payload={
+                    **_provider_failure_payload(e, status_code=500),
+                    **({"_server_stream_aborted": True} if stream_aborted else {}),
+                }
             ))
 
     async def _handle_execute_embeddings(self, event: BaseEvent) -> None:

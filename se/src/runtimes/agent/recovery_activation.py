@@ -23,9 +23,12 @@ class AgentRecoveryActivationService:
         self,
         planning_service: AgentRecoveryPlanningService,
         durable_store,
+        *, chat_recovery_binding=None,
     ) -> None:
         self._planning = planning_service
         self._durable_store = durable_store
+        # Optional S-FREEZE-02 bridge, never enabled for legacy R12 by default.
+        self._chat_recovery_binding = chat_recovery_binding
 
     async def activate(
         self,
@@ -82,7 +85,7 @@ class AgentRecoveryActivationService:
             else:
                 durable_plan = fresh
 
-        return await self._durable_store.consume_recovery_claim(
+        activated = await self._durable_store.consume_recovery_claim(
             RecoveryActivationSpec(
                 plan=durable_plan,
                 claim_id=claim_id,
@@ -93,6 +96,13 @@ class AgentRecoveryActivationService:
                 activation_lease_expires_at=activation_lease_expires_at,
             )
         )
+        if self._chat_recovery_binding is not None:
+            # R12 claim already committed. A failed Chat epoch CAS stops the
+            # caller before F3 Tool continuation; never retry Tool here.
+            await self._chat_recovery_binding.bind(
+                plan=durable_plan, activation=activated,
+            )
+        return activated
 
 
 __all__ = ["AgentRecoveryActivationService"]

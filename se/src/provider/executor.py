@@ -550,12 +550,18 @@ class ProviderExecutor:
                                     return_exceptions=True,
                                 )
                                 next_chunk_task = None
+                                # Classify the timer that actually bounded the
+                                # wait. Windows clock granularity may leave
+                                # a tiny positive remainder after timeout.
                                 if (
-                                    call_budget is not None
-                                    and call_budget.remaining_seconds(
-                                        now_monotonic=time.monotonic()
+                                    hard_remaining is not None
+                                    and (
+                                        scope_remaining is None
+                                        or hard_remaining <= scope_remaining
+                                        or call_budget.remaining_seconds(
+                                            now_monotonic=time.monotonic()
+                                        ) <= 0
                                     )
-                                    <= 0
                                 ):
                                     raise ProviderDeadlineExceededError(
                                         "Provider stream deadline exceeded.",

@@ -1,5 +1,5 @@
 
-from .auth import AuthStrategy, mask_auth_url
+from .auth import AuthStrategy
 from .api import ApiType
 from .endpoint import EndpointBuilder
 from ...domain.schemas import ProviderCapability, ModelCapability
@@ -70,17 +70,12 @@ class BaseProvider(ABC):
             logger.debug(
                 "Building endpoint using direct string template",
                 provider=self.name,
-                template=template,
-                variables=kwargs
             )
         else:
             template = self.api_mapper.get_template(api_type)
             logger.debug(
                 "Building endpoint using mapped ApiType template",
                 provider=self.name,
-                api_type=str(api_type),
-                template=template,
-                variables=kwargs
             )
 
         # 2. Thực hiện compile/build URL từ template và các tham số truyền vào
@@ -94,11 +89,9 @@ class BaseProvider(ABC):
             logger.error(
                 "Failed to parse or format endpoint template",
                 provider=self.name,
-                template=template,
-                variables=kwargs,
-                error=str(e)
+                error_type=type(e).__name__,
             )
-            raise e
+            raise
 
     async def send(
         self,
@@ -126,30 +119,21 @@ class BaseProvider(ABC):
             request_url = self.build_endpoint(api_type, **endpoint_kwargs)
             auth_url, auth_headers = self.auth.prepare_request(request_url, headers)
             
-            # Tạo bản sao headers không lộ API key hoàn toàn nếu log ra (Tùy chọn bảo mật)
-            masked_headers = {k: (v if "key" not in k.lower() and "auth" not in k.lower() else "***") for k, v in auth_headers.items()}
-            
+            # Log only bounded operational metadata; never headers, URLs,
+            # endpoint parameters or request bodies (even at DEBUG).
             logger.info(
                 "Preparing Outgoing HTTP Request",
                 provider=self.name,
-                api_type=str(api_type),
                 method=method,
-                endpoint_kwargs=endpoint_kwargs,
-                url=mask_auth_url(auth_url),
-                headers=masked_headers
             )
-            # Nếu muốn soi kỹ JSON gửi đi khi debug, bật dòng này:
-            if json:
-                logger.debug("Outgoing Request Body JSON", provider=self.name, json_body=json)
-                
+
         except Exception as e:
             logger.error(
                 "Failed to build endpoint or prepare auth strategy",
                 provider=self.name,
-                api_type=str(api_type),
-                error=str(e)
+                error_type=type(e).__name__,
             )
-            raise e
+            raise
 
         # 2. Thực hiện gửi request và đo đạc phản hồi
         try:
@@ -169,7 +153,6 @@ class BaseProvider(ABC):
                 provider=self.name,
                 status_code=response.status_code,
                 elapsed_seconds=response.elapsed.total_seconds(),
-                url=str(response.url) # Log URL thực tế (có thể kèm query params)
             )
             
             # Kích hoạt raise_for_status để bắt các lỗi 4xx, 5xx
@@ -177,32 +160,22 @@ class BaseProvider(ABC):
             return response
 
         except httpx.HTTPStatusError as exc:
-            # Bắt lỗi HTTP từ phía Provider (Ví dụ: 400 Bad Request, 403 Forbidden, 503 Service Unavailable)
-            # Cố gắng đọc nội dung lỗi để chỉ ra nguyên nhân chính xác
-            try:
-                error_body = exc.response.json()
-            except Exception:
-                error_body = exc.response.text
-
+            # Provider error bodies and exception messages are untrusted and
+            # can contain echoed API keys or personal content.
             logger.error(
                 "HTTP Status Error from Provider",
                 provider=self.name,
                 status_code=exc.response.status_code,
-                url=str(exc.request.url),
-                error_response=error_body
             )
-            raise exc
-            
+            raise
+
         except httpx.RequestError as exc:
-            # Bắt lỗi kết nối vật lý (Ví dụ: Timeout, DNS thất bại, rớt mạng)
             logger.error(
                 "HTTP Request Network/Connection Error",
                 provider=self.name,
-                url=str(exc.request.url),
                 error_type=type(exc).__name__,
-                message=str(exc)
             )
-            raise exc
+            raise
 
     @asynccontextmanager
     async def send_stream(
@@ -229,15 +202,10 @@ class BaseProvider(ABC):
         request_url = self.build_endpoint(api_type, **endpoint_kwargs)
         auth_url, auth_headers = self.auth.prepare_request(request_url, headers)
         
-        masked_headers = {k: (v if "key" not in k.lower() and "auth" not in k.lower() else "***") for k, v in auth_headers.items()}
         logger.info(
             "Starting Outgoing HTTP Stream Request",
             provider=self.name,
-            api_type=str(api_type),
             method=method,
-            endpoint_kwargs=endpoint_kwargs,
-            url=auth_url,
-            headers=masked_headers
         )
 
         try:
@@ -256,31 +224,23 @@ class BaseProvider(ABC):
                 yield response
 
         except httpx.HTTPStatusError as exc:
-            # Nếu dùng response.stream(), phải đọc response nội dung qua exc.response.aread()
+            # Preserve the readable response for callers without logging its
+            # untrusted body, request URL or credential-bearing headers.
             await exc.response.aread()
-            try:
-                error_body = exc.response.json()
-            except Exception:
-                error_body = exc.response.text
-
             logger.error(
                 "HTTP Status Error from Provider Stream",
                 provider=self.name,
                 status_code=exc.response.status_code,
-                url=str(exc.request.url),
-                error_response=error_body
             )
-            raise exc
+            raise
 
         except httpx.RequestError as exc:
             logger.error(
                 "HTTP Request Stream Network/Connection Error",
                 provider=self.name,
-                url=str(exc.request.url),
                 error_type=type(exc).__name__,
-                message=str(exc)
             )
-            raise exc
+            raise
 
     @abstractmethod
     def is_configured(self) -> bool:

@@ -77,6 +77,23 @@ async def test_agent_stream_chunk_payload_is_json_serializable():
 
     observed_contexts = []
     bus = _RecordingBus()
+    # Final transport now follows the Session persistence boundary.
+    from se.src.runtimes.session.runtime import SessionRuntime
+    from se.src.domain.schemas.message import GatewayMessage
+    session = SessionRuntime()
+    session.event_bus = bus
+    async def persist(*args, **kwargs):
+        canonical = GatewayMessage(role="assistant", content=args[2]).model_dump(
+            mode="json", exclude_none=True)["content"]
+        kwargs["committed_content"]["committed_content"] = canonical
+        return True
+    session._persist_assistant_message = persist
+    original_publish = bus.publish
+    async def publish(event):
+        await original_publish(event)
+        if event.event_name == "chat.command.persist_legacy_agent_final":
+            await session._on_stream_completed(event)
+    bus.publish = publish
     runtime = WorkflowRuntime()
     runtime.event_bus = bus
     runtime.container = SimpleNamespace(

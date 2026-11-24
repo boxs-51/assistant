@@ -10,6 +10,7 @@ from ..core import (
 from ...infrastructure.config.schemas import ProviderConfig
 from .api.chats import OllamaChats
 from .api.models import OllamaModels
+from .api.embeddings import OllamaEmbeddings
 from .mapper import OLLAMA_API_MAP, OLLAMA_MODEL_MAP
 
 class OllamaProvider(BaseProvider):
@@ -26,6 +27,7 @@ class OllamaProvider(BaseProvider):
         self.config = config
         self.chat = OllamaChats(provider=self)
         self.models = OllamaModels(provider=self)
+        self.embeddings = OllamaEmbeddings(provider=self)
 
     def is_configured(self) -> bool:
         """Kiểm tra xem Ollama base URL đã được cung cấp hay chưa."""

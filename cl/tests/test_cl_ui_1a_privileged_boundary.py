@@ -26,8 +26,10 @@ def test_webview_facade_is_exact_least_privilege_allowlist():
         "activate_skill",
         "deactivate_skill",
         "execute_tool",
+        "get_personal_agent_configuration",
         "save_agent",
         "run_agent",
+        "list_agent_tasks",
         "get_agent_task_status",
         "cancel_agent_task",
         "read_asset_content",
@@ -233,6 +235,8 @@ def test_untrusted_source_renderers_are_executable_and_inert(tmp_path):
 
     gateway_source = (JS_ROOT / "components/gatewayPanel.js").read_text(encoding="utf-8")
     gateway_source = gateway_source.replace("../utils/security.js", "./security.js")
+    gateway_source = gateway_source.replace("../state/conversationStore.js", "./conversationStore.js")
+    shutil.copyfile(JS_ROOT / "state/conversationStore.js", harness / "conversationStore.js")
     gateway_source += "\nexport { renderSkills as __testRenderSkills, state as __testGatewayState };\n"
     (harness / "gatewayPanel.js").write_text(gateway_source, encoding="utf-8")
 

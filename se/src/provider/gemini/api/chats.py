@@ -2,6 +2,7 @@ from typing import Any, AsyncGenerator, Dict
 
 from ...core.interfaces.chat import ChatProvider
 from ...core import ApiType, BaseProvider
+from ...exceptions import ResponseValidationError
 from ...core.tool_contract import ProviderToolNameMap
 from ...core.tool_request_context import build_request_tool_name_map
 from ....domain.schemas import GatewayResponse, GatewayStreamChunk
@@ -71,8 +72,24 @@ class GeminiChat(ChatProvider):
             model=translated_model,
             action="streamGenerateContent",
         ) as response:
+            terminal_seen = False
             async for chunk in self.response.adapt_chat_stream(
                 response=response,
                 tool_names=names,
             ):
+                choices = chunk.choices or []
+                if choices and all(choice.finish_reason is not None for choice in choices):
+                    terminal_seen = True
+                elif (any(choice.finish_reason is not None
+                          or choice.delta.content or choice.delta.reasoning_content
+                          or choice.delta.tool_calls for choice in choices)
+                      or getattr(chunk.metadata, "content_parts", None)):
+                    # A prior finish marker is provisional if new semantic
+                    # output follows. Usage-only frames do not revoke it.
+                    terminal_seen = False
                 yield chunk
+            if not terminal_seen:
+                raise ResponseValidationError(
+                    "Gemini stream ended without a final finish reason.",
+                    provider_name="gemini",
+                )

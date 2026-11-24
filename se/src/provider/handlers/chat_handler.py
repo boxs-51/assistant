@@ -5,6 +5,7 @@ import httpx
 import structlog
 from opentelemetry import trace
 
+from ...context.compaction import compact_model_context, context_near_limit, ContextLimitsUnavailable
 from ...application.assets.generated import (
     GeneratedAssetCanonicalizer,
     GeneratedAssetStreamAssembler,
@@ -60,6 +61,52 @@ class ChatExecutionHandler(BaseExecutionHandler):
             generated_asset_canonicalizer
             if generated_asset_canonicalizer is not None
             else GeneratedAssetCanonicalizer.unavailable()
+        )
+
+    async def _prepare_model_context(
+        self, provider, body, http_client, *, owner_user_id: str | None = None,
+    ):
+        if not getattr(self, "context_compaction_enabled", False):
+            return body
+        model_id = body.get("model")
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise ContextLimitsUnavailable("A selected model is required.")
+        model_api = getattr(getattr(provider, "models", None), "model", None)
+        if not callable(model_api):
+            raise ContextLimitsUnavailable("Selected provider lacks model limits.")
+        info = await model_api(
+            model_id=model_id, http_client=http_client, timeout=self.timeout,
+        )
+        if getattr(info, "id", None) != model_id:
+            raise ContextLimitsUnavailable("Model limits do not match selected model.")
+        limits = getattr(info, "limits", None)
+        baseline = compact_model_context(body, limits)
+        metadata = body.get("metadata") or {}
+        resolver = getattr(self, "context_summary_resolver", None)
+        if (
+            not callable(resolver) or not owner_user_id
+            or not isinstance(metadata, dict)
+            or metadata.get("chat_execution_mode") != "DIRECT"
+            or not isinstance(metadata.get("session_id"), str)
+            or not context_near_limit(body, limits)
+        ):
+            return baseline
+        session_id = metadata["session_id"]
+        try:
+            verified = await resolver(session_id, owner_user_id)
+        except Exception as exc:
+            # Summary is an optional read-only optimization. No SQL content,
+            # provider credentials or raw exception text enter logs.
+            logger.warning(
+                "Session summary provenance unavailable; using plain context.",
+                error_type=type(exc).__name__,
+            )
+            return baseline
+        if verified is None:
+            return baseline
+        return compact_model_context(
+            body, limits, verified_summary=verified,
+            owner_user_id=owner_user_id, session_id=session_id,
         )
 
     async def _reserve_inference_quota(
@@ -310,6 +357,10 @@ class ChatExecutionHandler(BaseExecutionHandler):
                             call_budget=call_budget,
                         )
 
+                    attempt_body = await self._prepare_model_context(
+                        provider, attempt_body, http_client,
+                        owner_user_id=owner_user_id,
+                    )
                     executor_dispatch_count += 1
                     response = await self.executor.execute(
                         provider=provider,
@@ -476,6 +527,10 @@ class ChatExecutionHandler(BaseExecutionHandler):
                         call_budget=call_budget,
                     )
 
+                attempt_body = await self._prepare_model_context(
+                    provider, attempt_body, http_client,
+                    owner_user_id=owner_user_id,
+                )
                 executor_dispatch_count += 1
                 provider_stream = self.executor.execute_stream(
                     provider=provider,

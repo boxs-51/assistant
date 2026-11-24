@@ -1,5 +1,22 @@
 // Attachment queue: local path -> { path, filename, status, progress, payload, error, chipEl }
 const attachedFilesMap = new Map();
+let preparationSequence = 0;
+let identityGeneration = 0;
+
+export function getFileIdentityGeneration() {
+  return identityGeneration;
+}
+
+export function resetFileQueueIdentity(generation) {
+  identityGeneration = Number.isInteger(generation) ? generation : identityGeneration + 1;
+  clearAllFiles();
+}
+
+function matchingItem(event) {
+  const item = attachedFilesMap.get(event.path);
+  return item?.requestId === event.request_id &&
+    identityGeneration === event.auth_generation ? item : null;
+}
 
 function setChipState(item, status, label = null) {
   if (!item?.chipEl) return;
@@ -37,9 +54,15 @@ function markPreparationUnavailable(paths, onStateChange) {
 function preparePaths(paths, onStateChange) {
   if (!paths.length) return;
   if (window.pywebview?.api?.prepare_files_async) {
-    Promise.resolve(window.pywebview.api.prepare_files_async(paths)).catch((error) => {
+    const generation = identityGeneration;
+    const requests = Object.fromEntries(paths.map(path => {
+      const requestId = String(++preparationSequence);
+      attachedFilesMap.get(path).requestId = requestId;
+      return [path, requestId];
+    }));
+    Promise.resolve(window.pywebview.api.prepare_files_async(paths, requests, generation)).catch((error) => {
       paths.forEach((path) => {
-        const item = attachedFilesMap.get(path);
+        const item = matchingItem({path, request_id: requests[path], auth_generation: generation});
         if (!item) return;
         item.status = 'error';
         item.error = String(error);
@@ -181,30 +204,34 @@ export function restoreFilesMap(backupMap, onStateChange) {
 
 export function initFileEncoderCallbacks(onStateChange) {
   const handleProgress = (data) => {
-    const item = attachedFilesMap.get(data.path);
-    if (!item) return;
+    const item = matchingItem(data);
+    if (!item || item.status !== 'encoding') return;
     item.progress = data.progress;
     setChipState(item, 'encoding');
   };
 
   const handleComplete = (event, legacy = false) => {
-    const path = event.path;
-    const item = attachedFilesMap.get(path);
-    if (!item) return;
+    const item = matchingItem(event);
+    if (!item || item.status !== 'encoding') return;
 
     item.status = 'ready';
     item.progress = 100;
     // Canonical ONLINE events wrap the attachment so the local path is queue-only.
     // Legacy LOCAL_OFFLINE encoder events remain unchanged for compatibility.
-    item.payload = legacy ? event : event.payload;
+    if (legacy) {
+      const {request_id, auth_generation, ...payload} = event;
+      item.payload = payload;
+    } else {
+      item.payload = event.payload;
+    }
     item.error = null;
     setChipState(item, 'ready');
     if (onStateChange) onStateChange();
   };
 
   const handleError = (data) => {
-    const item = attachedFilesMap.get(data.path);
-    if (!item) return;
+    const item = matchingItem(data);
+    if (!item || item.status !== 'encoding') return;
     item.status = 'error';
     item.payload = null;
     item.error = data.error;

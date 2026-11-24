@@ -206,6 +206,10 @@ async def register_capability(body: CapabilityRegistration, identity: Identity =
     if body.kind is not body.definition.kind:
         raise HTTPException(status_code=422, detail="Capability kind must match definition.kind.")
 
+    if (getattr(container, "personal_agent_durability", False)
+            and body.kind is CapabilityKind.AGENT):
+        raise HTTPException(status_code=422, detail="Use the durable Agent registration endpoint.")
+
     runtime = container.capability_runtime
     if body.definition.kind is CapabilityKind.SKILL:
         definition = _validated_generic_caller_skill(body)
@@ -351,12 +355,26 @@ async def register_agent_capability(body: AgentDefinition, identity: Identity = 
     ]
     if invalid_skills:
         raise HTTPException(status_code=422, detail=f"Not skill capabilities: {', '.join(invalid_skills)}")
-    definition = CapabilityDefinition(
-        id=body.name, name=body.name, description=body.goal, input_schema={"type": "object"},
-        execution_kind="AGENT", kind=CapabilityKind.AGENT,
-        execution_mode=CapabilityExecutionMode.LONG_RUNNING,
-        metadata={"kind": "AGENT", "agent": body.model_dump(mode="json")},
-    )
+    if getattr(container, "personal_agent_durability", False):
+        from .....application.personal_agents import admit_owner_agent
+        try:
+            definition, implementation = await admit_owner_agent(container, body, identity)
+            return _response(CapabilityKind.AGENT, definition, [implementation])
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="Owner Agent registration denied.") from None
+        except ValueError:
+            raise HTTPException(status_code=409, detail="Agent definition or namespace conflicts.") from None
+        except Exception:
+            raise HTTPException(status_code=503, detail="Durable Agent admission unavailable.") from None
+
+    # Personal caller Agents cannot occupy trusted manifest namespaces or
+    # take over an Agent that belongs to another Owner.
+    if catalog.contains_definition(body.name):
+        existing = catalog.get_definition(body.name)
+        if existing.metadata.get("caller_owner_user_id") != identity.user_id:
+            raise HTTPException(status_code=409, detail="Agent namespace is reserved.")
+    from .....application.personal_agents import owner_agent_definition
+    definition = owner_agent_definition(body, identity.user_id)
     try:
         await container.capability_runtime.reserve_caller_namespace(
             definition, identity=identity
@@ -386,7 +404,8 @@ async def register_agent_capability(body: AgentDefinition, identity: Identity = 
                 implementation_id=implementation_id,
                 location=CapabilityExecutionLocation.SERVER,
                 driver_kind="AGENT_RUNTIME",
-                owner_type=CapabilityOwnerType.SYSTEM,
+                owner_type=CapabilityOwnerType.USER,
+                owner_id=identity.user_id,
             )
             if not catalog.contains_implementation(implementation_id):
                 catalog.register_implementation(implementation)

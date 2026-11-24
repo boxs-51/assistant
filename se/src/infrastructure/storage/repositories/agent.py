@@ -17,6 +17,7 @@ from ..transcript_representation import (
     transcript_representation_ref,
 )
 from ..models.sql.agent import (
+    PersonalAgentDefinitionRecord,
     AgentCheckpointPendingInvocationRecord,
     AgentExecutionCheckpointRecord,
     AgentExecutionRecord,
@@ -125,6 +126,49 @@ class AgentRepository(BaseRepository):
         except IntegrityError:
             return False
 
+    async def admit_personal_agent(self, values: dict):
+        """Immutable, Owner-scoped CREATE; SQL uniqueness decides replay."""
+        from ..models.sql.user_data.user import User
+        owner = await self.session.scalar(select(User.id).where(
+            User.id == values["owner_user_id"], User.status == "active"
+        ))
+        if owner is None:
+            raise PermissionError("Owner is unavailable.")
+        await self._insert_immutable_do_nothing(
+            PersonalAgentDefinitionRecord, values, conflict_columns=("agent_id",)
+        )
+        row = await self.session.get(PersonalAgentDefinitionRecord, values["agent_id"])
+        if row is None or any(getattr(row, key) != value for key, value in values.items()):
+            raise ValueError("Agent namespace or immutable definition conflicts.")
+        return row
+
+    async def get_personal_agent_configuration(self, agent_id: str, owner_user_id: str):
+        """Owner-scoped durable read, including inactive configuration records."""
+        from ..models.sql.user_data.user import User
+        model = PersonalAgentDefinitionRecord
+        return (await self.session.execute(
+            select(model).join(User, User.id == model.owner_user_id).where(
+                model.agent_id == agent_id,
+                model.owner_user_id == owner_user_id,
+                User.status == "active",
+            )
+        )).scalar_one_or_none()
+
+    async def list_personal_agent_definitions(self, *, limit: int = 1000):
+        """Bounded bootstrap snapshot, never silently truncate or hydrate revoked rows."""
+        from ..models.sql.user_data.user import User
+        model = PersonalAgentDefinitionRecord
+        result = await self.session.execute(
+            select(model, User.id, User.status).outerjoin(User, User.id == model.owner_user_id)
+            .where(model.state == "ACTIVE").order_by(model.agent_id).limit(limit + 1)
+        )
+        rows = result.all()
+        if len(rows) > limit:
+            raise RuntimeError("Owner Agent definition limit exceeded.")
+        if any(owner_id is None or status != "active" for _, owner_id, status in rows):
+            raise RuntimeError("Owner Agent definition has no active Owner.")
+        return [row for row, _, _ in rows]
+
     async def create_session(self, session_id: str, owner_user_id: str, agent_ids: List[str]):
         session = AgentSessionRecord(id=session_id, owner_user_id=owner_user_id)
         self.session.add(session)
@@ -176,6 +220,22 @@ class AgentRepository(BaseRepository):
             select(AgentTaskRecord).where(AgentTaskRecord.id == task_id)
         )
         return result.scalar_one_or_none()
+
+    async def list_owned_task_summaries(self, owner_user_id: str):
+        """Recent bounded metadata only; require matching active Owner and Session."""
+        from ..models.sql.user_data.user import User
+        task = AgentTaskRecord
+        result = await self.session.execute(
+            select(task.id.label("task_id"), task.session_id, task.assigned_agent_id,
+                   task.status, task.updated_at)
+            .join(AgentSessionRecord, AgentSessionRecord.id == task.session_id)
+            .join(User, User.id == AgentSessionRecord.owner_user_id)
+            .where(task.created_by == owner_user_id,
+                   AgentSessionRecord.owner_user_id == owner_user_id,
+                   User.status == "active")
+            .order_by(task.updated_at.desc(), task.id.desc()).limit(50)
+        )
+        return [dict(row) for row in result.mappings().all()]
 
     async def count_legacy_waiting_residue(self) -> Dict[str, int]:
         """Read-only R13 rollout evidence for legacy durable WAITING values."""

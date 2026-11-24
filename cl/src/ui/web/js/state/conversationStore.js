@@ -138,18 +138,54 @@ export function setConversationExecutionState(conversationId, executionId, state
   const record = ensureConversation(id);
   const normalizedState = String(state || '').toUpperCase();
   if (normalizedState === 'BUSY') {
+    if (record.executionState === 'BUSY') {
+      return record.executionId === normalizedExecutionId;
+    }
+    if (['INDETERMINATE', 'RECONCILING'].includes(record.executionState)) return false;
+    if (record.executionState === 'RECOVERED_COMMITTED' &&
+        record.executionId === normalizedExecutionId) return false;
     record.executionId = normalizedExecutionId;
     record.executionState = 'BUSY';
     return true;
   }
 
-  if (record.executionId && record.executionId !== normalizedExecutionId) {
-    return false;
-  }
+  if (!record.executionId || record.executionId !== normalizedExecutionId) return false;
 
-  record.executionId = normalizedExecutionId;
-  record.executionState = 'TERMINAL';
+  if (normalizedState === 'RECONCILING') {
+    if (record.executionState === 'RECONCILING') return true;
+    if (record.executionState !== 'INDETERMINATE') return false;
+    record.executionState = 'RECONCILING';
+    return true;
+  }
+  if (normalizedState === 'RECOVERED_COMMITTED') {
+    if (record.executionState !== 'RECONCILING') return false;
+    record.executionState = 'RECOVERED_COMMITTED';
+    return true;
+  }
+  if (normalizedState === 'INDETERMINATE' &&
+      record.executionState === 'RECONCILING') {
+    record.executionState = 'INDETERMINATE';
+    return true;
+  }
+  if (['INDETERMINATE', 'RECONCILING', 'RECOVERED_COMMITTED'].includes(
+      record.executionState)) return false;
+
+  const terminalStates = new Set(['TERMINAL', 'FAILED', 'INDETERMINATE', 'CANCELLED']);
+  if (!terminalStates.has(normalizedState)) return false;
+  record.executionState = normalizedState;
   return true;
+}
+
+export function beginConversationReconciliation(conversationId, executionId, generation = null) {
+  // UI-only singleflight. The Python Owner bridge is the authoritative lock.
+  if (!isCurrentAuthGeneration(generation)) return false;
+  let id;
+  try { id = normalizeId(conversationId); } catch { return false; }
+  if (activeConversationId !== id) return false;
+  const record = ensureConversation(id);
+  if (record.executionId !== executionId ||
+      record.executionState !== 'INDETERMINATE') return false;
+  return setConversationExecutionState(id, executionId, 'RECONCILING', generation);
 }
 
 export function getConversationExecutionState(conversationId) {

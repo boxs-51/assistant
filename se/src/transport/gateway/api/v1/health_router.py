@@ -1,6 +1,7 @@
 import psutil
 from fastapi import APIRouter, Depends, HTTPException, Response
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
+from sqlalchemy import text
 
 from .....application.container import ApplicationContainer
 from ...dependencies import get_container
@@ -20,20 +21,28 @@ async def readiness_check(
 ):
     """Kubernetes readiness probe backed by the application dependency graph."""
     try:
+        provider_runtime = container.provider_runtime
+        if (
+            provider_runtime is None
+            or not provider_runtime.providers
+            or getattr(provider_runtime, "chat_handler", None) is None
+        ):
+            raise RuntimeError("Provider chat runtime is not ready.")
+
+        # A provider dictionary alone does not prove the durable session DB
+        # can read or write. Use the existing UoW; never create a second engine.
+        async with container.uow_factory() as uow:
+            await uow.session.execute(text("SELECT 1 FROM sessions, messages LIMIT 1"))
+
         cache_driver = container.storage.get_cache_driver()
         if cache_driver:
             await cache_driver.ping()
-
-        provider_runtime = container.provider_runtime
-        if provider_runtime is None or not provider_runtime.providers:
-            raise RuntimeError("Provider runtime is not initialized or has no providers.")
-
-    except Exception as exc:
+    except Exception:
+        # /ready is public. Never echo DSNs, SQL, provider keys, or cache URLs.
         raise HTTPException(
             status_code=503,
-            detail=f"Service Unavailable: {exc}",
-        ) from exc
-
+            detail="Service unavailable.",
+        ) from None
     return {"status": "ready"}
 
 

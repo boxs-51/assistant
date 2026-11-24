@@ -90,6 +90,8 @@ class RequestChats:
         for message in adapted_request.get("messages") or []:
             if not isinstance(message, dict):
                 continue
+            # Provenance belongs to the server, not the OpenAI message wire.
+            message.pop("metadata", None)
 
             if message.get("role") == "assistant":
                 tool_calls = message.get("tool_calls") or []

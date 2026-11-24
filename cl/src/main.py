@@ -1,12 +1,45 @@
 import os
 import webview
+from urllib.parse import urlsplit
 
-from .ui.bridge import UIBridge, UIBridgeJSFacade
+from .ui.personal_chat_bridge import PersonalChatBridge, PersonalChatJSFacade as UIBridgeJSFacade
 from .loader.registry import DynamicRegistry
 from .hitl.hitl_manager import HITLManager
 from .core.agent_engine import AgentEngine
 from .core.gateway_client import GatewayLLMClient
 from .core.client_runtime import ClientRuntime
+
+
+def resolve_personal_gateway_url(settings: dict) -> str:
+    """Use existing client settings; accept only an explicit local Gateway port."""
+    env_value = os.environ.get("ASSISTANT_PERSONAL_GATEWAY_URL")
+    value = env_value if env_value is not None else settings.get(
+        "gateway_url", "http://127.0.0.1:8000"
+    )
+    if (
+        not isinstance(value, str)
+        or not value
+        or value != value.strip()
+        or any(char.isspace() or ord(char) < 32 for char in value)
+    ):
+        raise ValueError("Personal Gateway URL must be a loopback HTTP URL.")
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Personal Gateway URL has invalid port or authority.") from exc
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in {"127.0.0.1", "localhost"}
+        or port is None or port < 1
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.query or parsed.fragment
+    ):
+        raise ValueError("Personal Gateway must be http://127.0.0.1:PORT or http://localhost:PORT.")
+    return f"http://{parsed.hostname}:{port}"
+
 
 def main():
     registry = DynamicRegistry(
@@ -20,9 +53,10 @@ def main():
 
         hitl=HITLManager()
         client_runtime = ClientRuntime(
-            "http://localhost:8000",
+            resolve_personal_gateway_url(registry.settings),
             registry,
             hitl=hitl,
+            allow_guest=False,
         )
 
         engine = AgentEngine(
@@ -31,7 +65,7 @@ def main():
             gateway_client=client_runtime.gateway,
             mock_mode=False,
         )
-        api = UIBridge(engine=engine, hitl=hitl, client_runtime=client_runtime)
+        api = PersonalChatBridge(engine=engine, hitl=hitl, client_runtime=client_runtime)
         js_api = UIBridgeJSFacade(api)
         html_path = os.path.join(os.path.dirname(__file__), "ui", "web", "index.html")
         # 5. Mở giao diện ứng dụng

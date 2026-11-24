@@ -169,6 +169,8 @@ class ProviderConfig(BaseModel):
     
 class ProviderSettings(BaseModel):
     timeout: int = 60
+    context_compaction_enabled: bool = False
+    summary_model: Optional[str] = None
     provider_first_response_timeout_seconds: Optional[float] = Field(
         default=None,
         gt=0,
@@ -357,6 +359,9 @@ class AgentSettings(BaseModel):
     # Operator-owned rollout gate. Even with a migrated DB, retain LEGACY as
     # the default and never opt in from client request metadata.
     durable_turn_writer_enabled: bool = False
+    # Distinct post-audit rollout gate: no public behavior is changed simply
+    # because the older 32a Durable Writer has been opted in.
+    post_audit_lifecycle_enabled: bool = False
     task_budget: AgentTaskBudgetSettings = Field(
         default_factory=AgentTaskBudgetSettings
     )
@@ -367,6 +372,8 @@ class AgentSettings(BaseModel):
     def validate_durable_writer_gate(self) -> "AgentSettings":
         if self.durable_turn_writer_enabled and self.selection_policy.mode != "ENFORCED":
             raise ValueError("Durable Agent writer requires ENFORCED server policy")
+        if self.post_audit_lifecycle_enabled and not self.durable_turn_writer_enabled:
+            raise ValueError("Post-audit chat lifecycle requires Durable Writer")
         return self
 
 

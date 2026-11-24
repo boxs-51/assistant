@@ -30,6 +30,10 @@ class MessageTurnConflictError(MessagePersistenceError):
     """A committed turn/slot exists with different canonical input."""
 
 
+class MessageStaleExecutionError(MessageTurnConflictError):
+    """Server execution generation is no longer the active output owner."""
+
+
 class MessageTurnNotReadyError(MessagePersistenceError):
     """The durable turn authority or request receipt is not available."""
 

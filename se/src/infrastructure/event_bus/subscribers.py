@@ -76,6 +76,7 @@ async def handle_session_summary_needed(event: BaseEvent, context_engine: Contex
     session_id = event.payload.get("session_id")
     if session_id:
         logger.info("Triggering session summary", session_id=session_id)
+        await context_engine.summarize_session(session_id)
 
 async def  handle_unknown_event(event: BaseEvent):
     pass

@@ -7,6 +7,8 @@ import {
   backupFilesMap,
   restoreFilesMap,
   initFileEncoderCallbacks,
+  getFileIdentityGeneration,
+  resetFileQueueIdentity,
 } from './inputFrame/fileManager.js';
 
 import {
@@ -94,7 +96,9 @@ export function initInputFrame(onSubmit) {
   btnAttach.addEventListener('click', async () => {
     if (window.pywebview?.api?.open_file_picker) {
       try {
+        const generation = getFileIdentityGeneration();
         const files = await window.pywebview.api.open_file_picker();
+        if (generation !== getFileIdentityGeneration()) return;
         if (files && files.length > 0) {
           addFilesToQueue(files, updateSendButtonState);
         }
@@ -153,6 +157,7 @@ async function handleSend(onSubmit) {
 
   const currentText = text;
   const filesBackup = backupFilesMap();
+  const generation = getFileIdentityGeneration();
 
   // Reset UI
   tx.value = '';
@@ -168,6 +173,7 @@ async function handleSend(onSubmit) {
     console.error('Lỗi khi gửi dữ liệu:', err);
     // Text restoration is owned by the conversation-aware submit callback.
     // Attachment restoration remains global until the separately gated 2B-B stage.
+    if (generation !== getFileIdentityGeneration()) return;
     restoreFilesMap(filesBackup, updateSendButtonState);
     tx.dispatchEvent(new Event('input'));
   }
@@ -201,13 +207,13 @@ export function hasUnsentPayload() {
   return hasUnsentText() || hasUnsentAttachments();
 }
 
-export function resetInputForIdentity(enabled = true) {
+export function resetInputForIdentity(enabled = true, generation = null) {
   const tx = document.getElementById('user-input');
   if (tx) {
     tx.value = '';
     tx.style.height = 'auto';
   }
-  clearAllFiles();
+  resetFileQueueIdentity(generation);
   isSystemBusy = !enabled;
   const attach = document.getElementById('btn-attach');
   if (tx) tx.disabled = !enabled;

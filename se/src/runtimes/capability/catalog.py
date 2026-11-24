@@ -287,6 +287,28 @@ class CapabilityCatalog:
             CapabilityImplementationState.REMOVED,
         )
 
+    def discard_failed_owner_agent_binding(
+        self, definition: CapabilityDefinition, implementation_id: str
+    ) -> None:
+        """Undo only the exact new HTTP Agent binding during failed admission."""
+        capability_id = definition.capability_id
+        with self._lock:
+            if (definition.metadata.get("provenance") != "HTTP_CALLER"
+                    or self._definitions.get(capability_id) != definition):
+                return
+            ids = self._by_capability.get(capability_id, set())
+            if ids - {implementation_id}:
+                raise RuntimeError("Unexpected sibling Agent implementation.")
+            item = self._implementations.get(implementation_id)
+            if item is not None:
+                if (item.capability_id != capability_id
+                        or item.owner_type != CapabilityOwnerType.USER
+                        or item.owner_id != definition.metadata.get("caller_owner_user_id")):
+                    raise RuntimeError("Refusing to discard a foreign Agent binding.")
+                self._implementations.pop(implementation_id)
+            self._by_capability.pop(capability_id, None)
+            self._definitions.pop(capability_id, None)
+
     def contains_definition(self, capability_id: str) -> bool:
         with self._lock:
             return capability_id in self._definitions

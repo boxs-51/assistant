@@ -6,7 +6,7 @@ from ..application.container import ApplicationContainer
 from ..infrastructure.event_bus.manager import EventingManager
 
 from .base import BaseRuntime, LifecycleState, RuntimeContext
-from .lifecycle import HealthMonitor, LifecycleManager
+from .lifecycle import HealthMonitor, LifecycleManager, raise_cleanup_failures
 from .registry import RuntimeRegistry
 
 logger = structlog.get_logger(__name__)
@@ -64,9 +64,17 @@ class RuntimeKernel:
 
     async def shutdown(self) -> None:
         logger.info("=== BẮT ĐẦU SHUTDOWN RUNTIME KERNEL ===")
-        await self.health_monitor.stop()
-        await self.lifecycle_manager.stop_all()
-        await self.eventing_manager.shutdown()
+        errors: list[BaseException] = []
+        for operation in (
+            self.health_monitor.stop,
+            self.lifecycle_manager.stop_all,
+            self.eventing_manager.shutdown,
+        ):
+            try:
+                await operation()
+            except BaseException as exc:
+                errors.append(exc)
+        raise_cleanup_failures(errors)
         logger.info("=== HE THONG DA DISPOSED AN TOAN ===")
 
     async def recover_runtime(self, runtime_id: str) -> None:

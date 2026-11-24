@@ -17,11 +17,17 @@ class HitlManager:
 
     @staticmethod
     def _coerce_choice(choice) -> bool:
+        if isinstance(choice, bool):
+            return choice
         if isinstance(choice, str):
             return choice.strip().lower() in {"1", "true", "yes", "approve"}
-        return bool(choice)
+        return False
 
     def respond(self, choice: bool, approval_id: str = None):
+        # PyWebView is a JSON boundary. Non-boolean/non-string objects must
+        # never resolve a pending privileged approval through truthiness.
+        if not isinstance(choice, (bool, str)):
+            return False
         selected_id = approval_id.strip() if isinstance(approval_id, str) else approval_id
         if not selected_id:
             return False

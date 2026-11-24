@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, ForeignKey, PrimaryKeyConstraint, Table, ForeignKeyConstraint
+from sqlalchemy import Column, String, BigInteger, ForeignKey, PrimaryKeyConstraint, Table, ForeignKeyConstraint
 from sqlalchemy.orm import relationship, Mapped, mapped_column
 from typing import List
 
@@ -28,6 +28,12 @@ class Member(Base):
 
     organization_id: Mapped[str] = mapped_column(String(255), ForeignKey('organizations.id', ondelete='CASCADE'), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(255), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    # CR-02 canonical Auth/Capability authorization generation. Tracked
+    # membership/role/permission DML bumps this very row via PostgreSQL
+    # triggers so durable output COMMIT can serialize against revocation.
+    auth_grant_epoch: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default="0", default=0,
+    )
 
     user: Mapped["User"] = relationship(back_populates="memberships")
     organization: Mapped["Organization"] = relationship(back_populates="members")

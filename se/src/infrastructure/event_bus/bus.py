@@ -32,7 +32,7 @@ def _observe_background_future(future: asyncio.Future) -> None:
     except Exception:
         logger.error(
             "Background event publication failed",
-            exc_info=True,
+            error_type="BackgroundPublicationError",
         )
 
 
@@ -69,7 +69,7 @@ class EventDispatcher:
         except Exception:
             logger.error(
                 "Event dispatch worker failed",
-                exc_info=True,
+                error_type="EventDispatchError",
             )
 
     def _resolve_dependencies(self, handler: Callable) -> Tuple[Dict[str, Any], List[Tuple[str, Type]]]:
@@ -128,8 +128,7 @@ class EventDispatcher:
                     event_name=event.event_name,
                     handler_name=handler_name,
                     attempt=attempt + 1,
-                    error=str(e),
-                    exc_info=True
+                    error_type=type(e).__name__,
                 )
                 if attempt + 1 == self._max_retries:
                     logger.critical(
@@ -141,10 +140,16 @@ class EventDispatcher:
                         session_id=getattr(event, "session_id", "system"),
                         event_name="system.event.failed",
                         payload={
-                            "failed_event": event.model_dump(),
+                            # DLQ is diagnostic only: never copy the incoming
+                            # request payload or the handler traceback/SQL.
+                            "failed_event": {
+                                "event_name": event.event_name,
+                                "event_id": event.event_id,
+                            },
                             "failed_handler": handler_name,
-                            "error_message": str(e),
-                            "stack_trace": traceback.format_exc(),
+                            "error_message": "Event handler failed.",
+                            "stack_trace": "redacted",
+                            "error_type": type(e).__name__,
                         }
                     )
                     dlq_future = self._dependency_container.event_bus.publish(
@@ -166,8 +171,7 @@ class EventDispatcher:
                 "Idempotency store unavailable; "
                 "continuing event processing without idempotency check",
                 event_id=event_id,
-                error=str(exc),
-                exc_info=True,
+                error_type=type(exc).__name__,
             )
             return False
 
@@ -185,8 +189,7 @@ class EventDispatcher:
             logger.warning(
                 "Failed to persist event idempotency marker",
                 event_id=event_id,
-                error=str(exc),
-                exc_info=True,
+                error_type=type(exc).__name__,
             )
 
     async def start(self):
@@ -206,7 +209,7 @@ class EventDispatcher:
                 task.add_done_callback(self._observe_dispatch_task)
                 self._queue.task_done()
             except Exception as e:
-                logger.critical("Fatal error in EventDispatcher loop", error=str(e), exc_info=True)
+                logger.critical("Fatal error in EventDispatcher loop", error_type=type(e).__name__)
 
     async def shutdown(self) -> None:
         self._closing = True
@@ -262,7 +265,7 @@ class EventDispatcher:
                 future.cancel()
             raise
         except Exception as e:
-            logger.error("Unhandled error during event dispatching", event_name=event.event_name, exc_info=True)
+            logger.error("Unhandled error during event dispatching", event_name=event.event_name, error_type=type(e).__name__)
             if future and not future.done():
                 future.set_exception(e)
 

@@ -11,6 +11,48 @@ from .realtime_client import GatewayRealtimeClient as PersistentGatewayRealtimeC
 
 logger = structlog.get_logger(__name__)
 
+# Socket budgets are distinct from Agent task deadlines and Provider execution limits.
+_CHAT_CONNECT_TIMEOUT_SECONDS = 5
+_DIRECT_READ_TIMEOUT_SECONDS = 180
+_STREAM_READ_TIMEOUT_SECONDS = 45  # Server heartbeat is sent every 15 seconds.
+_METADATA_READ_TIMEOUT_SECONDS = 30
+_MAX_SSE_LINE_BYTES = 1024 * 1024
+
+
+class GatewayStreamError(requests.RequestException):
+    """Sanitized public failure; never includes raw Provider data or signed URLs."""
+
+    def __init__(self, error_code: str, *, retryable: bool = False, status_code: int | None = None):
+        self.error_code = error_code
+        self.retryable = retryable
+        self.status_code = status_code
+        super().__init__(f"Gateway stream failed: {error_code}")
+
+
+def _bounded_sse_lines(response):
+    """Stream finite lines without buffering an unbounded SSE event in Requests."""
+    if not hasattr(response, "iter_content"):
+        # Compatibility with the existing synthetic Response test doubles.
+        for line in response.iter_lines():
+            if len(line) > _MAX_SSE_LINE_BYTES:
+                raise GatewayStreamError("SSE_FRAME_TOO_LARGE")
+            yield line
+        return
+    pending = bytearray()
+    for block in response.iter_content(chunk_size=4096):
+        if not block:
+            continue
+        pieces = block.split(b"\n")
+        for index, piece in enumerate(pieces):
+            if len(pending) + len(piece) > _MAX_SSE_LINE_BYTES:
+                raise GatewayStreamError("SSE_FRAME_TOO_LARGE")
+            pending.extend(piece)
+            if index < len(pieces) - 1:
+                yield bytes(pending).rstrip(b"\r")
+                pending.clear()
+    if pending:
+        yield bytes(pending).rstrip(b"\r")
+
 
 _LEGACY_WAIT_REASONS = {
     "WAITING_FOR_CONNECTION": "CONNECTION",
@@ -75,13 +117,29 @@ class GatewayLLMClient:
             headers.update(request_headers)
         if "files" in kwargs:
             headers.pop("Content-Type", None)
-        response = requests.request(
-            method,
-            f"{self.base_url}/{path.lstrip('/')}",
-            headers=headers,
-            **kwargs,
+        # Only retry the explicitly read-only Session history surface.
+        # Never replay ambiguous POST operations (including tool/Agent actions).
+        kwargs.setdefault("timeout", (_CHAT_CONNECT_TIMEOUT_SECONDS, _METADATA_READ_TIMEOUT_SECONDS))
+        retryable_history_get = (
+            method.upper() == "GET"
+            and (path == "/v1/sessions" or path.startswith("/v1/sessions/"))
         )
+        for attempt in range(2 if retryable_history_get else 1):
+            try:
+                response = requests.request(
+                    method,
+                    f"{self.base_url}/{path.lstrip('/')}",
+                    headers=headers,
+                    **kwargs,
+                )
+                break
+            except (requests.ConnectionError, requests.Timeout):
+                if attempt or not retryable_history_get:
+                    raise
         if response.status_code >= 400:
+            if kwargs.get("stream"):
+                response.close()
+                raise requests.HTTPError(f"{response.status_code}: streaming request failed", response=response)
             try:
                 body = response.json()
                 detail = body.get("detail", body) if isinstance(body, dict) else body
@@ -99,37 +157,89 @@ class GatewayLLMClient:
 
         if payload.config.stream:
             return self._stream_response(json_data)
-        else:
-            response = requests.post(self.gateway_url, headers=self.headers, json=json_data)
-            response.raise_for_status()
-            if response.status_code == 202:
-                body = response.json()
-                return normalize_waiting_payload(body) if isinstance(body, dict) else body
-            return GatewayResponse.model_validate(response.json())
+
+        # Task limits are not socket limits. Long-running Agent requests must
+        # retain their existing budget rather than inheriting the DIRECT cap.
+        read_budget = _DIRECT_READ_TIMEOUT_SECONDS
+        if payload.agent_enabled:
+            limits = payload.agent_limits
+            proposed = (
+                getattr(limits, "task_timeout_seconds", None)
+                or getattr(limits, "timeout_seconds", None)
+                or 600
+            )
+            read_budget = max(read_budget, proposed + 30)
+        response = requests.post(
+            self.gateway_url, headers=self.headers, json=json_data,
+            timeout=(_CHAT_CONNECT_TIMEOUT_SECONDS, read_budget),
+        )
+        response.raise_for_status()
+        if response.status_code == 202:
+            body = response.json()
+            return normalize_waiting_payload(body) if isinstance(body, dict) else body
+        return GatewayResponse.model_validate(response.json())
 
     def _stream_response(self, json_data: dict) -> Generator[Union[GatewayStreamChunk, Dict[str, Any]], None, None]:
-        with requests.post(self.gateway_url, headers=self.headers, json=json_data, stream=True) as response:
+        with requests.post(
+            self.gateway_url, headers=self.headers, json=json_data, stream=True,
+            timeout=(_CHAT_CONNECT_TIMEOUT_SECONDS, _STREAM_READ_TIMEOUT_SECONDS),
+        ) as response:
             response.raise_for_status()
-            for line in response.iter_lines():
-                if line:
-                    line_str = line.decode('utf-8')
-                    if line_str.startswith("data: "):
-                        data_str = line_str[6:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        chunk_dict = json.loads(data_str)
-                        if isinstance(chunk_dict, dict) and chunk_dict.get("object") == "agent_stream_event":
-                            yield chunk_dict
-                            continue
-                        if isinstance(chunk_dict, dict) and chunk_dict.get("status") in {
-                            "WAITING",
-                            "WAITING_FOR_CONNECTION",
-                            "WAITING_AGENT",
-                            "AGENT_FALLBACK",
-                        }:
-                            yield normalize_waiting_payload(chunk_dict)
-                        else:
-                            yield GatewayStreamChunk.model_validate(chunk_dict)
+            completed = False
+            for raw_line in _bounded_sse_lines(response):
+                if not raw_line or raw_line.startswith(b":"):
+                    continue
+                if not raw_line.startswith(b"data:"):
+                    continue  # SSE event/id/retry metadata
+                try:
+                    data_str = raw_line[5:].strip().decode("utf-8")
+                    if data_str == "[DONE]":
+                        completed = True
+                        break
+                    chunk_dict = json.loads(data_str)
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise GatewayStreamError("SSE_INVALID_FRAME") from exc
+
+                if not isinstance(chunk_dict, dict):
+                    raise GatewayStreamError("SSE_INVALID_FRAME")
+                if chunk_dict.get("object") == "agent_stream_event":
+                    yield chunk_dict
+                    continue
+                status = chunk_dict.get("status")
+                if status in {
+                    "WAITING", "WAITING_FOR_CONNECTION", "WAITING_AGENT", "AGENT_FALLBACK",
+                }:
+                    yield normalize_waiting_payload(chunk_dict)
+                    if status in {"WAITING", "WAITING_FOR_CONNECTION", "WAITING_AGENT"}:
+                        # Canonical pending has no [DONE] and is not a successful turn.
+                        return
+                    continue
+                if ("error" in chunk_dict or "error_code" in chunk_dict) and "choices" not in chunk_dict:
+                    public_code = chunk_dict.get("error_code")
+                    if not (
+                        isinstance(public_code, str) and 1 <= len(public_code) <= 64
+                        and public_code[0].isalpha()
+                        and all(ch.isupper() or ch.isdigit() or ch == "_" for ch in public_code)
+                    ):
+                        public_code = "GATEWAY_STREAM_FAILED"
+                    raise GatewayStreamError(
+                        public_code,
+                        retryable=chunk_dict.get("retryable") is True,
+                        status_code=(
+                            chunk_dict.get("status_code")
+                            if type(chunk_dict.get("status_code")) is int
+                            and 400 <= chunk_dict["status_code"] <= 599 else None
+                        ),
+                    )
+                try:
+                    yield GatewayStreamChunk.model_validate(chunk_dict)
+                except ValueError as exc:
+                    raise GatewayStreamError("SSE_INVALID_CHUNK") from exc
+
+            if not completed:
+                # A partial provider response or lost SSE socket cannot be
+                # presented as successful, nor safely replayed as a new POST.
+                raise GatewayStreamError("SSE_INCOMPLETE")
 
     def health(self) -> Dict[str, Any]:
         return self._request("GET", "/health").json()
@@ -309,17 +419,47 @@ class GatewayLLMClient:
     def asset_metadata(self, asset_id: str) -> Dict[str, Any]:
         return self._request("GET", f"/v1/assets/{asset_id}").json()
 
+    def asset_request_snapshot(self):
+        """Pin the authenticated headers; do not share mutable login state."""
+        import copy
+        snapshot = copy.copy(self)
+        snapshot.headers = self.headers.copy()
+        if not snapshot.headers.get("Authorization"):
+            raise PermissionError("Authenticated asset request required.")
+        return snapshot
+
     def asset_content(
         self,
         asset_id: str,
         byte_range: Optional[str] = None,
+        *,
+        max_bytes: Optional[int] = None,
     ) -> bytes:
         headers = {"Range": byte_range} if byte_range else None
-        return self._request(
-            "GET",
-            f"/v1/assets/{asset_id}/content",
-            headers=headers,
-        ).content
+        path = f"/v1/assets/{asset_id}/content"
+        if max_bytes is None:
+            return self._request("GET", path, headers=headers).content
+        if type(max_bytes) is not int or max_bytes <= 0:
+            raise ValueError("Invalid asset content bound.")
+        response = self._request("GET", path, headers=headers, stream=True)
+        try:
+            data = bytearray()
+            length = response.headers.get("Content-Length")
+            if length is not None and int(length) > max_bytes:
+                raise ValueError("Asset body exceeds bounded content limit.")
+            for chunk in response.iter_content(chunk_size=64*1024):
+                if len(data) + len(chunk) > max_bytes:
+                    raise ValueError("Asset body exceeds bounded content limit.")
+                data.extend(chunk)
+            return bytes(data)
+        finally:
+            response.close()
+
+    def get_personal_agent_configuration(self, agent_id: str) -> Dict[str, Any]:
+        from urllib.parse import quote
+        if not isinstance(agent_id, str) or not agent_id or len(agent_id) > 255 or agent_id in (".", "..") or "/" in agent_id:
+            raise ValueError("Invalid Agent identifier.")
+        return self._request("GET", "/v1/agents/" + quote(agent_id, safe="") + "/configuration").json()
 
     def register_agent(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         return self._request("POST", "/v1/agents/", json=payload).json()
@@ -338,6 +478,12 @@ class GatewayLLMClient:
 
     def register_skill(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         return self._request("POST", "/v1/capabilities/skills", json=payload).json()
+
+    def revoke_skill(self, capability_id: str) -> None:
+        from urllib.parse import quote
+        if not isinstance(capability_id, str) or not capability_id or capability_id in (".", "..") or "/" in capability_id:
+            raise ValueError("Invalid Skill identifier.")
+        self._request("DELETE", "/v1/capabilities/skills/" + quote(capability_id, safe=""))
 
     def register_capability_agent(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         return self._request("POST", "/v1/capabilities/agents", json=payload).json()
@@ -358,6 +504,25 @@ class GatewayLLMClient:
 
     def get_session(self, session_id: str) -> Dict[str, Any]:
         return self._request("GET", f"/v1/sessions/{session_id}").json()
+
+    def get_session_messages(
+        self, session_id: str, *, after_sequence: int | None = None, limit: int = 100
+    ) -> list[dict]:
+        """Read an Owner-authorized, bounded sequence window. Never retry POST."""
+        if (not isinstance(session_id, str) or not session_id or
+                len(session_id) > 256 or "/" in session_id or "?" in session_id):
+            raise ValueError("Invalid session_id.")
+        if (after_sequence is not None and
+                (type(after_sequence) is not int or after_sequence < 0)):
+            raise ValueError("Invalid history cursor.")
+        if type(limit) is not int or not 1 <= limit <= 500:
+            raise ValueError("Invalid history limit.")
+        params = {"limit": limit}
+        if after_sequence is not None:
+            params["after_sequence"] = after_sequence
+        return self._request(
+            "GET", f"/v1/sessions/{session_id}/messages", params=params
+        ).json()
 
     def edit_session_message(self, session_id: str, message_id: str, content: Any) -> Dict[str, Any]:
         return self._request("PATCH", f"/v1/sessions/{session_id}/messages/{message_id}", json={"content": content}).json()
@@ -404,6 +569,9 @@ class GatewayLLMClient:
 
     def create_agent_task(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         return self._request("POST", "/v1/multi-agent/tasks", json=payload).json()
+
+    def list_agent_tasks(self):
+        return self._request("GET", "/v1/multi-agent/tasks").json()
 
     def get_agent_task(self, task_id: str) -> Dict[str, Any]:
         return self._request("GET", f"/v1/multi-agent/tasks/{task_id}").json()

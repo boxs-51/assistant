@@ -493,6 +493,13 @@ class _SseBus:
                             payload={},
                         )
                     )
+                    # The fake owns the completed storage step; DIRECT Gateway
+                    # must see committed output, not only raw Provider completion.
+                    await self._emit(BaseEvent(
+                        event_name="chat.output.committed",
+                        session_id=event.session_id, turn_id=event.turn_id,
+                        payload={"response": {"choices": []}},
+                    ))
                 else:
                     await self._emit(event)
                 if not future.done():
@@ -623,6 +630,10 @@ class _SseArrivalBus:
         )
         for handler in list(self.handlers[event_name]):
             await handler(event)
+        if event_name == "provider.stream.completed":
+            # Simulate canonical storage commit immediately after Provider completion.
+            # The event timestamp remains controlled by the existing fake clock.
+            await self.emit("chat.output.committed", {"response": {"choices": []}})
 
 
 def _sse_timeout_config(*, idle=1.0, hard=10.0):

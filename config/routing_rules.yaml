@@ -1,0 +1,3 @@
+# Personal-server-first: no model-specific overrides.
+# ProviderSettings.priority remains the deterministic fallback order.
+rules: []

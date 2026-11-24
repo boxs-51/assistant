@@ -54,7 +54,7 @@ class RegistrationService:
         }
 
         await self.otp_storage.save_pending_registration(user_data.email, pending_user_payload, otp)
-        logger.info("OTP Sent Successfully", email=user_data.email, code=otp)
+        logger.info("Registration challenge stored")
 
         return {"status": "success", "message": "OTP has been sent.", "cooldown_seconds": self.otp_storage.cooldown_ttl}
 

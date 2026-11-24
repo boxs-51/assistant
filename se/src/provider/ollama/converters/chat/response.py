@@ -27,6 +27,26 @@ from .....domain.schemas import (
 class ResponseChats:
 
     @staticmethod
+    def _native_done(payload):
+        if (not isinstance(payload, dict) or "error" in payload
+                or type(payload.get("done")) is not bool):
+            raise ResponseValidationError(
+                "Invalid Ollama completion envelope.", provider_name="ollama")
+        return payload["done"]
+
+    @staticmethod
+    def _finish_reason(payload, tool_calls):
+        if not ResponseChats._native_done(payload):
+            return None
+        reason = payload.get("done_reason")
+        if reason == "length":
+            return "length"
+        if reason not in (None, "stop"):
+            raise ResponseValidationError(
+                "Unsupported Ollama done reason.", provider_name="ollama")
+        return "tool_calls" if tool_calls else "stop"
+
+    @staticmethod
     def _gateway_usage_from_counts(payload: dict) -> GatewayUsage:
         usage_kwargs: dict[str, int] = {}
         if "prompt_eval_count" in payload:
@@ -52,7 +72,10 @@ class ResponseChats:
         """Chuyển đổi response JSON từ Ollama về GatewayResponse và bóc tách <think>."""
         try:
             response_data = response.json()
-            message_data = response_data.get("message", {})
+            if not self._native_done(response_data):
+                raise ResponseValidationError(
+                    "Incomplete Ollama response.", provider_name="ollama")
+            message_data = response_data["message"]
             raw_content = message_data.get("content", "").replace("\u2581", " ")
 
             # 1. Bóc tách khối <think>...</think> thành reasoning_content
@@ -90,7 +113,7 @@ class ResponseChats:
                         )
                     )
 
-            finish_reason = "tool_calls" if tool_calls else ("stop" if response_data.get("done") else None)
+            finish_reason = self._finish_reason(response_data, tool_calls)
 
             # 3. Preserve source-field presence for UBQ normalization.
             usage = self._gateway_usage_from_counts(response_data)
@@ -124,11 +147,11 @@ class ResponseChats:
         except ResponseValidationError:
             raise
         except (KeyError, IndexError, AttributeError, TypeError, ValueError, json.JSONDecodeError) as e:
-            logger.error("Hỏng cấu trúc response từ Ollama:", error=str(e), response=response.text)
+            logger.error("Invalid Ollama response", error_type=type(e).__name__)
             raise ResponseValidationError(
-                f"Invalid response structure from Ollama: {str(e)}", 
+                "Invalid response structure from Ollama.",
                 provider_name="ollama"
-            ) from e
+            ) from None
 
     async def adapt_chat_stream(
         self,
@@ -139,14 +162,19 @@ class ResponseChats:
         """Chuyển đổi stream của Ollama sang GatewayStreamChunk và bóc tách <think> thời gian thực."""
         stream_id = f"chatcmpl-{uuid.uuid4()}"
         is_thinking = False
+        terminal_seen = False
 
         async for line in response.aiter_lines():
             if not line:
                 continue
             try:
+                if terminal_seen:
+                    raise ResponseValidationError(
+                        "Unexpected data after Ollama terminal.", provider_name="ollama")
                 ollama_chunk = json.loads(line)
+                is_done = self._native_done(ollama_chunk)
+                terminal_seen = is_done
                 message_chunk = ollama_chunk.get("message", {})
-                is_done = ollama_chunk.get("done", False)
 
                 gateway_usage = None
                 if is_done:
@@ -179,7 +207,7 @@ class ResponseChats:
                             )
                         )
 
-                finish_reason = "tool_calls" if tool_calls else ("stop" if is_done else None)
+                finish_reason = self._finish_reason(ollama_chunk, tool_calls)
                 raw_delta = message_chunk.get("content", "")
 
                 # State Machine xử lý bóc tách <think> và </think> trong stream
@@ -226,8 +254,11 @@ class ResponseChats:
             except ResponseValidationError:
                 raise
             except (KeyError, IndexError, AttributeError, TypeError, ValueError, json.JSONDecodeError) as e:
-                logger.warning("Failed to normalize chunk from Ollama stream", error=str(e))
+                logger.warning("Failed to normalize chunk from Ollama stream", error_type=type(e).__name__)
                 raise ResponseValidationError(
-                    f"Invalid stream chunk from Ollama: {e}",
+                    "Invalid stream chunk from Ollama.",
                     provider_name="ollama",
-                ) from e
+                ) from None
+        if not terminal_seen:
+            raise ResponseValidationError(
+                "Ollama stream ended before done=true.", provider_name="ollama")

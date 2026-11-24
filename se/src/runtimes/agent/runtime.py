@@ -2738,15 +2738,18 @@ class AgentRuntime:
                         self._durable_store is None
                         or request.capability_id == "agent.budget.configure"
                     ):
-                        committed_batch.append(result)
+                        committed_result = result
                     else:
                         committed_result = await self._load_committed_tool_result(
                             request
                         )
-                        if committed_result is None:
-                            uncommitted_tool_call_ids.add(result.tool_call_id)
-                        else:
-                            committed_batch.append(committed_result)
+                    if committed_result is None:
+                        # A transport projection is not a terminal outcome.
+                        # Existing WAITING/reconciliation authority owns it.
+                        uncommitted_tool_call_ids.add(result.tool_call_id)
+                        continue
+                    committed_batch.append(committed_result)
+                    result = committed_result
                     await self._publish(
                         AgentEventName.TOOL_COMPLETED
                         if result.success
@@ -3277,6 +3280,10 @@ def _order_tool_results(
             raise ValueError(
                 f"Missing tool result for tool_call_id={request.tool_call_id!r}."
             )
+        if any(getattr(result, field) != getattr(request, field) for field in (
+            "execution_id", "iteration", "invocation_id", "capability_id",
+        )):
+            raise ValueError("Tool result identity does not match its request.")
         ordered.append(result)
     if len(ordered) != len(results):
         raise ValueError("Tool execution returned an unexpected result count.")

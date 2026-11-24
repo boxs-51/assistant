@@ -13,8 +13,9 @@ from .merge import deep_merge
 logger = structlog.get_logger(__name__)
 
 class ConfigLoader:
-    def __init__(self, default_config_path: str = "config/default.yaml"):
+    def __init__(self, default_config_path: str = "config/default.yaml", dotenv_path: str = ".env"):
         self.default_config_path = default_config_path
+        self.dotenv_path = dotenv_path
 
     def _get_sources(self) -> List[BaseConfigSource]:
         """
@@ -25,7 +26,7 @@ class ConfigLoader:
             # 1. Cấu hình mặc định (ưu tiên thấp nhất)
             YamlLoader(self.default_config_path),
             # 2. Cấu hình từ file .env
-            DotEnvLoader(),
+            DotEnvLoader(self.dotenv_path),
             # 3. Cấu hình từ biến môi trường OS (ưu tiên cao nhất)
             EnvLoader(prefix="GATEWAY_") # Ví dụ: GATEWAY_OPENAI__API_KEY=...
         ]

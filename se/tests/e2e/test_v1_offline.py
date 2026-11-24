@@ -632,8 +632,23 @@ def offline_app():
     publication_authority.observer_catalog = catalog
     connection_runtime=ConnectionRuntime()
     connection_runtime.registration_service=ClientCapabilityRegistrationService(catalog, connection_runtime.registry)
+    # Offline fixture models a healthy SQL schema for the upgraded /ready
+    # contract. Production checks run on an actual isolated SQLite UoW.
+    class _OfflineReadinessUow:
+        async def __aenter__(self):
+            self.session = self
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def execute(self, statement):
+            assert "FROM sessions, messages" in str(statement)
+            return None
+
     container = SimpleNamespace(
         config=config,
+        uow_factory=lambda: _OfflineReadinessUow(),
         storage=SimpleNamespace(drivers={}, repositories={}, get_cache_driver=lambda: None),
         http_client=runtime._http_client,
         eventing_manager=SimpleNamespace(bus=bus, ws_manager=ws),

@@ -28,6 +28,7 @@ from .resume_ticket import (
 
 class ClientRuntimeState(str, Enum):
     STOPPED = "STOPPED"
+    AUTH_REQUIRED = "AUTH_REQUIRED"
     AUTH_READY = "AUTH_READY"
     CONNECTING = "CONNECTING"
     REGISTERING_CAPABILITIES = "REGISTERING_CAPABILITIES"
@@ -52,12 +53,15 @@ class ClientRuntime:
         installation_store: Optional[InstallationIdentityStore] = None,
         invocation_ledger: Optional[ClientInvocationLedger] = None,
         hitl=None,
+        allow_guest: bool = True,
     ) -> None:
         self.registry = registry
         self._gateway_url = gateway_url
         self.owner_id = owner_id
         self.principal_type: Optional[str] = None
         self._external_api_key = bool(api_key)
+        self._guest_access_denied = False
+        self.allow_guest = allow_guest
         injected_session_store = session_store is not None
         self.session_store = session_store or AuthSessionStore()
         self.installation_store = installation_store
@@ -174,8 +178,18 @@ class ClientRuntime:
             settings = getattr(self.registry, "settings", None)
             if settings is not None and not settings:
                 self.registry.load_all()
-            if not self.owner_id:
-                identity = self._restore_or_create_identity()
+            if not self.owner_id or (not self.allow_guest and not self.gateway.access_token):
+                identity = (
+                    self._restore_or_create_identity()
+                    if self.allow_guest or self.gateway.access_token else None
+                )
+                if identity is None:
+                    self.owner_id = None
+                    self.principal_type = None
+                    self.capabilities.owner_id = ""
+                    self.dispatcher.set_identity(self.client_id, None)
+                    self._state = ClientRuntimeState.AUTH_REQUIRED
+                    return
                 self.owner_id = identity.get("user_id") or identity.get("id")
                 self.principal_type = identity.get("principal_type", "user")
                 if not self.owner_id:
@@ -213,7 +227,9 @@ class ClientRuntime:
 
     def _load_saved_session(self) -> None:
         saved = self.session_store.load()
-        if saved:
+        if saved and (
+            self.allow_guest or saved.get("gateway_url") == self._gateway_url
+        ):
             self.gateway.set_access_token(saved["access_token"])
             self.gateway.refresh_token_value = saved.get("refresh_token")
 
@@ -237,7 +253,17 @@ class ClientRuntime:
                 self.gateway.clear_access_token()
                 self.gateway.refresh_token_value = None
                 self.session_store.clear()
-        guest = self.gateway.create_guest()
+        if not self.allow_guest:
+            return None
+        self._guest_access_denied = False
+        try:
+            guest = self.gateway.create_guest()
+        except requests.HTTPError as error:
+            # Only Guest 403 is an Owner-only signal; other errors still fail.
+            self._guest_access_denied = (
+                error.response is not None and error.response.status_code == 403
+            )
+            raise
         identity = self.gateway.current_session()
         self._persist_session(identity, expires_in=guest.get("expires_in"))
         return identity
@@ -247,6 +273,7 @@ class ClientRuntime:
             return
         self.session_store.save({
             "access_token": self.gateway.access_token,
+            "gateway_url": self._gateway_url if not self.allow_guest else None,
             "refresh_token": self.gateway.refresh_token_value,
             "principal_type": identity.get("principal_type", "user"),
             "user_id": identity.get("user_id") or identity.get("id"),
@@ -302,6 +329,10 @@ class ClientRuntime:
         with self._lock:
             if generation is not None and generation != self._generation:
                 return
+            if not self.allow_guest and self.owner_id is None:
+                self._ready = False
+                self._state = ClientRuntimeState.AUTH_REQUIRED
+                return
             self._ready = False
             self._confirmed_capability_ids = frozenset()
             self._state = ClientRuntimeState.DISCONNECTED
@@ -312,7 +343,12 @@ class ClientRuntime:
         # Do not cancel local work merely because its transport disappeared.
         # The dispatcher keeps the terminal outcome and replays it after the
         # next connection generation, avoiding duplicate side effects.
-        if not self._suppress_reconnect and not self._stopping:
+        if (
+            not self._suppress_reconnect
+            and not self._stopping
+            and self.owner_id is not None
+            and self.gateway.access_token is not None
+        ):
             self._schedule_reconnect()
 
     @staticmethod
@@ -709,10 +745,18 @@ class ClientRuntime:
 
     def _reconnect_loop(self) -> None:
         delay = 0.25
-        while not self._stopping:
+        while (
+            not self._stopping
+            and self.owner_id is not None
+            and self.gateway.access_token is not None
+        ):
             self._state = ClientRuntimeState.BACKOFF
             time.sleep(delay + random.uniform(0.0, delay * 0.2))
-            if self._stopping:
+            if (
+                self._stopping
+                or self.owner_id is None
+                or self.gateway.access_token is None
+            ):
                 return
             try:
                 self.start()
@@ -812,7 +856,23 @@ class ClientRuntime:
         self.gateway.refresh_token_value = None
         if not self._external_api_key:
             self.session_store.clear()
-        self.start()
+        self._guest_access_denied = False
+        if not self.allow_guest:
+            self._state = ClientRuntimeState.AUTH_REQUIRED
+        else:
+            try:
+                self.start()
+            except requests.HTTPError as error:
+                if not (
+                    self._guest_access_denied
+                    and error.response is not None
+                    and error.response.status_code == 403
+                    and self.owner_id is None
+                    and self.gateway.access_token is None
+                ):
+                    raise
+                # Preserve legacy Guest-denied sign-out compatibility.
+                self._state = ClientRuntimeState.DISCONNECTED
         return {
             "user": {
                 "user_id": self.owner_id,

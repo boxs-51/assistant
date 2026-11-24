@@ -63,6 +63,7 @@ class DirectChatRuntime:
         allowed_capability_ids = {item.capability_id for item in executable}
         execution_id = f"direct_{uuid.uuid4().hex}"
         calls_used = 0
+        seen_call_ids = {call.id for message in transcript for call in message.tool_calls}
 
         for iteration in range(1, self._policy.max_tool_rounds + 2):
             # Security linearization point: re-resolve the current durable
@@ -109,13 +110,20 @@ class DirectChatRuntime:
                 raise RuntimeError("Direct chat exceeded max_tool_rounds.")
             if calls_used + len(calls) > self._policy.max_tool_calls:
                 raise RuntimeError("Direct chat exceeded max_tool_calls.")
+            # Admit the entire model batch before any capability executes.
+            # A later invalid call must not leave earlier calls in flight.
+            batch_ids = set()
+            for call in calls:
+                if call.name not in allowed_capability_ids:
+                    raise PermissionError("Capability is not allowed in DIRECT mode.")
+                if (not call.id.strip() or call.id in seen_call_ids
+                        or call.id in batch_ids):
+                    raise ValueError("Invalid or repeated DIRECT tool call identity.")
+                batch_ids.add(call.id)
+            seen_call_ids.update(batch_ids)
             calls_used += len(calls)
 
             async def run(call):
-                if call.name not in allowed_capability_ids:
-                    raise PermissionError(
-                        f"Capability '{call.name}' is not allowed in DIRECT mode."
-                    )
                 result = await self._capability_runtime.execute_capability(
                     capability_id=call.name,
                     arguments=dict(call.arguments),
@@ -128,7 +136,11 @@ class DirectChatRuntime:
                     role="tool",
                     name=call.name,
                     tool_call_id=call.id,
-                    content=jsonable(result.output),
+                    content=(jsonable(result.output) if result.success else {
+                        "error_code": "CAPABILITY_FAILED",
+                        "error_message": "Capability did not complete successfully.",
+                    }),
+                    metadata={"success": result.success},
                 )
 
             if self._policy.allow_parallel_tools:

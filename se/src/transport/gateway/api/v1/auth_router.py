@@ -42,14 +42,47 @@ from ...dependencies import get_config, get_event_bus, get_oauth, get_auth, get_
 router = APIRouter(prefix="/v1/auth", tags=["Authentication"])
 logger = structlog.get_logger(__name__)
 
+
+def _is_personal_single_owner_profile(config: ConfigSchema) -> bool:
+    """Match the complete PS-F01 opt-in loopback signature, not just auth.enable.
+
+    This path cannot modify the protected personal_server.py profile builder.
+    """
+    gw = config.gateway
+    auth = config.auth
+    agent = config.agent
+    return (
+        gw.host == "127.0.0.1"
+        and gw.debug is False
+        and list(gw.allowed_origins) == [
+            f"http://localhost:{gw.port}", f"http://127.0.0.1:{gw.port}",
+        ]
+        and auth.enable is True
+        and auth.allow_guest is False
+        and agent.selection_policy.mode == "LEGACY"
+        and not agent.durable_turn_writer_enabled
+        and not agent.post_audit_lifecycle_enabled
+    )
+
+
+def _require_personal_self_service_disabled(config: ConfigSchema) -> None:
+    if _is_personal_single_owner_profile(config):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Self-service account operations are disabled for personal mode.",
+        )
+
+
 @router.post("/register/initiate")
 async def register_or_resend_otp(
     user_data: UserCreateSchema,
     auth_facade: Authentication = Depends(get_auth),
+    config: ConfigSchema = Depends(get_config),
 ):
     """
     Endpoint xử lý Đăng ký ban đầu VÀ Gửi lại mã OTP (Resend).
     """
+    _require_personal_self_service_disabled(config)
     try:
         result = await auth_facade.initiate_registration(user_data)
         return result
@@ -72,10 +105,12 @@ async def verify_otp_and_complete(
     response: Response,
     guest_identity: Identity | None = Depends(get_optional_identity),
     auth_facade: Authentication = Depends(get_auth),
+    config: ConfigSchema = Depends(get_config),
 ):
     """
     Endpoint nhận OTP từ Client để xác thực hoàn tất đăng ký.
     """
+    _require_personal_self_service_disabled(config)
     try:
         if guest_identity and guest_identity.auth_type == "guest":
             tokens = await auth_facade.confirm_registration(
@@ -96,7 +131,9 @@ async def verify_otp_and_complete(
 async def initiate_password_reset(
     payload: PasswordResetRequestSchema,
     auth_facade: Authentication = Depends(get_auth),
+    config: ConfigSchema = Depends(get_config),
 ):
+    _require_personal_self_service_disabled(config)
     try:
         return await auth_facade.initiate_password_reset(payload.email)
     except OTPCooldownError as cooldown_err:
@@ -114,7 +151,9 @@ async def initiate_password_reset(
 async def confirm_password_reset(
     payload: PasswordResetConfirmSchema,
     auth_facade: Authentication = Depends(get_auth),
+    config: ConfigSchema = Depends(get_config),
 ):
+    _require_personal_self_service_disabled(config)
     try:
         return await auth_facade.confirm_password_reset(
             payload.email,
@@ -191,10 +230,12 @@ async def oauth_login_redirect(
     provider: str,
     request: Request,
     oauth: OAuth = Depends(get_oauth),
+    config: ConfigSchema = Depends(get_config),
 ):
     """
     Bắt đầu luồng đăng nhập OAuth bằng cách redirect người dùng đến trang của provider.
     """
+    _require_personal_self_service_disabled(config)
     if not oauth or provider not in oauth._clients:
         raise HTTPException(status_code=404, detail=f"OAuth provider '{provider}' not configured.")
 
@@ -214,6 +255,7 @@ async def oauth_callback(
     """
     Xử lý callback từ OAuth provider sau khi người dùng xác thực.
     """
+    _require_personal_self_service_disabled(config)
     oauth_client = oauth.create_client(provider) if oauth else None
     if not oauth_client:
         raise HTTPException(

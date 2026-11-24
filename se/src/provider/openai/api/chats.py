@@ -57,15 +57,15 @@ class OpenAIChats(ChatProvider):
         **kwargs,
     ) -> AsyncGenerator[GatewayStreamChunk, None]:
         prepared_body, names = self._prepare_request_with_names(kwargs.get("body"))
-        response = await self.provider.send(
+        prepared_body["stream"] = True
+        async with self.provider.send_stream(
             client=kwargs.get("http_client"),
             api_type=ApiType.CHAT_COMPLETIONS,
             json=prepared_body,
             timeout=kwargs.get("timeout"),
-        )
-
-        async for chunk in self.response.adapt_chat_stream(
-            response=response,
-            tool_names=names,
-        ):
-            yield chunk
+        ) as response:
+            async for chunk in self.response.adapt_chat_stream(
+                response=response,
+                tool_names=names,
+            ):
+                yield chunk

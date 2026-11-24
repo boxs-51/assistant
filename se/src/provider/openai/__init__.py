@@ -1,4 +1,4 @@
-import asyncio
+from urllib.parse import quote
 from typing import Dict, Any, AsyncGenerator
 
 from ..core import (
@@ -13,6 +13,11 @@ from ...infrastructure.config.schemas import ProviderConfig
 from ...domain.schemas import ModelList, ModelInfo, ContextLimits
 
 from .api.chats import OpenAIChats
+from ..core.interfaces.model import ModelProvider
+from ..core.interfaces.embedding import EmbeddingProvider
+from ..core.embedding_contract import (text_embedding_request, embedding_json,
+    invalid_embedding, normalize_embeddings)
+from ..exceptions import ResponseValidationError
 
 # Mapping model cho OpenAI, có thể mở rộng cho các model fallback
 OPENAI_MODEL_MAP = {
@@ -35,7 +40,7 @@ class OpenAIProvider(BaseProvider):
     def __init__(self, config: ProviderConfig):
         super().__init__(
             provider_name="openai",
-            auth_strategy=BearerToken(api_key=str(config.api_key)),
+            auth_strategy=BearerToken(access_token=config.api_key),
             endpoint_builder=EndpointBuilder(base_url=str(config.base_url)),
             api_mapper=ApiTypeMapper(api_map=OPENAI_API_MAP),
             model_mapper=ModelMapper(model_map=OPENAI_MODEL_MAP),
@@ -49,7 +54,8 @@ class OpenAIProvider(BaseProvider):
         self.config = config
         self.chat = OpenAIChats(provider=self)
         # Runtime model handlers use the canonical provider.models component contract.
-        self.models = self
+        self.models = OpenAIModels(self)
+        self.embeddings = OpenAIEmbeddings(self)
 
     def is_configured(self) -> bool:
         """Kiểm tra xem OpenAI API key đã được cung cấp hay chưa."""
@@ -57,64 +63,83 @@ class OpenAIProvider(BaseProvider):
 
 
 
-    async def models(self, **kwargs) -> ModelList:
-        """Lấy danh sách các model từ OpenAI."""
-        http_client = kwargs.get("http_client")
-        timeout = kwargs.get("timeout")
+    async def moderation(self, **kwargs): raise NotImplementedError
+    async def computer_use(self, **kwargs): raise NotImplementedError
+    async def provider_info(self, **kwargs): raise NotImplementedError
+    async def health(self, **kwargs): raise NotImplementedError
 
-        response = await self.send(
-            client=http_client,
-            method="GET",
-            api_type=ApiType.MODELS,
-            timeout=timeout,
+class OpenAIEmbeddings(EmbeddingProvider):
+    def __init__(self, provider):
+        self.provider = provider
+
+    async def embeddings(self, **kwargs):
+        model, value, count, dimensions = text_embedding_request(kwargs.get("body"))
+        model = self.provider.mapper.translate(model)
+        body = {"model": model, "input": value, "encoding_format": "float"}
+        if dimensions is not None:
+            body["dimensions"] = dimensions
+        response = await self.provider.send(
+            client=kwargs.get("http_client"), api_type=ApiType.EMBEDDINGS,
+            json=body, timeout=kwargs.get("timeout"))
+        raw = embedding_json(response, "openai")
+        if raw.get("model") != model or not isinstance(raw.get("data"), list):
+            raise invalid_embedding("openai")
+        indexed = {}
+        for item in raw["data"]:
+            if not isinstance(item, dict):
+                raise invalid_embedding("openai")
+            index = item.get("index")
+            if type(index) is not int or index in indexed or not 0 <= index < count:
+                raise invalid_embedding("openai")
+            indexed[index] = item.get("embedding")
+        if len(indexed) != count:
+            raise invalid_embedding("openai")
+        usage = raw.get("usage", {})
+        if not isinstance(usage, dict):
+            raise invalid_embedding("openai")
+        return normalize_embeddings([indexed[i] for i in range(count)],
+            provider="openai", model=model, count=count, dimensions=dimensions,
+            prompt_tokens=usage.get("prompt_tokens", 0),
+            total_tokens=usage.get("total_tokens", 0))
+
+
+class OpenAIModels(ModelProvider):
+    """Canonical model component; capability enrichment stays in the manager."""
+
+    def __init__(self, provider):
+        self.provider = provider
+
+    def _map(self, item):
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+            raise ResponseValidationError("Invalid OpenAI model entry.", provider_name="openai")
+        model_id = item["id"]
+        return ModelInfo(
+            id=model_id, display_name=model_id, provider=self.provider.name,
+            family=model_id.split("-")[0], version="v1", description="",
+            limits=ContextLimits(context_window=32768, max_output_tokens=4096),
+            capabilities=set(), owned_by=item.get("owned_by", "openai"),
         )
-        
-        openai_data = response.json()
-        models_list = openai_data.get("data", [])
 
-        async def get_model_info(model_data: Dict[str, Any]) -> ModelInfo | None:
-            model_id = model_data.get("id")
-            if not model_id:
-                return None
-            
-            capabilities_set = await self.capability_manager.get_capabilities_for_model(
-                provider=self, model_name=model_id, http_client=http_client, timeout=timeout
-            )
-            
-            return ModelInfo(
-                id=model_id,
-                display_name=model_id,
-                provider=self.name,
-                family=model_id.split("-")[0] if "-" in model_id else model_id,
-                version="v1",
-                description="",
-                limits=ContextLimits(context_window=32768, max_output_tokens=4096),
-                capabilities=capabilities_set,
-                owned_by=model_data.get("owned_by", "openai"),
-            )
+    async def models(self, **kwargs):
+        response = await self.provider.send(
+            client=kwargs.get("http_client"), method="GET",
+            api_type=ApiType.MODELS, timeout=kwargs.get("timeout"))
+        data = response.json()
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            raise ResponseValidationError("Invalid OpenAI model list.", provider_name="openai")
+        return ModelList(data=[self._map(item) for item in data["data"]])
 
-        tasks = [get_model_info(m) for m in models_list]
-        results = await asyncio.gather(*tasks)
-        
-        return ModelList(data=[info for info in results if info])
+    async def model(self, **kwargs):
+        model_id = kwargs.get("model_id")
+        if (not isinstance(model_id, str) or not model_id
+                or model_id in (".", "..") or "/" in model_id or chr(92) in model_id):
+            raise ValueError("Invalid OpenAI model identifier.")
+        response = await self.provider.send(
+            client=kwargs.get("http_client"), method="GET",
+            api_type="models/" + quote(model_id, safe=""), timeout=kwargs.get("timeout"))
+        result = self._map(response.json())
+        if result.id != model_id:
+            raise ResponseValidationError("OpenAI model identity mismatch.", provider_name="openai")
+        return result
 
-    
-    async def model(self, **kwargs) -> Dict[str, Any]:
-        """Lấy thông tin chi tiết của một model cụ thể từ OpenAI."""
-        model_name = kwargs.get("model_id")
-        # OpenAI API dùng endpoint /v1/models/{model_id}
-        api_type_template = f"models/{model_name}"
-        response = await self.send(client=kwargs.get("http_client"), method="GET", api_type=api_type_template, timeout=kwargs.get("timeout"))
-        return response.json()
-
-
-    async def embeddings(self, **kwargs) -> Dict[str, Any]:
-        """Tạo embeddings cho văn bản bằng API của OpenAI."""
-        prepared_body = self.prepare_request(kwargs.get("body"))
-        response = await self.send(
-            client=kwargs.get("http_client"),
-            api_type=ApiType.EMBEDDINGS,
-            json=prepared_body,
-            timeout=kwargs.get("timeout"),
-        )
-        return response.json()
+    async def model_capabilities(self, **kwargs): raise NotImplementedError

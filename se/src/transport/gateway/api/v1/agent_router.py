@@ -37,6 +37,36 @@ async def list_agents(
     return agents
 
 
+@router.get("/{agent_name}/configuration")
+async def get_personal_agent_configuration(
+    agent_name: str,
+    container: ApplicationContainer = Depends(get_container),
+    identity: Identity = Depends(get_current_identity),
+):
+    """Read the canonical immutable personal definition, not a runtime cache."""
+    if (not getattr(container, "personal_agent_durability", False)
+            or identity.auth_type != "jwt" or not identity.user_id):
+        raise HTTPException(status_code=404, detail="Owner Agent configuration not found.")
+    from .....application.personal_agents import canonical_agent_values
+    try:
+        async with container.uow_factory() as uow:
+            row = await uow.agents.get_personal_agent_configuration(agent_name, identity.user_id)
+            if row is None:
+                raise HTTPException(status_code=404, detail="Owner Agent configuration not found.")
+            body = AgentDefinition.model_validate(row.definition_json)
+            canonical = canonical_agent_values(body, identity.user_id)
+            if any(getattr(row, key) != canonical[key] for key in (
+                "agent_id", "owner_user_id", "definition_json", "canonical_digest", "format_version", "origin"
+            )) or type(row.revision) is not int or row.revision != 1 or row.state not in ("ACTIVE", "REVOKED"):
+                raise RuntimeError("Invalid persisted Owner Agent configuration.")
+            return {"definition": canonical["definition_json"], "revision": row.revision,
+                    "state": row.state, "canonical_digest": row.canonical_digest}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Owner Agent configuration unavailable.") from None
+
+
 @router.get("/{agent_name}", response_model=AgentDefinition)
 async def get_agent(
     agent_name: str,

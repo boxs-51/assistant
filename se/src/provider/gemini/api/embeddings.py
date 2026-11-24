@@ -2,6 +2,7 @@ from typing import Dict, Any
 
 from ...core.provider import BaseProvider, ApiType
 from ...core.interfaces.embedding import EmbeddingProvider
+from ...core.embedding_contract import text_embedding_request
 from ..converters.embeddings.request import RequestEmbeddings 
 from ..converters.embeddings.response import ResponseEmbeddings 
 
@@ -15,13 +16,16 @@ class GeminiEmbeddings(EmbeddingProvider):
 
     async def embeddings(self, **kwargs) -> Dict[str, Any]:
         """Tạo embeddings cho văn bản bằng API của Gemini."""
-        body = kwargs.get("body")
-        body = kwargs.get("body") or {}
-        # Keep the caller-selected Gemini embedding model.  Default to the
-        # currently supported Gemini embedding model used by the live suite.
-        embedding_model = str(body.get("model") or "gemini-embedding-001").replace("models/", "")
-        # Adapt request body
-        adapted_body = self.request.adapt_embeddings_request({"model": embedding_model, **body})
+        model, value, count, dimensions = text_embedding_request(
+            kwargs.get("body"), default_model="gemini-embedding-001")
+        embedding_model = model.removeprefix("models/")
+        if not embedding_model or any(c in embedding_model for c in "/?#" + chr(92)) or embedding_model in (".", ".."):
+            raise ValueError("Invalid Gemini embedding model identifier.")
+        adapted_body = self.request.adapt_embeddings_request(
+            {"model": embedding_model, "input": value})
+        if dimensions is not None:
+            for item in adapted_body.get("requests", [adapted_body]):
+                item["outputDimensionality"] = dimensions
 
         action = "embedContent"
         # Nếu là batch request, action sẽ khác
@@ -39,4 +43,5 @@ class GeminiEmbeddings(EmbeddingProvider):
         return await self.response.adapt_embeddings_response(
             response=response,
             model=embedding_model,
+            count=count, dimensions=dimensions,
         )

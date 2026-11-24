@@ -1,0 +1,71 @@
+{
+  "request": {
+    "model": "mock",
+    "messages": [
+      {
+        "role": "user",
+        "content": "hello"
+      }
+    ],
+    "agent_enabled": false,
+    "config": {
+      "stream": false
+    }
+  },
+  "response": {
+    "id": "direct-red01",
+    "model": "mock",
+    "object": "gateway_response",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Hello from mock"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {},
+    "metadata": {
+      "provider": "mock"
+    }
+  },
+  "chunks": [
+    {
+      "id": "direct-red01",
+      "model": "mock",
+      "object": "gateway_stream_chunk",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "role": "assistant",
+            "content": "Hello "
+          }
+        }
+      ]
+    },
+    {
+      "id": "direct-red01",
+      "model": "mock",
+      "object": "gateway_stream_chunk",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "from mock"
+          },
+          "finish_reason": "stop"
+        }
+      ]
+    }
+  ],
+  "error": {
+    "error": "Provider unavailable",
+    "error_code": "PROVIDER_UNAVAILABLE",
+    "failure_domain": "PROVIDER",
+    "retryable": false,
+    "status_code": 503
+  }
+}

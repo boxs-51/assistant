@@ -28,6 +28,10 @@ class Session(Base):
     attachments: Mapped[List["Attachment"]] = relationship("Attachment", back_populates="session", cascade="all, delete-orphan")
     project: Mapped[Optional["Project"]] = relationship("Project", back_populates="sessions")
 
+# Server-owned origin tag for durable-turn SQL fencing (not an auth token).
+DURABLE_WRITER_MARKER_V1 = "S2_DURABLE_V1"
+
+
 class Message(Base):
     __tablename__ = 'messages'
     __table_args__ = (
@@ -47,6 +51,10 @@ class Message(Base):
     # Zero is reserved for compatibility with direct legacy ORM inserts. The
     # repository allocates canonical conversation messages from one upward.
     sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # NULL preserves unmodified LEGACY writers and historical Message rows.
+    durable_writer_marker: Mapped[Optional[str]] = mapped_column(
+        String(24), nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
     completed_at: Mapped[Optional[datetime]] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
 
@@ -59,4 +67,4 @@ class Message(Base):
     session: Mapped["Session"] = relationship("Session", back_populates="messages")
 
 # Register the additive durable-turn models alongside canonical Session/Message.
-from .turn_receipt import ChatTurnReceipt, ChatTurnOutput  # noqa: E402,F401
+from .turn_receipt import ChatTurnReceipt, ChatTurnOutput, ChatRequestIdempotency, ChatTurnOutbox  # noqa: E402,F401

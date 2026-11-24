@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...interfaces.repository import BaseRepository
 from ...interfaces.database import DatabaseDriver
-from ...models.sql.chat_data.session import Session, Message
+from ...models.sql.chat_data.session import Session, Message, DURABLE_WRITER_MARKER_V1
 from ...models.sql.chat_data.attachment import Attachment
 from ...models.sql.assets import FileReferenceRecord
 
@@ -54,8 +54,13 @@ class SessionRepository(BaseRepository):
         turn_id: Optional[str] = None,
         created_at: Optional[datetime] = None,
         completed_at: Optional[datetime] = None,
+        durable_writer_marker: str | None = None,
     ) -> Message:
         """Thêm một tin nhắn vào session."""
+        # Never reserve a sequence for an invalid origin marker. Only the
+        # server-owned Durable authority may opt in to this argument.
+        if durable_writer_marker not in (None, DURABLE_WRITER_MARKER_V1):
+            raise ValueError("Invalid durable writer marker.")
         sequence_result = await self.session.execute(
             update(Session)
             .where(Session.id == session_id)
@@ -69,6 +74,7 @@ class SessionRepository(BaseRepository):
             content=content,
             turn_id=turn_id or f"legacy_{uuid.uuid4().hex}",
             sequence=sequence,
+            durable_writer_marker=durable_writer_marker,
             created_at=created_at or datetime.now(timezone.utc),
             completed_at=completed_at,
         )
@@ -77,9 +83,19 @@ class SessionRepository(BaseRepository):
         logger.debug("New message added to session", message_id=new_message.id, session_id=session_id)
         return new_message
 
-    async def get_messages_by_session_id(self, session_id: str, limit: int = 100) -> List[Message]:
-        """Lấy lịch sử tin nhắn của một session."""
-        stmt = select(Message).where(Message.session_id == session_id).order_by(Message.sequence.asc()).limit(limit)
+    async def get_messages_by_session_id(
+        self, session_id: str, limit: int = 100, *, after_sequence: int | None = None
+    ) -> List[Message]:
+        """Get bounded canonical history; optional exclusive sequence cursor."""
+        if after_sequence is not None:
+            if type(after_sequence) is not int or after_sequence < 0:
+                raise ValueError("Invalid message sequence cursor.")
+            if type(limit) is not int or not 1 <= limit <= 500:
+                raise ValueError("Cursor history page limit must be 1..500.")
+        stmt = select(Message).where(Message.session_id == session_id)
+        if after_sequence is not None:
+            stmt = stmt.where(Message.sequence > after_sequence)
+        stmt = stmt.order_by(Message.sequence.asc()).limit(limit)
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
@@ -112,11 +128,26 @@ class SessionRepository(BaseRepository):
         await self.session.flush()
         return message
 
-    async def get_by_id(self, session_id: str, options: Optional[List] = None) -> Optional[Session]:
-        """Lấy một session bằng ID, có thể kèm theo các relations."""
+    async def get_by_id(
+        self, session_id: str, options: Optional[List] = None,
+        *, for_update: bool = False,
+    ) -> Optional[Session]:
+        """Get a Session; optionally lock its row before a durable SQL write.
+
+        Default callers keep the existing read-only SELECT behavior.
+        PostgreSQL FOR UPDATE is transaction-scoped; SQLite ignores it.
+        """
         stmt = select(Session).where(Session.id == session_id)
         if options:
             stmt = stmt.options(*options)
+        if for_update:
+            # A prior nonlocking preview may already be present in this
+            # transaction's identity map. Refresh from the row returned by
+            # SELECT FOR UPDATE, never revalidate ownership against a stale
+            # Python ORM instance.
+            stmt = stmt.with_for_update().execution_options(
+                populate_existing=True,
+            )
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 

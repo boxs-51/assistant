@@ -552,6 +552,7 @@ globalThis.Event = class {
 globalThis.alert = () => {};
 
 const prepareCalls = [];
+const prepareRequestIds = new Map();
 const legacyEncodeCalls = [];
 let selectedPaths = ["C:/tmp/ready-a.txt", "C:/tmp/fail-b.txt"];
 
@@ -561,8 +562,9 @@ globalThis.window = {
       async open_file_picker() {
         return selectedPaths;
       },
-      async prepare_files_async(paths) {
+      async prepare_files_async(paths, ids, generation) {
         prepareCalls.push([...paths]);
+        paths.forEach(path => prepareRequestIds.set(path, {request_id: ids[path], auth_generation: generation}));
       },
       async encode_files_async(paths) {
         legacyEncodeCalls.push([...paths]);
@@ -605,10 +607,12 @@ const readyA = {
   mime_type: "text/plain",
 };
 window.onFilePrepareComplete({
+  ...prepareRequestIds.get(selectedPaths[0]),
   path: selectedPaths[0],
   payload: readyA,
 });
 window.onFilePrepareError({
+  ...prepareRequestIds.get(selectedPaths[1]),
   path: selectedPaths[1],
   error: "upload failed",
 });
@@ -665,6 +669,7 @@ const readyB = {
   mime_type: "text/plain",
 };
 window.onFilePrepareComplete({
+  ...prepareRequestIds.get(selectedPaths[1]),
   path: selectedPaths[1],
   payload: readyB,
 });
@@ -702,10 +707,12 @@ const readyC = {
   mime_type: "text/plain",
 };
 window.onFilePrepareComplete({
+  ...prepareRequestIds.get(selectedPaths[0]),
   path: selectedPaths[0],
   payload: readyC,
 });
 window.onFilePrepareError({
+  ...prepareRequestIds.get(selectedPaths[1]),
   path: selectedPaths[1],
   error: "upload failed again",
 });
@@ -740,6 +747,26 @@ assert(
   legacyEncodeCalls.length === 0,
   "ONLINE failure/retry must never invoke legacy encode_files_async fallback",
 );
+
+// Removing and re-adding the same path creates a new preparation identity.
+const samePath = "C:/tmp/reselected.txt";
+fileManager.addFilesToQueue([samePath], inputFrame.updateSendButtonState);
+const oldRequest = prepareRequestIds.get(samePath);
+fileManager.removeFileFromQueue(samePath, inputFrame.updateSendButtonState);
+fileManager.addFilesToQueue([samePath], inputFrame.updateSendButtonState);
+const nextRequest = prepareRequestIds.get(samePath);
+assert(oldRequest.request_id !== nextRequest.request_id, "reselect must renew request ID");
+window.onFilePrepareComplete({...oldRequest, path:samePath, payload:readyA});
+assert(fileManager.hasFilesEncoding(), "stale completion cannot settle new request");
+window.onFilePrepareError({...oldRequest, path:samePath, error:"old error"});
+assert(fileManager.getFailedFilePaths().length===0, "stale error cannot settle new request");
+inputFrame.resetInputForIdentity(true, 1);
+fileManager.addFilesToQueue([samePath], inputFrame.updateSendButtonState);
+const ownerRequest=prepareRequestIds.get(samePath);
+window.onFilePrepareComplete({...nextRequest, path:samePath, payload:readyA});
+assert(fileManager.hasFilesEncoding(), "prior identity completion cannot settle request");
+window.onFilePrepareComplete({...ownerRequest, path:samePath, payload:readyB});
+assert(fileManager.getReadyPayloads()[0].asset_id==="asset-b", "current identity completion accepted");
 
 console.log(JSON.stringify({
   ok: true,

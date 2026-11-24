@@ -100,7 +100,25 @@ def test_postgresql_offline_ddl_has_request_claim_output_fences_and_no_messages_
 def test_migration_is_linear_child_of_reviewed_head(tmp_path, monkeypatch):
     _, config = _config(tmp_path, monkeypatch)
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == [NEW]
+    # 32a remains independently testable after its reviewed linear child 32b.
+    assert scripts.get_heads() == ["33b_personal_skill_publications"]
+    assert scripts.get_revision("33b_personal_skill_publications").down_revision == "33a_personal_agent_definitions"
+    assert scripts.get_revision("33a_personal_agent_definitions").down_revision == "32h_s_freeze04_key_retention"
+    assert scripts.get_revision(
+        "32h_s_freeze04_key_retention"
+    ).down_revision == "32g_s_freeze03_sql_grant_contract"
+    assert scripts.get_revision(
+        "32g_s_freeze03_sql_grant_contract"
+    ).down_revision == "32f_s_freeze02_recovery_binding"
+    assert scripts.get_revision(
+        "32f_s_freeze02_recovery_binding"
+    ).down_revision == "32e_s_freeze01_terminal_states"
+    assert scripts.get_revision(
+        "32e_s_freeze01_terminal_states"
+    ).down_revision == "32d_s2_auth_grant_epoch"
+    assert scripts.get_revision("32d_s2_auth_grant_epoch").down_revision == "32c_s2_chat_lifecycle_source"
+    assert scripts.get_revision("32c_s2_chat_lifecycle_source").down_revision == "32b_s2_mixed_writer_fence"
+    assert scripts.get_revision("32b_s2_mixed_writer_fence").down_revision == NEW
     assert scripts.get_revision(NEW).down_revision == PREV
 
 

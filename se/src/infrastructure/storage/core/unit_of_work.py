@@ -1,4 +1,5 @@
 import structlog
+from sqlalchemy.exc import SQLAlchemyError
 from abc import ABC, abstractmethod
 from typing import List, TYPE_CHECKING
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -88,7 +89,16 @@ class SqlAlchemyUnitOfWork(AbstractUnitOfWork):
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         try:
             if exc_type:
-                logger.error("Transaction failed, rolling back.", exc_info=(exc_type, exc_val, exc_tb))
+                if isinstance(exc_val, SQLAlchemyError):
+                    # SQLAlchemy exception repr/traceback can include raw SQL,
+                    # bound parameters, DSN and credential-bearing values.
+                    logger.error(
+                        "SQL transaction rejected; rolling back",
+                        error_type=type(exc_val).__name__,
+                    )
+                else:
+                    logger.error("Transaction failed, rolling back.",
+                                 error_type=getattr(exc_type, "__name__", "Unknown"))
                 await self.rollback()
         finally:
             if self._session_ctx:

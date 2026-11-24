@@ -10,12 +10,24 @@ from .base import LifecycleState, HealthStatus, RuntimeContext
 logger = structlog.get_logger(__name__)
 
 
+def raise_cleanup_failures(errors: list[BaseException]) -> None:
+    """Keep the original fault observable after attempting every teardown."""
+    if len(errors) == 1:
+        raise errors[0]
+    if errors:
+        raise BaseExceptionGroup("Runtime cleanup failures", errors)
+
+
 class LifecycleManager:
     """Quản lý lifecycle của toàn bộ runtime bằng một RuntimeContext duy nhất."""
 
     def __init__(self, registry: RuntimeRegistry, kernel: Any):
         self.registry = registry
         self.kernel = kernel
+        # Ownership is recorded before invoking hooks: either hook may acquire
+        # an external handle and then fail without advancing public state.
+        self._init_attempted: set[str] = set()
+        self._start_attempted: set[str] = set()
 
     async def initialize_all(self, context: RuntimeContext) -> None:
         runtimes = self.registry.list_all()
@@ -31,6 +43,7 @@ class LifecycleManager:
             if runtime is None:
                 continue
 
+            self._init_attempted.add(r_id)
             await runtime.initialize(context)
             if runtime.state != LifecycleState.INITIALIZED:
                 runtime.state = LifecycleState.INITIALIZED
@@ -48,6 +61,7 @@ class LifecycleManager:
         for r_id in start_order:
             runtime = self.registry.get(r_id)
             if runtime and runtime.state == LifecycleState.INITIALIZED:
+                self._start_attempted.add(r_id)
                 await runtime.start()
                 runtime.state = LifecycleState.RUNNING
                 logger.info(
@@ -58,34 +72,49 @@ class LifecycleManager:
 
     async def stop_all(self) -> None:
         runtimes = self.registry.list_all()
-        stop_order = list(
-            reversed(DependencyResolver.resolve_order(runtimes))
-        )
+        stop_order = list(reversed(DependencyResolver.resolve_order(runtimes)))
+        errors: list[BaseException] = []
 
         for r_id in stop_order:
             runtime = self.registry.get(r_id)
-            if not runtime:
+            if runtime is None or runtime.state == LifecycleState.DISPOSED:
                 continue
 
-            if runtime.state not in (
-                LifecycleState.RUNNING,
-                LifecycleState.STARTED,
-                LifecycleState.PAUSED,
-            ):
-                continue
-
-            runtime.state = LifecycleState.STOPPING
-            try:
-                await runtime.stop()
-            finally:
-                runtime.state = LifecycleState.STOPPED
-                await runtime.dispose()
-
-            logger.info(
-                "Runtime stopped",
-                runtime_id=r_id,
-                state=runtime.state.value,
+            running = runtime.state in (
+                LifecycleState.RUNNING, LifecycleState.STARTED,
+                LifecycleState.PAUSED, LifecycleState.STOPPING,
             )
+            started = running or r_id in self._start_attempted
+            acquired = (
+                started or r_id in self._init_attempted
+                or runtime.state in (
+                    LifecycleState.INITIALIZED, LifecycleState.FAILED,
+                    LifecycleState.STOPPED,
+                )
+            )
+            if not acquired:
+                continue
+
+            if started:
+                runtime.state = LifecycleState.STOPPING
+                try:
+                    await runtime.stop()
+                except BaseException as exc:
+                    errors.append(exc)
+                finally:
+                    runtime.state = LifecycleState.STOPPED
+
+            try:
+                await runtime.dispose()
+            except BaseException as exc:
+                errors.append(exc)
+            else:
+                logger.info(
+                    "Runtime disposed", runtime_id=r_id,
+                    state=runtime.state.value,
+                )
+
+        raise_cleanup_failures(errors)
 
 
 class HealthMonitor:

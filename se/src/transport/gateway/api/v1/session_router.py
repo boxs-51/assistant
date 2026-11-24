@@ -1,3 +1,5 @@
+from pydantic import BaseModel, Field
+from .....context.compaction import ContextWindowExceeded, ContextLimitsUnavailable
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from datetime import datetime, timezone
 import uuid
@@ -19,14 +21,23 @@ from ...dependencies import get_container
 
 router = APIRouter(prefix="/v1/sessions", tags=["Sessions"])
 
-async def _owned_session(container, session_id, identity):
+class SessionSummaryRequest(BaseModel):
+    model: str | None = Field(default=None, max_length=200)
+
+async def _owned_session(container, session_id, identity, *, after_sequence=None, limit=100):
     async with container.uow_factory() as uow:
         session = await uow.sessions.get_by_id(session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="Session not found.")
         if session.user_id != identity.user_id:
             raise HTTPException(status_code=403, detail="Session access denied.")
-        return session, await uow.sessions.get_messages_by_session_id(session_id)
+        if after_sequence is None and limit == 100:
+            messages = await uow.sessions.get_messages_by_session_id(session_id)
+        else:
+            messages = await uow.sessions.get_messages_by_session_id(
+                session_id, limit=limit, after_sequence=after_sequence,
+            )
+        return session, messages
 
 def _message(item):
     return {
@@ -64,9 +75,67 @@ async def get_session(session_id: str, identity: Identity = Depends(get_current_
     return {"session_id": session.id, "user_id": session.user_id, "organization_id": session.organization_id, "status": session.status, "title": session.title, "created_at": session.created_at, "updated_at": session.updated_at, "messages": [_message(item) for item in messages]}
 
 @router.get("/{session_id}/messages")
-async def list_session_messages(session_id: str, identity: Identity = Depends(get_current_identity), container: ApplicationContainer = Depends(get_container)):
-    _, messages = await _owned_session(container, session_id, identity)
+async def list_session_messages(
+    session_id: str,
+    identity: Identity = Depends(get_current_identity),
+    container: ApplicationContainer = Depends(get_container),
+    after_sequence: int | None = None,
+    limit: int = 100,
+):
+    # Retain Owner-first authorization; cursor is an exclusive SQL sequence.
+    if (after_sequence is not None and
+            (type(after_sequence) is not int or after_sequence < 0)):
+        raise HTTPException(status_code=422, detail="Invalid history cursor.")
+    if type(limit) is not int or not 1 <= limit <= 500:
+        raise HTTPException(status_code=422, detail="Invalid history limit.")
+    _, messages = await _owned_session(
+        container, session_id, identity, after_sequence=after_sequence, limit=limit,
+    )
     return [_message(item) for item in messages]
+
+
+@router.get("/{session_id}/summary")
+async def read_session_summary(
+    session_id: str,
+    identity: Identity = Depends(get_current_identity),
+    container: ApplicationContainer = Depends(get_container),
+):
+    engine = getattr(getattr(container, "context_runtime", None), "context_engine", None)
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Summary service unavailable.")
+    try:
+        return await engine.read_session_summary(session_id, identity)
+    except PermissionError:
+        raise HTTPException(status_code=404, detail="Session not found.") from None
+
+
+@router.post("/{session_id}/summary")
+async def summarize_owned_session(
+    session_id: str,
+    body: SessionSummaryRequest,
+    identity: Identity = Depends(get_current_identity),
+    container: ApplicationContainer = Depends(get_container),
+):
+    """Owner-authorized, explicit on-demand summary. No implicit Memory promotion."""
+    engine = getattr(getattr(container, "context_runtime", None), "context_engine", None)
+    provider = getattr(getattr(container, "provider_runtime", None), "chat_handler", None)
+    if engine is None or provider is None:
+        raise HTTPException(status_code=503, detail="Summary service unavailable.")
+    requested_model = body.model or container.config.provider.summary_model
+    try:
+        result = await engine.summarize_session(
+            session_id, provider, container.http_client,
+            identity=identity, model=requested_model,
+        )
+    except PermissionError:
+        raise HTTPException(status_code=404, detail="Session not found.") from None
+    except (ContextWindowExceeded, ContextLimitsUnavailable):
+        raise HTTPException(status_code=413, detail="Summary exceeds model context.") from None
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid summary source or model.") from None
+    except RuntimeError:
+        raise HTTPException(status_code=409, detail="Session changed during summary.") from None
+    return result if result is not None else {"status": "NO_MESSAGES"}
 
 
 @router.post(

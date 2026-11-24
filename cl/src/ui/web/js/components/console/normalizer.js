@@ -166,7 +166,35 @@ export function normalizeToContentParts(data) {
     });
   }
   
-  const innerData = data.data?.response?.choices[0]?.message;
+  // The server's existing stream metadata carries canonical media, never
+  // a raw provider attachment. Text metadata mirrors delta.content except
+  // for a complete post-commit structured projection.
+  const mediaTypes = new Set(['image', 'audio', 'video', 'file']);
+  const streamParts = payload.metadata?.content_parts;
+  if (Array.isArray(streamParts) && streamParts.some(p => mediaTypes.has(p?.type))) {
+    const valid = streamParts.every(p => {
+      if (!p || typeof p !== 'object') return false;
+      if (!mediaTypes.has(p.type)) return ['text', 'thinking', 'url'].includes(p.type);
+      const a = p.data?.attachment || (p.type === 'file' ? p.data : null);
+      return a?.source === 'asset' && typeof a.asset_id === 'string' && !!a.asset_id &&
+        a.uri === 'asset://' + a.asset_id &&
+        !a.base64_data && !a.bytes_data && !a.provider_file_id;
+    });
+    if (valid) {
+      const normalized = streamParts.map(p => processContentPart(
+        p.type === 'file' && !p.data?.attachment
+          ? {...p, data: {attachment: p.data}} : p, payload.metadata
+      )).filter(Boolean);
+      const delta = payload.choices?.[0]?.delta?.content || '';
+      const mirrored = normalized.filter(p => p.type === 'text').map(p => p.text).join('');
+      if (!delta || !mirrored || delta === mirrored) {
+        if (delta && !mirrored) parts.push({type: 'text', text: delta});
+        parts.push(...normalized);
+      }
+    }
+  }
+
+  const innerData = data.data?.response?.choices?.[0]?.message;
   if (innerData) {
     if (Array.isArray(innerData.content)) {
       innerData.content.forEach(item => {
