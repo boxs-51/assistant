@@ -1,0 +1,12 @@
+# P1-06 multimodal persistence and Client streaming
+2026-11-24 +07; Owner approved P1-06; HEAD dc123e92e7c3c925448ff4fad0eac225ded855a3; ENFORCED OFF / RELEASE HOLD.
+Baseline P1-06B 8 FAIL/3 PASS; first fixed 11 PASS. Four approved production paths only, plus focused tests/checkpoint.
+Workflow DIRECT media-bearing response uses private chat.command.persist_structured_direct, not public completion. Session uses existing CanonicalMessageService, commits ordered content and MESSAGE_CONTENT edges, emits committed SQL record.content in existing metadata.content_parts, then terminal. Legacy Agent-to-DIRECT fallback emits raw completion only after commit, failure otherwise. Native media assembly validates source/ID/URI, excludes raw transport, avoids mirrored text duplication; owner and READY checked by existing service. Existing epoch, abort and SQL retry semantics retained. Client renders ordered canonical parts on each media chunk, flushes prior text, deduplicates scoped terminal identity; no raw transport fetch.
+Final 17 suites 151 PASS 11.27s exit0. Actual Gateway SSE generator, EventBus/Dispatcher, isolated SQLite readback and same-turn asset edge before public frame and DONE. F4/F7-P1/S/T, durable runtime, abort/commit/terminal, Client F6, identity, recovery and store regressions. git diff --check exit0 (CRLF warnings), index empty, HEAD unchanged. No real Owner DB/provider/browser, migration, stage, commit, merge, push or deploy.
+Residual: native producer public media emission remains CAS-only rather than SQL message-commit fenced; native foreign/raw tests prove SQL rejection, not prior SSE suppression. Advanced Agent final-message projection remains outside scope. Native public chunk order preserved, not all original provider ordering. No new ingest/GC/replay authority. SCOPED GREEN; next Agent Tool Result and final response persistence audit.
+- se/src/runtimes/workflow/runtime.py: 6793cf0698d192a1407c05edb8fe0b5397f74f9c1993b2edd55413ac13ced333
+- se/src/runtimes/session/runtime.py: 2afc48bb63415364cbe55ddf27721e3d6b0a31e384b22d2a5efd94d8184a24de
+- cl/src/ui/web/js/components/console/normalizer.js: fb4514e6af86b0f0c7c64b758460c75e53dbb4a328ec2c195cd34cf8ace65a37
+- cl/src/ui/web/js/components/console/streamHandler.js: a0d3e1f9b5c0f16469d030e6c494d476329fab93ef9adad01d721b26af9403e0
+- se/tests/transport/test_ps_p1_multimodal_persistence_red.py: 9961866fe972c9a27727a4ea1c5c12c7d50c877cc6d77c3b65ce30f71b3f0b42
+- cl/tests/test_ps_p1_multimodal_stream_red.py: 3462219fcf83d5d6e90da9eb67750b1a39453266f778c6d13883bed331430d64

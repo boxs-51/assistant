@@ -1,0 +1,37 @@
+# PS-COMPLETE-V1: Personal AI Server roadmap
+Version 1.0 | 2026-11-24 (+07) | ACTIVE priority / RELEASE HOLD
+Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
+[Owner goal](PROJECT_PERSONAL_SERVER_FIRST_20261119.md) | [PS-00 baseline](PS_COMPLETE_V1_PS00_BASELINE_20261124.md)
+
+## Goal ledger
+- R01: Single Owner boot/login/shutdown and usable Client.
+- R02: Real Provider chat, stream/history/recovery.
+- R03: Agent version/disable and Task run/cancel/recovery.
+- R04: Tool/Skill/MCP/HITL with correct authority/result.
+- R05: Canonical SQL/CAS persistence and restore.
+- R06: Context/Memory provenance, selection and correction.
+- R07: Exact candidate regression, real E2E, independent review.
+- R08: Local commit, checkpoint and clean worktree per slice.
+Product remains PARTIAL; no release certification.
+
+## Sequence and acceptance
+| Stage | Work | Exit evidence |
+|---|---|---|
+| PS-00 | Custody, manifest, docs, authority | Exact local commits, clean status |
+| PS-01 | P1-08C B, admission, versioning, disable, lifecycle, cancel/retry, recovery, budget | 13 RED fixed, 5 controls retained, signed HTTP and revoke race |
+| PS-02 | Embedding cleanup, provider contracts, deadline, G0-G6, Ollama/Gemini/OpenAI, usage | Supported real capabilities, safe failure/egress |
+| PS-03 | Context window, compaction, summary, provenance, memory retrieval/correction/selection | Transcript retained; explicit authorization |
+| PS-04 | Capability/Tool/MCP/Skill/HITL, result/replay/budget | Actual multi-step task, approve/deny, no duplicate effects |
+| PS-05 | Migration, turn/Task/CAS, multimodal, commit/SSE, backup/restore | Exact SQL/CAS edges and restored bytes |
+| PS-06 | Auth/chat, Agent Studio, Task/Skill/Tool/Memory/Asset/Provider UI, diagnostics | Physical Client workflows |
+| PS-07 | Full regression, architecture/security, TCP/WS/provider/restart/backup, review | Exact candidate and explicit release gate |
+
+Dependency order PS-00 -> 01 -> 02 -> 03 -> 04 -> 05 -> 06 -> 07; safe read-only discovery may parallelize. SQLite personal first, retain PostgreSQL and Legacy compatibility. Reuse existing UoW, policies and runtimes. No broad rewrite.
+
+## Next: PS-01.01 P1-08C Phase B
+Trace all Task callers, reuse history predicates, distinguish raw internal lookup, Owner-scoped read and transactional mutation authority. Confirm production scope; RED-first, signed isolated HTTP, revoke race and regression. Historical A01-A10: 13 FAIL/5 PASS.
+
+## Per-slice protocol
+Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
+
+Deferred: multi-tenant, distributed workers, AIC/AAT/TBO expansion, marketplace, game expansion, HMAC-v2/KMS activation, broad PG multiworker, AOS-2 rewrite, UI framework replacement. Preserve safeguards.

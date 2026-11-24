@@ -3,6 +3,9 @@
 **Status:** CURRENT DOCUMENTATION STANDARD
 **Repository:** `boxs-51/assistant`
 
+## Active personal-server track
+[Roadmap](current/PS_COMPLETE_V1_ROADMAP_20261124.md) | [PS-00 custody](current/PS_COMPLETE_V1_PS00_BASELINE_20261124.md) | [work ledger](../../CHECK_POINT_ACTION.md). Local commits per slice; historical R14 evidence retains its pins.
+
 ## Source-of-truth order
 1. User's current task and explicit approval.
 2. Exact checked-out Git state and current source/configuration/tests.

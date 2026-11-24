@@ -3,11 +3,14 @@
 | Field | Value |
 | --- | --- |
 | Document ID | DOC-INDEX-001 |
-| Version / snapshot | 1.7 / 2026-11-16 (checkpoint navigation and scoped project readiness audit; AOS-2 design history retained) |
+| Version / snapshot | 1.8 / 2026-11-24 (personal-server roadmap and custody navigation) |
 | Status | **Documentation navigation only** — not an authority override |
-| Source | **checked-out local `main` = `origin/main` @ `858004fae17732f3b388383c28146c12b36ecdb9`**, verified after `git pull --ff-only origin main` on 2026-10-29; original `97290977` is historical pre-pull audit baseline only. This index remains uncommitted draft metadata, not a release attestation |
+| Source | Current personal source custody: 300ce84f875976ffa8c1528858efe01e08159f06; earlier main audit 858004fa is historical, not release evidence. |
 | Scope | Project-wide document routing, status classification and archival decisions |
 | Owner | Project documentation coordination; approval remains with each subsystem owner |
+
+## Active personal-server track
+[Roadmap](checkpoints/current/PS_COMPLETE_V1_ROADMAP_20261124.md) | [PS-00 custody](checkpoints/current/PS_COMPLETE_V1_PS00_BASELINE_20261124.md) | [work ledger](../CHECK_POINT_ACTION.md). Prior R14 evidence remains historical.
 
 ## How to choose the right document
 

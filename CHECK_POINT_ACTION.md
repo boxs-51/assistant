@@ -1,5 +1,31 @@
 # CHECK_POINT_ACTION — assistant Project Work Ledger
 
+Current track: Personal AI Server / PS-COMPLETE-V1.
+Updated 2026-11-24 (+07).
+Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
+Branch: feature/mod01-s2-server-default-red-first.
+Status: PS-00 custody / personal product PARTIAL / RELEASE HOLD / ENFORCED OFF constraint.
+
+## Current entry points
+- [Active roadmap and Goal Ledger](docs/checkpoints/current/PS_COMPLETE_V1_ROADMAP_20261124.md)
+- [PS-00 baseline](docs/checkpoints/current/PS_COMPLETE_V1_PS00_BASELINE_20261124.md)
+- [Owner objective](docs/checkpoints/current/PROJECT_PERSONAL_SERVER_FIRST_20261119.md)
+- [P1-08C Phase A RED](docs/checkpoints/current/PS_P1_08C_A_TASK_AUTHORITY_RED_20261124.md)
+
+## Current handoff
+PS-00: source custody committed; documentation reconciliation and final Git readback.
+PS-01.01: P1-08C Phase B; historical 13 FAIL/5 PASS. Trace authority, scope design, fix after applicable approval, verify tests.
+PS-01.02 onward: Agent lifecycle, Provider, Context/Memory, Capability, Storage, Client, integration.
+
+Every work slice: inspect current source/authority, trace root cause, test, record exact evidence and gaps, update checkpoint, commit explicit paths locally, verify clean status. WIP is not release. No push/merge/deploy or ENFORCED activation implicit.
+
+---
+
+## Historical ledger (2026-11-17 and earlier)
+The original ledger below is retained for provenance, not current priorities or authority.
+
+# CHECK_POINT_ACTION — assistant Project Work Ledger
+
 **Document role:** current local work ledger and handoff, not a release/Owner authority override.
 **Repository:** boxs-51/assistant
 **Historical source baseline:** main @ 858004fae17732f3b388383c28146c12b36ecdb9.
@@ -45,7 +71,7 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | R14-PG01-IA | Independent audit of 2f43e0f3 | SCOPED_PASS_WITH_LIMITS | Redacted PG receipt SHA verified, 6 SQL selectors PASS; fresh separate HITL/K1/K2 3 PASS, R7-J 1 PASS but in-process restart only |
 | R14-COMP-02 | Composed SQL process restart + Agent HITL + K1/K2 | A1_REAL_PROCESS_SQL_PASS / A2_B_C_HOLD | Code commit 3878ab6d; real Windows S1/S2 PID + PostgreSQL durable state PASS, exact-SHA rerun 2/2 PASS in 13.90s; R7-J SQLite 1 PASS; runtime unchanged |
 | R14-COMP02-IA | Independent Phase A audit of 3878ab6d + 3f3fce26 | A1_SCOPED_PASS / P1_CLEANUP_HOLD / A2_BLOCKED | Fresh PostgreSQL 2 PASS in 36.63s; PID/claim SQL receipt SHA verified; simulated server.wait timeout bypasses launcher cleanup; early launcher exit branch unguarded |
-| R14-COMP02-P1-FIX | RED-first cleanup repair for Windows server/launcher PIDs | P1_TEST_GREEN / EXACT_SHA_ACCEPTANCE_PENDING / A2_NOT_OPENED | New Job Object ownership assigned before launch; 7 Win32 fault tests PASS, real PG Phase A 2 PASS, R7-J 1 PASS; runtime untouched |
+| R14-COMP02-P1-FIX | RED-first cleanup repair for Windows server/launcher PIDs | EXACT_SHA_TEST_GREEN / INDEPENDENT_REVIEW_PENDING / A2_NOT_OPENED | Commit f3a0fee5: Job Object ownership; 7 Windows fault PASS, real PostgreSQL 2 PASS/0 SKIP in 13.00s; PostgreSQL stop/port readback PASS; runtime unchanged |
 
 ## 4. History (non-destructive)
 
@@ -69,12 +95,13 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 | 2026-11-17 | COMP02 Phase A exact-commit rerun and cleanup | After commit 3878ab6d, fresh PG cluster 2 PASS in 13.90s, 0 SKIP; server stop readback and port free; temporary 48.6 MiB DB removed, sanitized receipt SHA-pinned |
 | 2026-11-17 | Independent audit of COMP02 Phase A PID / SQL / cleanup | New clean PG 2 PASS in 36.63s and stop/port readback PASS. Fault-injected server.wait timeout bypassed launcher cleanup; early launcher-exit skipped subtree cleanup. Report P1 HOLD before A2, no runtime fix |
 | 2026-11-17 | COMP02 Windows Job cleanup RED to GREEN | Suspended launcher assigned to kill-on-close Job before resume; 7 fault tests PASS, real PostgreSQL 2 PASS in 15.74s, R7-J SQLite 1 PASS; server stop and port readback PASS; no runtime source changed |
+| 2026-11-17 | COMP02 P1 cleanup exact commit verification | Test helper commit f3a0fee5, 7 Win32 fault PASS, fresh PostgreSQL E2E 2 PASS in 13.00s; exit 0, stop readback and port free; 48.6 MiB DB removed, sanitized SHA evidence |
 
 ## 5. Next handoff and gates
 
 **Documentation cleanup evidence:** separate isolated-index commits: `220638da2e222a8588f4cd4739f7316ea28c97e3` (checkpoint) and `ab3d3ca2ab44aef77afa02d819591f4fe1dd328d` (previous documents). Historical inventory is pinned to `858004fa`; documentation commits do not re-certify R14. Main status was confirmed clean before branching.
 
-1. **P1 CLEANUP REVIEW GATE:** R14-COMP02-P1-FIX now has RED-to-GREEN fault injection and live PG proof. Obtain exact committed-SHA acceptance + independent verification of Job cleanup, then consider A2. A2 remains NOT_OPENED.
+1. **P1 CLEANUP REVIEW GATE:** R14-COMP02-P1-FIX exact committed-SHA fault and PostgreSQL tests PASS. Conduct independent audit of owned Windows Job lifecycle and error-path cleanup, then consider A2. A2 remains NOT_OPENED.
 2. **P1:** Revalidate #409 through full SQLite race matrix plus PostgreSQL Task/ResumeClaim parity, negative rollback and multiworker race evidence.
 3. **P1:** Compose real server SQL restart + Agent HITL + K1/K2, prove safety and run Linux/Windows Architecture at exact approved HEAD.
 4. **P1:** Independent review of current source/code/test/security evidence; record Owner decisions for production implementation and integration.
@@ -102,4 +129,4 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - [R14-COMP-02 RED-first Windows Job cleanup P1 remediation](docs/checkpoints/current/AE_R14_COMP02_PHASEA_CLEANUP_P1_RED_GREEN_20261117.md)
 - Read-only environment preflight: tools/r14_pg01_preflight.py (project venv, --strict).
 
-**Last change:** 2026-11-17; Windows Job Object cleanup P1 fixes GREEN in test harness; exact-SHA check pending, no A2, Main unchanged.
+**Last change:** 2026-11-17; Windows Job Object cleanup P1 exact-SHA tests PASS; independent review pending, no A2, Main unchanged.
