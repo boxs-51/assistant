@@ -49,21 +49,25 @@ async def embeddings_proxy(
     event_bus.subscribe("provider.embeddings.responded", _on_responded)
     event_bus.subscribe("provider.failed", _on_failure)
 
-    # Phát Event yêu cầu Runtime thực thi Embeddings
-    await event_bus.publish(BaseEvent(
-        event_name="provider.embeddings.execute",
-        session_id=session_id,
-        payload={
-            "request_body": body,
-            "identity": identity.model_dump(mode="json"),
-        }
-    ))
-
     try:
-        response_data = await asyncio.wait_for(future, timeout=config.provider.timeout)
-        return JSONResponse(content=response_data)
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Embeddings request timed out.")
+        # Phát Event yêu cầu Runtime thực thi Embeddings
+        await event_bus.publish(BaseEvent(
+            event_name="provider.embeddings.execute",
+            session_id=session_id,
+            payload={
+                "request_body": body,
+                "identity": identity.model_dump(mode="json"),
+            }
+        ))
+        try:
+            response_data = await asyncio.wait_for(future, timeout=config.provider.timeout)
+            return JSONResponse(content=response_data)
+        except asyncio.TimeoutError:
+            raise HTTPException(status_code=504, detail="Embeddings request timed out.")
     finally:
         event_bus.unsubscribe("provider.embeddings.responded", _on_responded)
         event_bus.unsubscribe("provider.failed", _on_failure)
+        if not future.done():
+            future.cancel()
+        elif not future.cancelled():
+            future.exception()  # Observe a reply failure even if publication failed.
