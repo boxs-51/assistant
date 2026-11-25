@@ -1,5 +1,5 @@
 """Owner-authored executable Agent definitions; not trusted manifests."""
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, JSON, String, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 from ..base import Base
 
@@ -20,4 +20,18 @@ class PersonalAgentDefinitionRecord(Base):
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="ACTIVE")
     origin: Mapped[str] = mapped_column(String(16), nullable=False, default="HTTP_CALLER")
     created_at = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class PersonalAgentSelectionRecord(Base):
+    """Owner-local selection; never rewrites physical Agent definitions."""
+    __tablename__ = "personal_agent_selections"
+    __table_args__ = (
+        CheckConstraint("revision > 0", name="ck_personal_agent_selection_revision"),
+    )
+    owner_user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    selection_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("personal_agent_definitions.agent_id"), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
     updated_at = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

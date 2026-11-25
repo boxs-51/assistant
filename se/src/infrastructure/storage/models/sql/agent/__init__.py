@@ -1,4 +1,4 @@
-from .definition import PersonalAgentDefinitionRecord
+from .definition import PersonalAgentDefinitionRecord, PersonalAgentSelectionRecord
 from .execution import AgentExecutionRecord
 from .iteration import AgentIterationRecord
 from .tool_call import AgentToolCallRecord
@@ -28,6 +28,7 @@ from .transcript_representation import (
 
 __all__ = [
     "PersonalAgentDefinitionRecord",
+    "PersonalAgentSelectionRecord",
     "AgentExecutionRecord",
     "AgentIterationRecord",
     "AgentToolCallRecord",

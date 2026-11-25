@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from .....application.container import ApplicationContainer
-from .....domain.schemas.agent import AgentDefinition, AgentRegistrationResponse
+from .....domain.schemas.agent import AgentDefinition, AgentRegistrationResponse, AgentSelectionUpdate
 from .....domain.schemas.identity import Identity
 from ...authentication.dependency import get_current_identity
 from ...dependencies import get_container
@@ -47,18 +47,13 @@ async def get_personal_agent_configuration(
     if (not getattr(container, "personal_agent_durability", False)
             or identity.auth_type != "jwt" or not identity.user_id):
         raise HTTPException(status_code=404, detail="Owner Agent configuration not found.")
-    from .....application.personal_agents import canonical_agent_values
+    from .....application.personal_agents import validate_owner_agent_configuration
     try:
         async with container.uow_factory() as uow:
             row = await uow.agents.get_personal_agent_configuration(agent_name, identity.user_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="Owner Agent configuration not found.")
-            body = AgentDefinition.model_validate(row.definition_json)
-            canonical = canonical_agent_values(body, identity.user_id)
-            if any(getattr(row, key) != canonical[key] for key in (
-                "agent_id", "owner_user_id", "definition_json", "canonical_digest", "format_version", "origin"
-            )) or type(row.revision) is not int or row.revision != 1 or row.state not in ("ACTIVE", "REVOKED"):
-                raise RuntimeError("Invalid persisted Owner Agent configuration.")
+            canonical = validate_owner_agent_configuration(row, identity.user_id)
             return {"definition": canonical["definition_json"], "revision": row.revision,
                     "state": row.state, "canonical_digest": row.canonical_digest}
     except HTTPException:
@@ -109,3 +104,68 @@ async def register_agent(
         name=agent_definition.name,
         message=f"Agent '{agent_definition.name}' has been registered successfully.",
     )
+
+
+def _require_selection_owner(container, identity, selection_id):
+    if (not getattr(container, "personal_agent_durability", False)
+            or identity.auth_type != "jwt" or not identity.user_id):
+        raise HTTPException(status_code=404, detail="Owner Agent selection not found.")
+    if not selection_id or len(selection_id) > 255 or selection_id.strip() != selection_id:
+        raise HTTPException(status_code=422, detail="Invalid Agent selection identifier.")
+
+
+def _selection_payload(record, identity):
+    from .....application.personal_agents import validate_owner_agent_configuration
+    row, target = record
+    canonical = validate_owner_agent_configuration(target, identity.user_id)
+    if (row.owner_user_id != identity.user_id or row.agent_id != canonical["agent_id"]
+            or target.state != "ACTIVE" or type(row.revision) is not int or row.revision < 1
+            or type(row.enabled) is not bool):
+        raise RuntimeError("Invalid persisted Owner Agent selection.")
+    return {"selection_id": row.selection_id, "agent_id": row.agent_id,
+            "revision": row.revision, "enabled": row.enabled,
+            "canonical_digest": canonical["canonical_digest"]}
+
+
+@router.get("/selections/{selection_id}/current")
+async def get_personal_agent_selection(
+    selection_id: str,
+    container: ApplicationContainer = Depends(get_container),
+    identity: Identity = Depends(get_current_identity),
+):
+    _require_selection_owner(container, identity, selection_id)
+    try:
+        async with container.uow_factory() as uow:
+            record = await uow.agents.get_personal_agent_selection(identity.user_id, selection_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail="Owner Agent selection not found.")
+            return _selection_payload(record, identity)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Owner Agent selection unavailable.") from None
+
+
+@router.put("/selections/{selection_id}/current")
+async def put_personal_agent_selection(
+    selection_id: str,
+    body: AgentSelectionUpdate,
+    container: ApplicationContainer = Depends(get_container),
+    identity: Identity = Depends(get_current_identity),
+):
+    _require_selection_owner(container, identity, selection_id)
+    try:
+        async with container.uow_factory() as uow:
+            record = await uow.agents.put_personal_agent_selection(
+                identity.user_id, selection_id, agent_id=body.agent_id,
+                expected_revision=body.expected_revision, enabled=body.enabled,
+            )
+            result = _selection_payload(record, identity)
+            await uow.commit()
+            return result
+    except PermissionError:
+        raise HTTPException(status_code=404, detail="Owner Agent selection target not found.") from None
+    except ValueError:
+        raise HTTPException(status_code=409, detail="Agent selection revision conflict.") from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="Owner Agent selection unavailable.") from None

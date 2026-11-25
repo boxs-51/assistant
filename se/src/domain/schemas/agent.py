@@ -33,3 +33,9 @@ class AgentRegistrationResponse(GatewayBaseModel):
     status: str = "success"
     name: str
     message: str
+
+
+class AgentSelectionUpdate(GatewayBaseModel):
+    agent_id: str = Field(min_length=1, max_length=255, strict=True)
+    expected_revision: int = Field(ge=0, le=2147483646, strict=True)
+    enabled: bool = Field(default=True, strict=True)

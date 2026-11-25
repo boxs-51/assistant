@@ -29,6 +29,22 @@ def canonical_agent_values(agent: AgentDefinition, owner: str) -> dict:
                 revision=1, state="ACTIVE", origin="HTTP_CALLER")
 
 
+def validate_owner_agent_configuration(row, owner: str):
+    """Validate immutable physical definition without interpreting selection state."""
+    try:
+        body = AgentDefinition.model_validate(row.definition_json)
+        canonical = canonical_agent_values(body, owner)
+        keys = ("agent_id", "owner_user_id", "definition_json",
+                "canonical_digest", "format_version", "origin")
+        if (any(getattr(row, key) != canonical[key] for key in keys)
+                or type(row.revision) is not int or row.revision != 1
+                or row.state not in ("ACTIVE", "REVOKED")):
+            raise ValueError("Invalid persisted definition.")
+    except Exception:
+        raise RuntimeError("Invalid persisted Owner Agent configuration.") from None
+    return canonical
+
+
 def owner_agent_definition(body: AgentDefinition, owner: str) -> CapabilityDefinition:
     return CapabilityDefinition(
         id=body.name, name=body.name, description=body.goal, input_schema={"type": "object"},
