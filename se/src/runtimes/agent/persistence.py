@@ -3795,6 +3795,10 @@ class DurableAgentStore:
             await uow.commit()
             return record
 
+    async def load_owned_task_execution(self, execution_id: str, owner_user_id: str):
+        async with self.uow_factory() as uow:
+            return await uow.agents.get_owned_task_execution(execution_id, owner_user_id)
+
     async def load_iteration(self, execution_id: str, *, iteration_id: str | None = None, iteration_number: int | None = None):
         async with self.uow_factory() as uow:
             if iteration_id is not None:

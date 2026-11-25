@@ -456,8 +456,13 @@ async def get_agent_execution(
     identity: Identity = Depends(get_current_identity),
 ):
     try:
+        if getattr(coordinator, "personal_agent_admission", False) is True:
+            return await coordinator.get_execution_readback(execution_id, identity)
         return coordinator.get_execution(execution_id, identity)
     except Exception as error:
+        if (getattr(coordinator, "personal_agent_admission", False) is True
+                and not isinstance(error, PermissionError)):
+            raise HTTPException(status_code=503, detail="Agent execution readback unavailable.") from None
         raise map_error(error) from error
 
 

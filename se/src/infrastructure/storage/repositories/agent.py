@@ -1114,6 +1114,16 @@ class AgentRepository(BaseRepository):
         )
         return result.scalar_one_or_none()
 
+    async def get_owned_task_execution(self, execution_id: str, owner_user_id: str):
+        """Task-backed execution readback shares the current Task/Session Owner gate."""
+        execution = AgentExecutionRecord
+        task = AgentTaskRecord
+        statement = select(execution).join(task, and_(
+            execution.task_id == task.id, execution.session_id == task.session_id))
+        result = await self.session.execute(
+            self._owned_task_query(statement, owner_user_id).where(execution.id == execution_id))
+        return result.scalar_one_or_none()
+
     async def get_execution_for_update(self, execution_id: str):
         result = await self.session.execute(
             select(AgentExecutionRecord)

@@ -1044,3 +1044,22 @@ class MultiAgentCoordinator:
             raise LookupError("Agent execution not found.")
         self._require_session(execution.session_id, identity)
         return execution
+
+
+    async def get_execution_readback(self, execution_id: str, identity: Identity) -> AgentExecution:
+        if not self.personal_agent_admission:
+            return self.get_execution(execution_id, identity)
+        self._require_owner_jwt(identity)
+        if self.durable_store is None:
+            raise RuntimeError("Durable execution readback unavailable.")
+        row = await self.durable_store.load_owned_task_execution(execution_id, identity.user_id)
+        if row is None:
+            raise PermissionError("Agent execution access denied.")
+        # Project only the public execution schema, never raw inference/context/transcript.
+        values = {key: getattr(row, key) for key in AgentExecution.model_fields
+                  if key not in ("execution_id", "created_at", "updated_at")}
+        return AgentExecution.model_validate({
+            **values, "execution_id": row.id,
+            "created_at": self._record_timestamp(row.created_at, 0),
+            "updated_at": self._record_timestamp(row.updated_at, 0),
+        })
