@@ -4,8 +4,8 @@ Current track: Personal AI Server / PS-COMPLETE-V1.
 Updated: 2026-11-25 (+07).
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 Branch: feature/mod01-s2-server-default-red-first.
-Verified baseline: 6fa163acf38f341177bd1cf18ad833887fe1f144 (clean before this update).
-Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 in progress (R03 PARTIAL); PS-02 active (embedding and Gemini egress scoped PASS); RELEASE HOLD; ENFORCED OFF constraint.
+Verified baseline: 3e127c792fc35a16aee2a98aa3bee5be75d6524f (clean before this update).
+Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 in progress (R03 PARTIAL); PS-02 active (embedding, Gemini egress, public failure and file scoped PASS); RELEASE HOLD; ENFORCED OFF constraint.
 
 ## Current action — read this first
 Owner request: "ban thuc hien cac chuoi cong viec tu kiem tra sua loi, va phat trien di dung tu dung lai tai moi buoc nua" (continuous local development, testing and fixing).
@@ -13,13 +13,13 @@ Goal: functional single-Owner personal server, not multi-user expansion or relea
 
 | Priority | Action | State / acceptance |
 |---|---|---|
-| 1 | PS-02 Provider Runtime | IN_PROGRESS: Gemini origin/redirect/upload guard and personal HTTP options scoped PASS; next public error/log canary, deadline/cancel/fallback |
+| 1 | PS-02 Provider Runtime | IN_PROGRESS: public errors/deadline/cancel/fallback 174 PASS; Gemini File 63 PASS; next model/file dispatcher cleanup, remaining direct error boundaries and local Provider acceptance |
 | 2 | PS-01 Recovery | PARTIAL: cold start/cancel and H1-A expired owned lease regression PASS; fresh execution lease/heartbeat and uncertain invocation recovery open |
 | 3 | Session/Execution persistence | SCOPED PASS: fdaa43d8, d7c9f9dc; taskless provenance and history bounds open |
 | 4 | PS-01/PS-02 composed acceptance | Remaining budget/retry/cancel, signed transport and authorized real Provider path |
 | 5 | PS-03 through PS-07 | Context/Memory, Capability/Tool/MCP/HITL, Storage, Client, composed acceptance |
 
-Latest verified slices: 2e97710f H1-A/shutdown 32 PASS; 3a5ef36e standalone H1-A integration 9 PASS; e36f0848 Gemini egress 114 PASS; 6fa163ac personal HTTP client 38 PASS. Counts overlap. All jobs completed. No physical restart or external Provider proof.
+Latest verified slices: 1fee361f Provider public errors + R10/UBQ/SSE 174 PASS; 3e127c79 Gemini File correct target, status and privacy 63 PASS. Prior recovery 9 PASS, Gemini egress 114 PASS, personal HTTP 38 PASS retained historical. Counts overlap; no actual Provider/physical restart. All jobs exited.
 Next action does not authorize live DB migration, push, merge, deploy, external Provider request or ENFORCED change. Preserve historical evidence and source; local commit per slice.
 
 ## Current entry points
@@ -59,6 +59,8 @@ Next action does not authorize live DB migration, push, merge, deploy, external 
 - [Durable lifecycle chain](docs/checkpoints/current/PS_COMPLETE_V1_DURABLE_LIFECYCLE_20261125.md)
 
 - [Recovery and Provider egress](docs/checkpoints/current/PS_COMPLETE_V1_RECOVERY_PROVIDER_EGRESS_20261125.md)
+
+- [Provider public errors and Gemini file operations](docs/checkpoints/current/PS_COMPLETE_V1_PROVIDER_ERRORS_FILES_20261125.md)
 
 ## Current handoff
 PS-00: source custody committed; documentation reconciliation and final Git readback.

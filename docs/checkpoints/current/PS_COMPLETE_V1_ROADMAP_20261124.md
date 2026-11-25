@@ -64,6 +64,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Recovery and Provider egress](PS_COMPLETE_V1_RECOVERY_PROVIDER_EGRESS_20261125.md): 3a5ef36e standalone H1-A 9 PASS; e36f0848 Gemini G3 RED -> GREEN, 114 offline PASS; 6fa163ac personal HTTP 38 PASS. R03 partial (fresh lease and replay authority gaps); PS-02 active, no external egress.
 
+[Provider public errors and Gemini file operations](PS_COMPLETE_V1_PROVIDER_ERRORS_FILES_20261125.md): 1fee361f public failure sanitization and 174 PASS; 3e127c79 scoped File GET/DELETE, status and privacy, 63 PASS. R02 partial; actual Provider not tested, R03 lease gap remains.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
