@@ -1547,6 +1547,7 @@ async def lifespan(app: FastAPI):
             container.personal_agent_durability = True
             container.multi_agent_coordinator.personal_agent_admission = True
             container.multi_agent_coordinator.personal_agent_catalog = container.capability_runtime.catalog
+            container.agent_runtime.personal_agent_catalog = container.capability_runtime.catalog
 
         # H1-A may acquire workers before start() returns.
         recovery_control_plane = H1ARecoveryControlPlane(

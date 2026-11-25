@@ -160,6 +160,7 @@ class AgentRuntime:
         self._durable_store = durable_store
         self._event_publisher = event_publisher
         self._task_budget_service = task_budget_service
+        self.personal_agent_catalog = None
         self._wait_policy = (
             wait_policy or ConfiguredExecutionWaitPolicy()
         )
@@ -1387,12 +1388,27 @@ class AgentRuntime:
                     context.parent_execution_id is None
                     and context.branch_id is None
                 ):
+                    root_scope = {}
+                    if self.personal_agent_catalog is not None:
+                        from ...application.personal_agents import canonical_agent_values
+                        identity = context.identity
+                        if identity.auth_type != "jwt" or not identity.user_id or context.agent is None:
+                            raise PermissionError("Owner Agent execution denied.")
+                        catalog = self.personal_agent_catalog
+                        required = bool(catalog.contains_definition(context.agent_id)
+                            and catalog.get_definition(context.agent_id).metadata.get("caller_owner_user_id"))
+                        root_scope = {
+                            "owner_user_id": identity.user_id,
+                            "admitted_agent": (context.agent_id, canonical_agent_values(
+                                context.agent, identity.user_id)["canonical_digest"], required),
+                        }
                     admission = await (
                         self._task_budget_service
                         .start_root_task_scoped_execution(
                             context.task_id,
                             execution_id=context.execution_id,
                             execution_values=new_values,
+                            **root_scope,
                         )
                     )
                     context.branch_id = admission.branch_id

@@ -770,6 +770,23 @@ class TaskBudgetService:
             await uow.commit()
             return task
 
+    @staticmethod
+    async def _require_admitted_agent_in_uow(uow, task, owner_user_id, admitted_agent):
+        """Validate a pinned physical Agent under the current Task/Owner fence."""
+        from ...application.personal_agents import validate_owner_agent_configuration
+        agent_id, digest, required = admitted_agent
+        if not owner_user_id or task.assigned_agent_id != agent_id:
+            raise PermissionError("Agent Task assignment changed.")
+        row = await uow.agents.lock_admitted_personal_agent(owner_user_id, agent_id)
+        if row is None and required:
+            raise PermissionError("Admitted Agent unavailable.")
+        if row is not None and validate_owner_agent_configuration(
+            row, owner_user_id
+        )["canonical_digest"] != digest:
+            raise PermissionError("Admitted Agent definition changed.")
+        await uow.agents.require_personal_session_member(
+            owner_user_id, task.session_id, agent_id)
+
     async def transition_task(
         self,
         task_id: str,
@@ -849,19 +866,8 @@ class TaskBudgetService:
 
                     if current_state == "ASSIGNED" and target_state == "RUNNING":
                         if admitted_agent is not None:
-                            from ...application.personal_agents import validate_owner_agent_configuration
-                            agent_id, digest, required = admitted_agent
-                            if not owner_user_id or task.assigned_agent_id != agent_id:
-                                raise PermissionError("Agent Task assignment changed.")
-                            row = await uow.agents.lock_admitted_personal_agent(owner_user_id, agent_id)
-                            if row is None and required:
-                                raise PermissionError("Admitted Agent unavailable.")
-                            if row is not None and validate_owner_agent_configuration(
-                                row, owner_user_id
-                            )["canonical_digest"] != digest:
-                                raise PermissionError("Admitted Agent definition changed.")
-                            await uow.agents.require_personal_session_member(
-                                owner_user_id, task.session_id, agent_id)
+                            await self._require_admitted_agent_in_uow(
+                                uow, task, owner_user_id, admitted_agent)
                             if await uow.agents.has_execution_for_task(task_id):
                                 raise ValueError("Task already has execution history; use recovery.")
                         now = float(self._wall_clock())
@@ -3255,6 +3261,8 @@ class TaskBudgetService:
         *,
         execution_id: str,
         execution_values: dict[str, Any],
+        owner_user_id: str | None = None,
+        admitted_agent: tuple[str, str, bool] | None = None,
     ) -> RootExecutionAdmission:
         """Atomically admit the one first root Branch + RUNNING execution.
 
@@ -3321,6 +3329,17 @@ class TaskBudgetService:
         for _ in range(self._max_conflict_retries):
             try:
                 async with self._uow_factory() as uow:
+                    if owner_user_id is not None:
+                        await uow.agents.lock_task_gc_serialization_fence(task_id)
+                        task = await uow.agents.get_owned_task_for_update(task_id, owner_user_id)
+                        if not owner_user_id or task is None:
+                            raise PermissionError("Agent task access denied.")
+                        if (task.assigned_agent_id != execution_values.get("agent_id")
+                                or task.session_id != execution_values.get("session_id")):
+                            raise PermissionError("Agent Task assignment changed.")
+                        if admitted_agent is not None:
+                            await self._require_admitted_agent_in_uow(
+                                uow, task, owner_user_id, admitted_agent)
                     budget_record = await uow.agents.get_task_budget(task_id)
                     if budget_record is None:
                         if await uow.agents.has_execution_for_task(task_id):
