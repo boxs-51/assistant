@@ -1,7 +1,5 @@
 # src/gateway/http/files_router.py
 import io
-import uuid
-import asyncio
 import structlog
 from typing import Optional, Literal, Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Query, UploadFile, File
@@ -9,43 +7,24 @@ from fastapi.responses import StreamingResponse, Response
 
 from ...authentication.dependency import get_current_identity
 from .....domain.schemas.identity import Identity
-from .....domain.schemas.event import BaseEvent
 
 from ...dependencies import get_event_bus, get_config
 from .....infrastructure.config.core import ConfigSchema
 from .....infrastructure.event_bus.bus import EventBus
 
+from .provider_dispatch import dispatch_provider_event
+
 router = APIRouter(prefix="/v1/files", tags=["Files"])
 logger = structlog.get_logger(__name__)
 
 async def _dispatch_file_event(event_bus: EventBus,config: ConfigSchema, payload: dict) -> Any:
-    session_id = str(uuid.uuid4())
-    future = asyncio.get_running_loop().create_future()
+    return await dispatch_provider_event(
+        event_bus, operation="file", payload=payload,
+        timeout=config.provider.timeout,
+        failure_message="File operation failed.",
+        timeout_message="File operation timed out.",
+    )
 
-    async def _on_success(evt: BaseEvent):
-        if evt.session_id == session_id and not future.done():
-            future.set_result(evt.payload.get("result"))
-
-    async def _on_failure(evt: BaseEvent):
-        if evt.session_id == session_id and not future.done():
-            future.set_exception(HTTPException(
-                status_code=evt.payload.get("status_code", 500),
-                detail=evt.payload.get("error", "File operation failed.")
-            ))
-
-    event_bus.subscribe("provider.file.responded", _on_success)
-    event_bus.subscribe("provider.failed", _on_failure)
-
-    await event_bus.publish(BaseEvent(
-        event_name="provider.file.execute",
-        session_id=session_id,
-        payload=payload
-    ))
-
-    try:
-        return await asyncio.wait_for(future, timeout=config.provider.timeout)
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="File operation timed out.")
 
 
 @router.get("/")
