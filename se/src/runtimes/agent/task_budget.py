@@ -1398,6 +1398,7 @@ class TaskBudgetService:
         branch_id: str,
         *,
         target_user_id: str,
+        require_active_owner: bool = False,
     ) -> BranchDiscardResult:
         """Atomically resolve one non-final OPEN branch as DISCARDED."""
 
@@ -1412,6 +1413,10 @@ class TaskBudgetService:
                     task = await uow.agents.lock_task_gc_serialization_fence(
                         task_id
                     )
+                    if require_active_owner and await uow.agents.get_owned_task_for_update(
+                        task_id, target_user_id
+                    ) is None:
+                        raise PermissionError("Agent task access denied.")
                     budget = await uow.agents.get_task_budget_for_update(task_id)
                     branches = await uow.agents.list_task_branches_for_update(
                         task_id
@@ -1629,6 +1634,7 @@ class TaskBudgetService:
         branch_id: str,
         *,
         target_user_id: str,
+        require_active_owner: bool = False,
     ) -> TaskAdoptionResult:
         """Commit the sole Task result authority and invalidate resumability."""
 
@@ -1645,6 +1651,10 @@ class TaskBudgetService:
                     task = await uow.agents.lock_task_gc_serialization_fence(
                         task_id
                     )
+                    if require_active_owner and await uow.agents.get_owned_task_for_update(
+                        task_id, target_user_id
+                    ) is None:
+                        raise PermissionError("Agent task access denied.")
                     budget = await uow.agents.get_task_budget_for_update(task_id)
                     branches = await uow.agents.list_task_branches_for_update(
                         task_id
@@ -1985,6 +1995,7 @@ class TaskBudgetService:
         target_branch_id: str,
         source_branch_ids: Sequence[str],
         target_user_id: str,
+        require_active_owner: bool = False,
     ) -> AggregateAdmission:
         """Atomically admit one explicit aggregate execution; never ADOPT."""
 
@@ -2008,7 +2019,13 @@ class TaskBudgetService:
         for _ in range(self._max_conflict_retries):
             try:
                 async with self._uow_factory() as uow:
-                    task = await uow.agents.get_task_for_update(task_id)
+                    if require_active_owner:
+                        await uow.agents.lock_task_gc_serialization_fence(task_id)
+                        task = await uow.agents.get_owned_task_for_update(task_id, target_user_id)
+                        if task is None:
+                            raise PermissionError("Agent task access denied.")
+                    else:
+                        task = await uow.agents.get_task_for_update(task_id)
                     budget = await uow.agents.get_task_budget_for_update(task_id)
                     if budget is not None:
                         actual_generation = int(budget.incarnation_generation)

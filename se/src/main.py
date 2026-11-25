@@ -596,6 +596,44 @@ async def _activate_aggregate_owned(
         raise
 
 
+async def discard_agent_task_branch_control_plane(container, task_id, request, identity):
+    result = await container.task_budget_service.discard_branch(
+        task_id,
+        request.branch_id,
+        target_user_id=str(identity.user_id or ""),
+        require_active_owner=True,
+    )
+    task = await container.agent_durable_store.load_task(task_id)
+    branch = await container.agent_durable_store.load_task_branch(
+        result.branch_id
+    )
+    return {
+        "task_id": task_id,
+        "branch_id": result.branch_id,
+        "resolution_state": str(branch.resolution_state),
+        "task_status": str(task.status),
+        "execution_id": branch.current_execution_id,
+    }
+
+async def adopt_agent_task_branch_control_plane(container, task_id, request, identity):
+    result = await container.task_budget_service.adopt_branch(
+        task_id,
+        request.branch_id,
+        target_user_id=str(identity.user_id or ""),
+        require_active_owner=True,
+    )
+    task = await container.agent_durable_store.load_task(task_id)
+    branch = await container.agent_durable_store.load_task_branch(
+        result.selected_branch_id
+    )
+    return {
+        "task_id": task_id,
+        "branch_id": result.selected_branch_id,
+        "resolution_state": str(branch.resolution_state),
+        "task_status": str(task.status),
+        "execution_id": result.selected_execution_id,
+    }
+
 async def execute_aggregated_agent_task_control_plane(
     container,
     task_id,
@@ -618,6 +656,7 @@ async def execute_aggregated_agent_task_control_plane(
         target_branch_id=request.target_branch_id,
         source_branch_ids=tuple(request.source_branch_ids),
         target_user_id=principal,
+        require_active_owner=True,
     )
     current = await store.load_execution(admission.execution_id)
     if current is None:
@@ -1395,40 +1434,10 @@ async def bootstrap_runtime_kernel(
         )
 
     async def discard_agent_task_branch(task_id, request, identity):
-        result = await container.task_budget_service.discard_branch(
-            task_id,
-            request.branch_id,
-            target_user_id=str(identity.user_id or ""),
-        )
-        task = await container.agent_durable_store.load_task(task_id)
-        branch = await container.agent_durable_store.load_task_branch(
-            result.branch_id
-        )
-        return {
-            "task_id": task_id,
-            "branch_id": result.branch_id,
-            "resolution_state": str(branch.resolution_state),
-            "task_status": str(task.status),
-            "execution_id": branch.current_execution_id,
-        }
+        return await discard_agent_task_branch_control_plane(container, task_id, request, identity)
 
     async def adopt_agent_task_branch(task_id, request, identity):
-        result = await container.task_budget_service.adopt_branch(
-            task_id,
-            request.branch_id,
-            target_user_id=str(identity.user_id or ""),
-        )
-        task = await container.agent_durable_store.load_task(task_id)
-        branch = await container.agent_durable_store.load_task_branch(
-            result.selected_branch_id
-        )
-        return {
-            "task_id": task_id,
-            "branch_id": result.selected_branch_id,
-            "resolution_state": str(branch.resolution_state),
-            "task_status": str(task.status),
-            "execution_id": result.selected_execution_id,
-        }
+        return await adopt_agent_task_branch_control_plane(container, task_id, request, identity)
 
     async def aggregate_agent_task_branches(task_id, request, identity):
         return await execute_aggregated_agent_task_control_plane(
