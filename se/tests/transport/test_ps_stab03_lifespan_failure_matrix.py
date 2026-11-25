@@ -36,8 +36,12 @@ class _FailureRig:
         async def hit_async(event: str) -> None:
             hit(event)
 
+        self.http_options = []
+        http_options = self.http_options
+
         class Http:
             def __init__(self, **kwargs):
+                http_options.append(kwargs)
                 events.append("http_open")
             async def aclose(self):
                 events.append("http_close")
@@ -252,3 +256,23 @@ async def test_startup_primary_and_cleanup_failures_both_remain_visible(monkeypa
     assert "PS03_FAULT_security" in leaf_texts,leaf_texts
     assert "PS03_FAULT_storage_cleanup" in leaf_texts,leaf_texts
     assert rig.events.count("http_close")==1,rig.events
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("personal", [True, False])
+async def test_personal_http_client_does_not_inherit_environment_proxy(monkeypatch, personal):
+    # Fail before storage acquisition: no real HTTP client, storage or Provider.
+    rig = _FailureRig(monkeypatch, "storage_boot")
+    rig.app.state.personal_agent_durability = personal
+    with pytest.raises(RuntimeError, match="PS03_FAULT_storage_boot"):
+        async with rig.main.lifespan(rig.app):
+            pytest.fail("Unhealthy app must not serve requests")
+    assert len(rig.http_options) == 1
+    options = rig.http_options[0]
+    assert options["timeout"] == 3.0
+    if personal:
+        assert options.get("trust_env") is False
+        assert options.get("follow_redirects") is False
+    else:
+        assert options.get("trust_env", True) is True
+    assert rig.events.count("http_close") == 1

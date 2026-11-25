@@ -1507,7 +1507,13 @@ async def lifespan(app: FastAPI):
         container = created
 
     try:
-        http_client = httpx.AsyncClient(timeout=config.provider.timeout)
+        # The personal server must not inherit an ambient proxy or CA override.
+        # Preserve the legacy profile's existing transport configuration.
+        personal_http_options = (
+            {"trust_env": False, "follow_redirects": False}
+            if getattr(app.state, "personal_agent_durability", False) is True else {}
+        )
+        http_client = httpx.AsyncClient(timeout=config.provider.timeout, **personal_http_options)
         storage_engine, uow_factory = await bootstrap_storage(config)
         await _observe_legacy_waiting_residue(uow_factory)
         eventing_manager = EventingManager(storage_engine=storage_engine)
