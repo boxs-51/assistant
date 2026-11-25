@@ -56,6 +56,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Physical Agent admission disable](PS_COMPLETE_V1_PHYSICAL_AGENT_DISABLE_20261125.md): 7075746f, management missing RED and disabled Join behavioral RED -> GREEN; 21 pre-Join PASS, 10 final targeted PASS. Migration 33d source only. New Task/Session admission scoped; Chat/Capability/Workflow and recovery open.
 
+[Chat and Capability Agent disable](PS_COMPLETE_V1_AGENT_EXECUTION_DISABLE_20261125.md): 50e446f3, 4 RED -> GREEN, 93 selected PASS. Shared SQL guard at inspected new-execution paths; lifecycle/recovery, transport and continuation evidence remain open.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
