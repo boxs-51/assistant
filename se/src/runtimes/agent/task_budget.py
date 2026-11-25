@@ -738,6 +738,7 @@ class TaskBudgetService:
         allowed_source_states: Sequence[str],
         target_state: str,
         values: dict[str, Any] | None = None,
+        owner_user_id: str | None = None,
     ):
         """CAS one nonterminal AgentTask while TaskBudget remains OPEN.
 
@@ -758,7 +759,13 @@ class TaskBudgetService:
         for _ in range(self._max_conflict_retries):
             try:
                 async with self._uow_factory() as uow:
-                    task = await uow.agents.get_task_for_update(task_id)
+                    if owner_user_id is None:
+                        task = await uow.agents.get_task_for_update(task_id)
+                    else:
+                        await uow.agents.lock_task_gc_serialization_fence(task_id)
+                        task = await uow.agents.get_owned_task_for_update(task_id, owner_user_id)
+                        if not owner_user_id or task is None:
+                            raise PermissionError("Agent task access denied.")
                     if task is None:
                         raise TaskBudgetRequiredError(
                             f"Unknown AgentTask: {task_id}"
@@ -795,6 +802,8 @@ class TaskBudgetService:
                     # horizon policy so an already-activated Task is never
                     # retroactively denied.
                     if target_state == "RUNNING" and current_state == target_state:
+                        if owner_user_id is not None:
+                            raise ValueError("Agent task is already running.")
                         await uow.commit()
                         return task
 

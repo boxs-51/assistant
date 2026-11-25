@@ -285,6 +285,8 @@ def _limits() -> TaskBudgetLimits:
 
 
 async def _setup(tmp_path: Path, name: str):
+    from se.src.infrastructure.storage.core.unit_of_work import SqlAlchemyUnitOfWork  # noqa: F401
+    from se.src.infrastructure.storage.models.sql.user_data.user import User
     engine = create_async_engine(
         f"sqlite+aiosqlite:///{(tmp_path / name).as_posix()}",
         connect_args={"timeout": 5},
@@ -312,8 +314,12 @@ async def _setup(tmp_path: Path, name: str):
         durable_store=store,
         task_budget_service=service,
     )
-    identity = _identity()
-    session = coordinator.create_session(identity, [AGENT])
+    identity = _identity().model_copy(update={"auth_type": "jwt"})
+    async with sessions() as db:
+        await db.execute(User.__table__.insert(), dict(
+            id=USER, email="tbo3@qa.invalid", password_hash="disabled", status="active"))
+        await db.commit()
+    session = await coordinator.create_session_async(identity, [AGENT])
     task = await coordinator.create_task_async(
         session.session_id,
         AGENT,

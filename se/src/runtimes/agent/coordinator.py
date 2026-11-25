@@ -621,10 +621,12 @@ class MultiAgentCoordinator:
                 f"Agent task '{task_id}' cannot start from {task.status.value}."
             )
 
-        runner = asyncio.create_task(
-            self.execute_task(task_id, identity, executor),
-            name=f"agent-task:{task_id}",
-        )
+        if self.task_budget_service is not None:
+            task = await self._admit_task(task_id, identity)
+            work = self._execute_admitted_task(task, identity, executor)
+        else:
+            work = self.execute_task(task_id, identity, executor)
+        runner = asyncio.create_task(work, name=f"agent-task:{task_id}")
         self._running_tasks[task_id] = runner
 
         def cleanup(_completed):
@@ -663,6 +665,12 @@ class MultiAgentCoordinator:
         limits=None,
         parent_execution_id: Optional[str] = None,
     ) -> AgentExecution:
+        task = await self._admit_task(task_id, identity)
+        return await self._execute_admitted_task(
+            task, identity, executor, limits, parent_execution_id
+        )
+
+    async def _admit_task(self, task_id: str, identity: Identity) -> AgentTask:
         task = self.get_task(task_id, identity)
         if task.status is AgentTaskStatus.WAITING:
             raise ValueError(
@@ -677,10 +685,12 @@ class MultiAgentCoordinator:
             raise ValueError(f"Agent task '{task_id}' is already terminal.")
 
         if self.task_budget_service is not None:
+            await self._load_owned_task_record(task_id, identity)
             durable = await self.task_budget_service.transition_task(
                 task_id,
                 allowed_source_states=("ASSIGNED",),
                 target_state="RUNNING",
+                owner_user_id=identity.user_id,
                 values={
                     "wait_reasons": [],
                     "output": None,
@@ -695,6 +705,17 @@ class MultiAgentCoordinator:
         else:
             task.status = AgentTaskStatus.RUNNING
 
+        return task
+
+    async def _execute_admitted_task(
+        self,
+        task: AgentTask,
+        identity: Identity,
+        executor,
+        limits=None,
+        parent_execution_id: Optional[str] = None,
+    ) -> AgentExecution:
+        task_id = task.task_id
         execution = AgentExecution(
             execution_id=self.execution_id_factory.new_id(),
             session_id=task.session_id,
