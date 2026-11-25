@@ -69,6 +69,7 @@ class MultiAgentCoordinator:
             execution_id_factory or AgentExecutionIdFactory()
         )
         self.agent_authorizer = None
+        self.personal_agent_admission = False
         self._sessions: Dict[str, AgentSession] = {}
         self._tasks: Dict[str, AgentTask] = {}
         self._messages: Dict[str, List[AgentMessage]] = {}
@@ -175,15 +176,49 @@ class MultiAgentCoordinator:
         return session
 
     async def create_session_async(self, identity: Identity, agent_ids: Optional[List[str]] = None) -> AgentSession:
+        kwargs = {}
+        if self.personal_agent_admission:
+            if identity.auth_type != "jwt" or not identity.user_id:
+                raise PermissionError("Owner JWT is required for Agent admission.")
+            if self.durable_store is None:
+                raise RuntimeError("Durable Agent admission unavailable.")
+            from ...application.personal_agents import canonical_agent_values
+            kwargs["personal_agent_digests"] = {
+                name: canonical_agent_values(self._require_agent(name, identity), identity.user_id)["canonical_digest"]
+                for name in (agent_ids or [])
+            }
         session = self.create_session(identity, agent_ids)
-        await self.durable_store.create_session(
-            session.session_id, session.owner_user_id, session.agent_ids
-        ) if self.durable_store else None
+        try:
+            if self.durable_store:
+                await self.durable_store.create_session(
+                    session.session_id, session.owner_user_id, session.agent_ids, **kwargs)
+        except BaseException:
+            self._sessions.pop(session.session_id, None)
+            self._messages.pop(session.session_id, None)
+            raise
         return session
 
     def add_agent(self, session_id: str, agent_id: str, identity: Identity) -> AgentSession:
         session = self._require_session(session_id, identity)
         self._require_agent(agent_id, identity)
+        if agent_id not in session.agent_ids:
+            session.agent_ids.append(agent_id)
+            session.updated_at = time.time()
+        return session
+
+    async def add_agent_async(self, session_id: str, agent_id: str, identity: Identity) -> AgentSession:
+        if not self.personal_agent_admission:
+            return self.add_agent(session_id, agent_id, identity)
+        if identity.auth_type != "jwt" or not identity.user_id:
+            raise PermissionError("Owner JWT is required for Agent admission.")
+        if self.durable_store is None:
+            raise RuntimeError("Durable Agent admission unavailable.")
+        from ...application.personal_agents import canonical_agent_values
+        session = self._require_session(session_id, identity)
+        agent = self._require_agent(agent_id, identity)
+        digest = canonical_agent_values(agent, identity.user_id)["canonical_digest"]
+        await self.durable_store.add_personal_session_agent(
+            session_id, identity.user_id, agent_id, digest)
         if agent_id not in session.agent_ids:
             session.agent_ids.append(agent_id)
             session.updated_at = time.time()
@@ -273,7 +308,7 @@ class MultiAgentCoordinator:
         identity = kwargs.get("identity")
         if identity is None and len(args) >= 4:
             identity = args[3]
-        if selection is not None:
+        if selection is not None or self.personal_agent_admission:
             if identity is None or identity.auth_type != "jwt" or not identity.user_id:
                 raise PermissionError("Owner JWT is required for Agent selection.")
             if self.task_budget_service is None or self.durable_store is None:
@@ -298,11 +333,12 @@ class MultiAgentCoordinator:
         try:
             if self.task_budget_service is not None:
                 selection_kwargs = {}
-                if selection is not None:
+                if selection is not None or self.personal_agent_admission:
                     from ...application.personal_agents import canonical_agent_values
                     agent = self._require_agent(task.assigned_agent_id, identity)
                     selection_kwargs = {
                         "selection": selection,
+                        "personal_agent_admission": self.personal_agent_admission,
                         "selection_agent_digest": canonical_agent_values(agent, identity.user_id)["canonical_digest"],
                     }
                 await self.task_budget_service.create_task_with_budget(

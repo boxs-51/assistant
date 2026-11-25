@@ -342,11 +342,31 @@ class DurableAgentStore:
     def __init__(self, uow_factory):
         self.uow_factory = uow_factory
 
-    async def create_session(self, session_id: str, owner_user_id: str, agent_ids: List[str]):
+    async def create_session(self, session_id: str, owner_user_id: str, agent_ids: List[str], *, personal_agent_digests=None):
         async with self.uow_factory() as uow:
+            if personal_agent_digests is not None:
+                from ...application.personal_agents import validate_owner_agent_configuration
+                for agent_id in sorted(set(agent_ids)):
+                    row = await uow.agents.lock_new_personal_agent(owner_user_id, agent_id)
+                    if row is not None:
+                        canonical = validate_owner_agent_configuration(row, owner_user_id)
+                        if canonical["canonical_digest"] != personal_agent_digests[agent_id]:
+                            raise PermissionError("Loaded Agent differs from stored definition.")
             record = await uow.agents.create_session(session_id, owner_user_id, agent_ids)
             await uow.commit()
             return record
+
+    async def add_personal_session_agent(self, session_id: str, owner_user_id: str,
+                                         agent_id: str, digest: str):
+        from ...application.personal_agents import validate_owner_agent_configuration
+        async with self.uow_factory() as uow:
+            row = await uow.agents.lock_new_personal_agent(owner_user_id, agent_id)
+            if row is not None:
+                canonical = validate_owner_agent_configuration(row, owner_user_id)
+                if canonical["canonical_digest"] != digest:
+                    raise PermissionError("Loaded Agent differs from stored definition.")
+            await uow.agents.add_owned_session_member(owner_user_id, session_id, agent_id)
+            await uow.commit()
 
     async def save_message(self, values: Dict[str, Any]):
         values = _normalize_json_fields(

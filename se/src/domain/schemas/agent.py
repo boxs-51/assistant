@@ -39,3 +39,8 @@ class AgentSelectionUpdate(GatewayBaseModel):
     agent_id: str = Field(min_length=1, max_length=255, strict=True)
     expected_revision: int = Field(ge=0, le=2147483646, strict=True)
     enabled: bool = Field(default=True, strict=True)
+
+
+class AgentAdmissionUpdate(GatewayBaseModel):
+    enabled: bool = Field(strict=True)
+    expected_revision: int = Field(ge=1, le=2147483646, strict=True)

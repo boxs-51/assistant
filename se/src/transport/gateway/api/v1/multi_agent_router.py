@@ -171,6 +171,8 @@ async def add_agent_to_session(
     identity: Identity = Depends(get_current_identity),
 ):
     try:
+        if getattr(coordinator, "personal_agent_admission", False) is True:
+            return await coordinator.add_agent_async(session_id, body.agent_id, identity)
         return coordinator.add_agent(session_id, body.agent_id, identity)
     except Exception as error:
         raise map_error(error) from error

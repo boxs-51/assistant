@@ -189,6 +189,35 @@ class AgentRepository(BaseRepository):
         if not active:
             raise PermissionError("Owner is unavailable.")
 
+    async def lock_new_personal_agent(self, owner_user_id: str, agent_id: str):
+        """Owner fence shared with selection and disable; trusted non-personal IDs unchanged."""
+        await self._lock_personal_agent_owner(owner_user_id)
+        model = PersonalAgentDefinitionRecord
+        row = (await self.session.execute(select(model).where(
+            model.agent_id == agent_id).with_for_update())).scalar_one_or_none()
+        if row is not None and (row.owner_user_id != owner_user_id
+                                or row.state != "ACTIVE" or not row.admission_enabled):
+            raise PermissionError("Agent unavailable for new admission.")
+        return row
+
+    async def set_personal_agent_admission(self, owner_user_id: str, agent_id: str,
+                                           *, enabled: bool, expected_revision: int):
+        await self._lock_personal_agent_owner(owner_user_id)
+        model = PersonalAgentDefinitionRecord
+        row = (await self.session.execute(select(model).where(
+            model.agent_id == agent_id, model.owner_user_id == owner_user_id,
+            model.state == "ACTIVE").with_for_update())).scalar_one_or_none()
+        if row is None:
+            raise PermissionError("Owner Agent unavailable.")
+        result = await self.session.execute(update(model).where(
+            model.agent_id == agent_id, model.owner_user_id == owner_user_id,
+            model.state == "ACTIVE", model.admission_revision == expected_revision
+        ).values(admission_enabled=enabled, admission_revision=expected_revision + 1))
+        if result.rowcount != 1:
+            raise ValueError("Agent admission revision conflict.")
+        await self.session.refresh(row)
+        return row
+
     async def lock_selection_for_task(self, owner_user_id: str, selection_id: str,
                                       session_id: str, agent_id: str):
         """Share the selection writer fence, and verify durable Session membership."""
@@ -197,6 +226,23 @@ class AgentRepository(BaseRepository):
             owner_user_id, selection_id, for_update=True)
         if record is None:
             raise PermissionError("Agent selection unavailable.")
+        if not record[1].admission_enabled:
+            raise PermissionError("Agent unavailable for new admission.")
+        await self.require_personal_session_member(owner_user_id, session_id, agent_id)
+        return record
+
+    async def add_owned_session_member(self, owner_user_id: str, session_id: str, agent_id: str):
+        session = await self.session.scalar(select(AgentSessionRecord.id).where(
+            AgentSessionRecord.id == session_id,
+            AgentSessionRecord.owner_user_id == owner_user_id,
+            AgentSessionRecord.status == "ACTIVE").with_for_update())
+        if session is None:
+            raise PermissionError("Agent session access denied.")
+        await self._insert_immutable_do_nothing(
+            AgentSessionMemberRecord, dict(session_id=session_id, agent_id=agent_id),
+            conflict_columns=("session_id", "agent_id"))
+
+    async def require_personal_session_member(self, owner_user_id: str, session_id: str, agent_id: str):
         session = await self.session.scalar(
             select(AgentSessionRecord.id).join(
                 AgentSessionMemberRecord, AgentSessionMemberRecord.session_id == AgentSessionRecord.id
@@ -207,7 +253,6 @@ class AgentRepository(BaseRepository):
         )
         if session is None:
             raise PermissionError("Agent session access denied.")
-        return record
 
     async def put_personal_agent_selection(
         self, owner_user_id: str, selection_id: str, *,

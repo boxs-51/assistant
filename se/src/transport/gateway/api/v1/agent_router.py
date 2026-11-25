@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from .....application.container import ApplicationContainer
-from .....domain.schemas.agent import AgentDefinition, AgentRegistrationResponse, AgentSelectionUpdate
+from .....domain.schemas.agent import AgentDefinition, AgentRegistrationResponse, AgentSelectionUpdate, AgentAdmissionUpdate
 from .....domain.schemas.identity import Identity
 from ...authentication.dependency import get_current_identity
 from ...dependencies import get_container
@@ -54,8 +54,7 @@ async def get_personal_agent_configuration(
             if row is None:
                 raise HTTPException(status_code=404, detail="Owner Agent configuration not found.")
             canonical = validate_owner_agent_configuration(row, identity.user_id)
-            return {"definition": canonical["definition_json"], "revision": row.revision,
-                    "state": row.state, "canonical_digest": row.canonical_digest}
+            return _configuration_payload(row, canonical)
     except HTTPException:
         raise
     except Exception:
@@ -169,3 +168,37 @@ async def put_personal_agent_selection(
         raise HTTPException(status_code=409, detail="Agent selection revision conflict.") from None
     except Exception:
         raise HTTPException(status_code=503, detail="Owner Agent selection unavailable.") from None
+
+
+def _configuration_payload(row, canonical):
+    return {"definition": canonical["definition_json"], "revision": row.revision,
+            "state": row.state, "canonical_digest": row.canonical_digest,
+            "admission_enabled": row.admission_enabled,
+            "admission_revision": row.admission_revision}
+
+
+@router.put("/{agent_name}/admission")
+async def put_personal_agent_admission(
+    agent_name: str, body: AgentAdmissionUpdate,
+    container: ApplicationContainer = Depends(get_container),
+    identity: Identity = Depends(get_current_identity),
+):
+    if (not getattr(container, "personal_agent_durability", False)
+            or identity.auth_type != "jwt" or not identity.user_id):
+        raise HTTPException(status_code=404, detail="Owner Agent unavailable.")
+    from .....application.personal_agents import validate_owner_agent_configuration
+    try:
+        async with container.uow_factory() as uow:
+            row = await uow.agents.set_personal_agent_admission(
+                identity.user_id, agent_name, enabled=body.enabled,
+                expected_revision=body.expected_revision)
+            canonical = validate_owner_agent_configuration(row, identity.user_id)
+            result = _configuration_payload(row, canonical)
+            await uow.commit()
+            return result
+    except PermissionError:
+        raise HTTPException(status_code=404, detail="Owner Agent unavailable.") from None
+    except ValueError:
+        raise HTTPException(status_code=409, detail="Agent admission revision conflict.") from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="Agent admission update unavailable.") from None

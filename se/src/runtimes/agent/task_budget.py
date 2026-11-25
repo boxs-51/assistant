@@ -663,6 +663,7 @@ class TaskBudgetService:
         identity=None,
         selection=None,
         selection_agent_digest: str | None = None,
+        personal_agent_admission: bool = False,
     ):
         """Atomically persist one AgentTask, TaskBudget and optional UBQ binding."""
         task_id = str(task_values.get("id") or "")
@@ -704,6 +705,20 @@ class TaskBudgetService:
                     parent_task_id=parent_task_id,
                     identity=identity,
                 )
+
+            if personal_agent_admission and selection is None:
+                from ...application.personal_agents import validate_owner_agent_configuration
+                if (identity is None or identity.auth_type != "jwt" or not identity.user_id
+                        or normalized_task.get("created_by") != identity.user_id):
+                    raise PermissionError("Owner Task admission required.")
+                row = await uow.agents.lock_new_personal_agent(
+                    identity.user_id, normalized_task["assigned_agent_id"])
+                await uow.agents.require_personal_session_member(
+                    identity.user_id, normalized_task["session_id"], normalized_task["assigned_agent_id"])
+                if row is not None:
+                    canonical = validate_owner_agent_configuration(row, identity.user_id)
+                    if canonical["canonical_digest"] != selection_agent_digest:
+                        raise AgentSelectionConflictError("Loaded Agent differs from stored definition.")
 
             if selection is not None:
                 from ...application.personal_agents import validate_owner_agent_configuration

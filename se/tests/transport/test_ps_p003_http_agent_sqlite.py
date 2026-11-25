@@ -30,6 +30,9 @@ async def sql(tmp_path):
         User.__table__.create(conn)
         with Operations.context(MigrationContext.configure(conn)):
             migration.upgrade()
+            admission = importlib.import_module(
+                "se.src.infrastructure.storage.migrations.sql.versions.33d_personal_agent_admission")
+            admission.upgrade()
         conn.execute(User.__table__.insert(), [
             {"id": "qa-owner-A", "email": "a@qa.invalid", "password_hash": "disabled"},
             {"id": "qa-owner-B", "email": "b@qa.invalid", "password_hash": "disabled"},

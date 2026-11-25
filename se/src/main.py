@@ -1545,6 +1545,7 @@ async def lifespan(app: FastAPI):
             from .application.personal_agents import hydrate_owner_agents
             await hydrate_owner_agents(container)
             container.personal_agent_durability = True
+            container.multi_agent_coordinator.personal_agent_admission = True
 
         # H1-A may acquire workers before start() returns.
         recovery_control_plane = H1ARecoveryControlPlane(
