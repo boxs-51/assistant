@@ -32,11 +32,13 @@ Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01.01 read gate and C
 
 - [Agent version selection foundation](docs/checkpoints/current/PS_COMPLETE_V1_AGENT_SELECTION_20261125.md)
 
+- [Explicit selected Task admission](docs/checkpoints/current/PS_COMPLETE_V1_SELECTED_TASK_ADMISSION_20261125.md)
+
 ## Current handoff
 PS-00: source custody committed; documentation reconciliation and final Git readback.
 PS-01.01: P1-08C Phase B; historical 13 FAIL/5 PASS; signed HTTP aggregate RED mismatch/orphan/inactive=200. Scoped read fix b6c71cf8; Cancel writer fix e5fc9752, 42 selected PASS. Start/execute and other mutation-side authority remain open.
 PS-02.01: cleanup fix 4f45e25b; targeted GREEN. See continuation checkpoint.
-PS-01.02: durable Start/Execute admission fixed at 4727fd0c, 7 selected PASS plus 2 follow-up PASS at 2e055848; branch writer 39feb998: 14 architecture PASS and 3 SQL denial PASS markers (suite timed out); Fork/Retry replay/consume scope 0bf56f2b: 21 architecture PASS + 1 real SQLite Fork positive/replay PASS; activation scope f5b9759c: 6 RED -> GREEN, 30 architecture PASS + 1 SQLite revoke/restore Fork PASS; next Agent lifecycle/versioning, residual branch SQL checks retained. PS-01.03: version selection SQL/API b6c91f1a, 19 selected PASS; next selection resolution at durable admission and disable/lifecycle. Provider, Context/Memory, Capability, Storage, Client and integration remain open. Owner explicitly authorizes autonomous development within roadmap, no canonical Issue prerequisite; release gates unchanged.
+PS-01.02: durable Start/Execute admission fixed at 4727fd0c, 7 selected PASS plus 2 follow-up PASS at 2e055848; branch writer 39feb998: 14 architecture PASS and 3 SQL denial PASS markers (suite timed out); Fork/Retry replay/consume scope 0bf56f2b: 21 architecture PASS + 1 real SQLite Fork positive/replay PASS; activation scope f5b9759c: 6 RED -> GREEN, 30 architecture PASS + 1 SQLite revoke/restore Fork PASS; next Agent lifecycle/versioning, residual branch SQL checks retained. PS-01.03: version selection SQL/API b6c91f1a, 19 selected PASS; selected root Task admission b5569cf4, 13 selected PASS; next physical Agent disable and lifecycle/recovery. Provider, Context/Memory, Capability, Storage, Client and integration remain open. Owner explicitly authorizes autonomous development within roadmap, no canonical Issue prerequisite; release gates unchanged.
 
 Every work slice: inspect current source/authority, trace root cause, test, record exact evidence and gaps, update checkpoint, commit explicit paths locally, verify clean status. WIP is not release. No push/merge/deploy or ENFORCED activation implicit.
 
