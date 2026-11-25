@@ -1,0 +1,20 @@
+# PS-COMPLETE-V1 — Branch verification and Fork/Retry admission scope
+2026-11-25 (+07) | DEVELOPMENT / SINGLE DEVELOPER | R03, R08
+Baseline 9669d847ee42b400c284c05f3ef348005a2df91a; branch writer candidate 39feb99802c093693f17c0a4d165857b576dcd21.
+Authority: PS_COMPLETE_V1_DEVELOPMENT_AUTHORITY_20261125.md.
+
+## Verified on baseline
+Host pytest import 9.1.1 in 2.77s; earlier startup timeouts not reproduced initially, root cause not established. No host restart or configuration change.
+Job 277c97f8fa0c1e42339fd408eeb48855 exit0 output_complete true, 14 passed in 6.47s (host 8110ms): se/tests/architecture/test_ps_branch_owner_writer_gate.py and se/tests/architecture/test_r9_g_control_plane.py. Three ordering probes plus 11 legacy control-plane checks.
+Job a3cb964e68c15e3455cf6eed50ab27f5: 5 selected integration cases, visible PASSED for all 3 test_ps_branch_mutation_authority_red.py cases (discard, adopt, aggregate). Timed out during test_r9_d_discard_is_monotonic_accounted_once_and_keeps_task_open; final aggregate positive control not observed. Host timed_out exit1, 484203ms, output_complete false. Individual denial assertions observed, complete suite receipt absent. No completed baseline RED for these cases.
+All commands venv/Scripts/python.exe -B -m pytest -vv -s -p no:cacheprovider --tb=short followed by selectors. Positive legacy selectors se/tests/integration/test_r9_de_branch_resolution.py::test_r9_d_discard_is_monotonic_accounted_once_and_keeps_task_open and se/tests/integration/test_r9_f_aggregate.py::test_r9_f_explicit_aggregate_is_durable_and_never_adopts.
+
+## Fork/Retry source change (UNVERIFIED)
+main.py public control-plane fork/retry passes require_active_owner=True to load_*_replay and consume_*_plan. DurableAgentStore replay and TaskBudgetService consume / _probe_*_replay check the existing Task writer fence and current Owner/Session/User predicate before receipt reads. Every consume conflict/retry probe propagates the flag. Trusted internal defaults unchanged. Planner is not modified; activation and post-admission revoke remain open. Reuse R8 owner-scope fixture from R8-D for public R8-F/G integration cases; preserve assertions. New test se/tests/architecture/test_ps_fork_retry_owner_gate.py: 4 narrow replay/consume probes, fake UoW and fingerprint only in consume probe, not SQL proof.
+RED job 95b46165447ab42736634c6c786277d0 exit1 timed_out 90203ms, output_complete false, no stdout/stderr. GREEN attempt job 30c744efce42361d31997814d316bb67 with new test + test_r8_f_control_plane.py + test_r9_g_control_plane.py timed_out exit1 120094ms, output_complete true, no stdout/stderr. No dynamic RED/GREEN assertion claimed for new source. Compile seven changed Python files PASS; git readback/check required before commit. No independent review.
+Next: recover reliable host test execution (sequential narrow jobs, no repeated blind retries), test fork/retry gate and positive/replay cases, test branch positive controls, finish activation scope, then Agent lifecycle/versioning. Release HOLD, no push/merge/deploy/live migration/external Provider/ENFORCED change.
+
+## Follow-up receipt at source candidate 0bf56f2b
+Job e0fa01ddaace37510562588b07ddeb0d exit0 output_complete true, 21 passed in 28.79s (host 45000ms). Selectors se/tests/architecture/test_ps_fork_retry_owner_gate.py, se/tests/architecture/test_r8_f_control_plane.py, se/tests/architecture/test_r9_g_control_plane.py; same pytest command as above. Four gate probes plus 17 legacy checks. Git diff and staged check PASS, all seven Python files compile. Source/test committed 0bf56f2b591a7a318a19d118775ec8136f01fd3e, exact seven paths; prior timeouts remain historical. SQL and activation not implied by this proof.
+
+SQL positive control at 0bf56f2b: job eea8f6ccf2f99912cec24102ec35b3e7, exit0 output_complete true, 1 passed in 106.50s (host 116140ms), selector se/tests/integration/test_r8_g_exit_gate.py::test_r8_g_g1_vertical_fork_happy_path_and_same_request_replay. Real SQLite, runtime probe (not live provider). Current physical memory 50 percent load / 4019 MiB free of 8045 MiB; single snapshot not root cause of historical timeouts.
