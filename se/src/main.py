@@ -184,6 +184,7 @@ async def _activate_fork_owned(
         store.activate_fork_execution(
             bootstrap,
             identity=identity,
+            require_active_owner=True,
         ),
         name=f"fork-activation:{bootstrap.execution_id}",
     )
@@ -295,6 +296,9 @@ async def execute_forked_agent_task_control_plane(
                 identity=identity,
             )
         except asyncio.CancelledError:
+            raise
+        except PermissionError:
+            await supervisor.release_reserved(token)
             raise
         except BaseException:
             # Every ordinary pre-WIN exit releases process-local ownership.
@@ -462,8 +466,11 @@ async def execute_retried_agent_task_control_plane(
     try:
         try:
             activation = await store.activate_retry_execution(
-                bootstrap, identity=identity
+                bootstrap, identity=identity, require_active_owner=True
             )
+        except PermissionError:
+            await supervisor.release_reserved(token)
+            raise
         except BaseException:
             await supervisor.release_reserved(token)
             latest = await store.load_execution(admission.execution_id)
@@ -572,6 +579,7 @@ async def _activate_aggregate_owned(
         store.activate_aggregate_execution(
             bootstrap,
             identity=identity,
+            require_active_owner=True,
         ),
         name=f"aggregate-activation:{bootstrap.execution_id}",
     )
@@ -702,6 +710,9 @@ async def execute_aggregated_agent_task_control_plane(
                 identity=identity,
             )
         except asyncio.CancelledError:
+            raise
+        except PermissionError:
+            await supervisor.release_reserved(token)
             raise
         except BaseException:
             await supervisor.release_reserved(token)

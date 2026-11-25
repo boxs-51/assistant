@@ -879,6 +879,7 @@ class DurableAgentStore:
         bootstrap: AggregateExecutionBootstrap,
         *,
         identity: Identity,
+        require_active_owner: bool = False,
         now_utc: datetime | None = None,
     ) -> AggregateActivationResult:
         """Atomically acquire the single R9-F aggregate activation winner."""
@@ -912,7 +913,13 @@ class DurableAgentStore:
             # Frozen R9 order:
             # Task -> TaskBudget -> target Branch -> source Executions(sorted)
             # -> immutable receipt -> aggregate Execution CAS.
-            task = await uow.agents.get_task_for_update(bootstrap.task_id)
+            if require_active_owner:
+                await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
+                task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
+                if task is None:
+                    raise PermissionError("Agent task access denied.")
+            else:
+                task = await uow.agents.get_task_for_update(bootstrap.task_id)
             budget = await uow.agents.get_task_budget_for_update(
                 bootstrap.task_id
             )
@@ -1482,6 +1489,7 @@ class DurableAgentStore:
         bootstrap: RetryExecutionBootstrap,
         *,
         identity: Identity,
+        require_active_owner: bool = False,
         now_utc: datetime | None = None,
     ) -> RetryActivationResult:
         """Atomically acquire the single R9-C retry activation winner."""
@@ -1512,7 +1520,13 @@ class DurableAgentStore:
         async with self.uow_factory() as uow:
             # R9 lock order: Task -> Budget -> Branch -> source Execution ->
             # immutable receipt -> retry Execution CAS.
-            task = await uow.agents.get_task_for_update(bootstrap.task_id)
+            if require_active_owner:
+                await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
+                task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
+                if task is None:
+                    raise PermissionError("Agent task access denied.")
+            else:
+                task = await uow.agents.get_task_for_update(bootstrap.task_id)
             budget = await uow.agents.get_task_budget_for_update(bootstrap.task_id)
             branch = await uow.agents.get_task_branch_for_update(
                 bootstrap.branch_id
@@ -1614,6 +1628,7 @@ class DurableAgentStore:
         bootstrap: ForkExecutionBootstrap,
         *,
         identity: Identity,
+        require_active_owner: bool = False,
         now_utc: datetime | None = None,
     ) -> ForkActivationResult:
         """Atomically acquire R8-F RUNNING@1 -> RUNNING@2 authority."""
@@ -1650,7 +1665,13 @@ class DurableAgentStore:
         async with self.uow_factory() as uow:
             # Mandatory lock order frozen by R8-F:
             # Task -> TaskBudget -> Branch -> BranchContext -> immutable receipt -> E2 CAS.
-            task = await uow.agents.get_task_for_update(bootstrap.task_id)
+            if require_active_owner:
+                await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
+                task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
+                if task is None:
+                    raise PermissionError("Agent task access denied.")
+            else:
+                task = await uow.agents.get_task_for_update(bootstrap.task_id)
             if task is None:
                 raise ForkControlError(
                     "FORK_TASK_NOT_FOUND",

@@ -483,13 +483,14 @@ async def test_r8_f_cancel_wins_revision_one_race_and_blocks_runtime(tmp_path):
         activation_ready = asyncio.Event()
         allow_activation = asyncio.Event()
 
-        async def delayed_activation(bootstrap, *, identity, now_utc=None):
+        async def delayed_activation(bootstrap, *, identity, now_utc=None, require_active_owner=False):
             activation_ready.set()
             await allow_activation.wait()
             return await original_activate(
                 bootstrap,
                 identity=identity,
                 now_utc=now_utc,
+                require_active_owner=require_active_owner,
             )
 
         store.activate_fork_execution = delayed_activation
@@ -572,11 +573,13 @@ async def test_r8_f_activation_wins_then_task_cancel_forces_handoff_fail_close(
             *,
             identity,
             now_utc=None,
+            require_active_owner=False,
         ):
             result = await original_activate(
                 bootstrap,
                 identity=identity,
                 now_utc=now_utc,
+                require_active_owner=require_active_owner,
             )
             activation_committed.set()
             await allow_activation_return.wait()

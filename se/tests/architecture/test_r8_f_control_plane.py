@@ -141,7 +141,8 @@ class _Store:
             context=self.context,
         )
 
-    async def activate_fork_execution(self, bootstrap, *, identity):
+    async def activate_fork_execution(self, bootstrap, *, identity, require_active_owner):
+        assert require_active_owner is True
         self.activation_calls += 1
         assert bootstrap.execution_id == EXECUTION
         assert identity.user_id == USER

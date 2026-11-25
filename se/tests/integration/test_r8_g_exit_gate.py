@@ -534,3 +534,62 @@ async def test_r8_g_g4_restart_safe_cancel_settles_dormant_fork(tmp_path):
         await engine.dispose()
 
 
+
+
+@pytest.mark.asyncio
+async def test_ps_fork_revoke_before_activation_then_authorized_replay(tmp_path, monkeypatch):
+    from sqlalchemy import update
+    from se.src.infrastructure.storage.models.sql.user_data.user import User
+
+    engine, sessions, service, planner = await _setup(
+        tmp_path, name="ps_fork_activation_revoke.sqlite")
+    supervisor = AgentExecutionSupervisor()
+    runtime = _RuntimeProbe()
+    try:
+        source = await _seed_source(sessions, service, planner,
+            task_id="ps-fork-activation-revoke", fork_request_id="ps-revoke")
+        await _seed_owner_scope(sessions, source)
+        admission = await service.consume_fork_plan(source["plan"])
+        store = _store(sessions)
+        container = _container(store, planner, service, supervisor, runtime)
+        tid = source["task_id"]
+        request = _request(source, "ps-revoke", "fork-local")
+        before = await service.get_budget(tid)
+        task_before = await store.load_task(tid)
+        reserve = supervisor.reserve
+
+        async def set_status(status):
+            async with sessions() as db:
+                await db.execute(update(User).where(User.id == USER).values(status=status))
+                await db.commit()
+
+        async def reserve_then_revoke(context):
+            token = await reserve(context)
+            await set_status("inactive")
+            return token
+
+        with monkeypatch.context() as m:
+            m.setattr(supervisor, "reserve", reserve_then_revoke)
+            with pytest.raises(PermissionError):
+                await execute_forked_agent_task_control_plane(container, tid, request, _identity())
+        dormant = await store.load_execution(admission.execution_id)
+        task_after = await store.load_task(tid)
+        after = await service.get_budget(tid)
+        assert (dormant.state, dormant.revision) == ("RUNNING", 1)
+        assert (task_after.status, task_after.revision) == (task_before.status, task_before.revision)
+        assert (after.state, after.revision, after.active_executions) == (
+            before.state, before.revision, before.active_executions)
+        assert not runtime.contexts and supervisor.active_execution_ids() == ()
+
+        await set_status("active")
+        result = await execute_forked_agent_task_control_plane(container, tid, request, _identity())
+        await asyncio.wait_for(runtime.started.wait(), timeout=5)
+        assert result["execution_id"] == admission.execution_id
+        assert result["started"] is True
+        replay = await execute_forked_agent_task_control_plane(container, tid, request, _identity())
+        assert replay["execution_id"] == admission.execution_id and replay["started"] is False
+        assert runtime.revisions == [2]
+        assert (await service.get_budget(tid)).used_executions == before.used_executions
+    finally:
+        await supervisor.shutdown()
+        await engine.dispose()
