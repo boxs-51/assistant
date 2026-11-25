@@ -60,6 +60,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Cold Task start and Session restore](PS_COMPLETE_V1_COLD_TASK_START_20261125.md): 54ed9b07, behavioral RED -> GREEN, 10 selected PASS. Owner-scoped ASSIGNED start and Session restore; interrupted execution and orphan RUNNING recovery open.
 
+[Durable lifecycle chain](PS_COMPLETE_V1_DURABLE_LIFECYCLE_20261125.md): bafa77cf, fdaa43d8, d7c9f9dc, 2e97710f. Root dispatch/Session/Execution readback and shutdown regression scoped proof; interrupted execution recovery remains active.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
