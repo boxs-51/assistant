@@ -15,6 +15,7 @@ from se.src.infrastructure.storage.models.sql.agent import (
     TaskBudgetRecord,
 )
 from se.src.infrastructure.storage.models.sql.base import Base
+from se.src.infrastructure.storage.core.unit_of_work import SqlAlchemyUnitOfWork  # noqa: F401 - register canonical model graph
 from se.src.infrastructure.storage.repositories.agent import AgentRepository
 from se.src.infrastructure.storage.repositories.capability_invocations import (
     CapabilityInvocationRepository,
