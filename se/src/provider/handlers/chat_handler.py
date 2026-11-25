@@ -321,7 +321,7 @@ class ChatExecutionHandler(BaseExecutionHandler):
 
         for provider in healthy_execution_chain:
             with tracer.start_as_current_span(
-                f"provider_attempt:{provider.name}"
+                f"provider_attempt:{provider.name}", record_exception=False, set_status_on_exception=False
             ) as span:
                 span.set_attribute("provider.name", provider.name)
                 asset_attempt_terminal = False
@@ -409,7 +409,7 @@ class ChatExecutionHandler(BaseExecutionHandler):
                         # Provenance uses standard exception chaining so even
                         # immutable/custom exceptions remain supported.
                         raise
-                    span.record_exception(error)
+                    span.add_event("provider.failure", {"error.type": type(error).__name__})
                     last_exception = error
                     last_provider_name = provider.name
                     last_detail = wrap_provider_exception(
@@ -674,7 +674,7 @@ class ChatExecutionHandler(BaseExecutionHandler):
                 logger.warning(
                     "Provider stream failed",
                     provider=provider.name,
-                    error=str(error),
+                    error_type=type(error).__name__,
                     stream_started=stream_started,
                 )
                 detail = wrap_provider_exception(
@@ -708,7 +708,6 @@ class ChatExecutionHandler(BaseExecutionHandler):
                             logger.warning(
                                 "Provider stream cleanup failed in handler.",
                                 provider=provider.name,
-                                error=str(cleanup_error),
                                 error_type=type(cleanup_error).__name__,
                             )
 

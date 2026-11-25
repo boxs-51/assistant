@@ -41,8 +41,27 @@ def _provider_failure_payload(
 ) -> Dict[str, Any]:
     """Preserve legacy transport status while exposing stable provider metadata."""
 
+    # Exception text can contain upstream response bodies, credentials or
+    # personal content. Expose only server-defined messages and typed metadata.
+    messages = {
+        "PROVIDER_AUTHENTICATION_FAILED": "Provider authentication failed.",
+        "PROVIDER_RATE_LIMITED": "Provider rate limit exceeded.",
+        "PROVIDER_UNAVAILABLE": "Provider temporarily unavailable.",
+        "PROVIDER_MODEL_UNAVAILABLE": "Provider model unavailable.",
+        "PROVIDER_RESPONSE_INVALID": "Provider response invalid.",
+        "PROVIDER_FALLBACK_EXHAUSTED": "No available provider.",
+        "PROVIDER_DEADLINE_EXCEEDED": "Provider deadline exceeded.",
+        "PROVIDER_CALL_TIMEOUT": "Provider call timed out.",
+        "PROVIDER_FIRST_RESPONSE_TIMEOUT": "Provider first response timed out.",
+        "PROVIDER_STREAM_IDLE_TIMEOUT": "Provider stream timed out.",
+    }
+    message = ("Provider resource not found." if status_code == 404 else
+               "Provider operation not supported." if status_code == 501 else
+               "Provider operation failed.")
+    if isinstance(error, (ProviderError, ProviderTimeoutError)):
+        message = messages.get(error.code, message)
     payload: Dict[str, Any] = {
-        "error": str(error),
+        "error": message,
         "status_code": status_code,
     }
     if isinstance(error, (ProviderError, ProviderTimeoutError)):
@@ -182,7 +201,6 @@ class ProviderRuntime(BaseRuntime):
             logger.warning(
                 "CAS-F5-D asset projection initialization failed; "
                 "canonical assets remain fail-closed.",
-                error=str(exc),
                 error_type=type(exc).__name__,
             )
             return None
@@ -209,7 +227,6 @@ class ProviderRuntime(BaseRuntime):
             logger.warning(
                 "CAS-F7-P1 generated-media canonicalizer unavailable; "
                 "ordinary text inference remains enabled.",
-                error=str(exc),
                 error_type=type(exc).__name__,
             )
             return GeneratedAssetCanonicalizer.unavailable()
@@ -410,7 +427,6 @@ class ProviderRuntime(BaseRuntime):
                         except Exception as cleanup_error:
                             logger.warning(
                                 "Provider runtime stream cleanup failed.",
-                                error=str(cleanup_error),
                                 error_type=type(cleanup_error).__name__,
                             )
 
@@ -437,7 +453,7 @@ class ProviderRuntime(BaseRuntime):
                 },
             ))
         except NoAvailableProviderError as e:
-            logger.critical("Provider execution failed: No provider available", error=str(e))
+            logger.critical("Provider execution failed: No provider available", error_type=type(e).__name__)
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=session_id,
@@ -448,7 +464,7 @@ class ProviderRuntime(BaseRuntime):
                 }
             ))
         except Exception as e:
-            logger.error("Unhandled error in ProviderRuntime", error=str(e))
+            logger.error("Unhandled error in ProviderRuntime", error_type=type(e).__name__)
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=session_id,
@@ -490,7 +506,7 @@ class ProviderRuntime(BaseRuntime):
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=session_id,
-                payload={"error": str(e), "status_code": 503 if isinstance(e, NoAvailableProviderError) else 500}
+                payload=_provider_failure_payload(e, status_code=503 if isinstance(e, NoAvailableProviderError) else 500)
             ))
 
     async def _handle_model_operation(self, event: BaseEvent) -> None:
@@ -513,19 +529,19 @@ class ProviderRuntime(BaseRuntime):
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=session_id,
-                payload={"error": str(e), "status_code": 404}
+                payload=_provider_failure_payload(e, status_code=404)
             ))
-        except NotImplementedError:
+        except NotImplementedError as e:
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=session_id,
-                payload={"error": f"Functionality not implemented for '{provider_name}'.", "status_code": 501}
+                payload=_provider_failure_payload(e, status_code=501)
             ))
         except Exception as e:
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=session_id,
-                payload={"error": str(e), "status_code": 500}
+                payload=_provider_failure_payload(e, status_code=500)
             ))
 
     async def _handle_file_operation(self, event: BaseEvent) -> None:
@@ -544,11 +560,11 @@ class ProviderRuntime(BaseRuntime):
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=session_id,
-                payload={"error": str(e), "status_code": 404}
+                payload=_provider_failure_payload(e, status_code=404)
             ))
         except Exception as e:
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=session_id,
-                payload={"error": str(e), "status_code": 500}
+                payload=_provider_failure_payload(e, status_code=500)
             ))

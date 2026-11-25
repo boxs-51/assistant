@@ -413,7 +413,6 @@ class ProviderExecutor:
             logger.warning(
                 "Provider execution failed after all retries.",
                 provider=provider.name,
-                error=str(e),
                 error_type=type(e).__name__,
                 error_label=error_label,
             )
@@ -621,7 +620,6 @@ class ProviderExecutor:
                         logger.warning(
                             "Provider stream cleanup failed.",
                             provider=provider.name,
-                            error=str(cleanup_error),
                             error_type=type(cleanup_error).__name__,
                         )
 
@@ -662,7 +660,6 @@ class ProviderExecutor:
             logger.warning(
                 "Provider stream execution failed.",
                 provider=provider.name,
-                error=str(e),
                 error_type=type(e).__name__,
                 error_label=error_label,
             )
@@ -757,7 +754,6 @@ class ProviderExecutor:
             logger.warning(
                 "Provider generic execution failed after all retries.",
                 provider=provider.name,
-                error=str(e),
                 error_type=type(e).__name__,
                 error_label=error_label,
             )

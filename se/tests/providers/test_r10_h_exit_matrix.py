@@ -474,7 +474,14 @@ class _CaptureFailingChunkBus:
 
 
 @pytest.mark.asyncio
-async def test_r10_h_runtime_cleanup_failure_does_not_mask_publication_error():
+async def test_r10_h_runtime_cleanup_failure_does_not_mask_publication_error(monkeypatch):
+    from se.src.runtimes.provider import runtime as provider_runtime
+    original_payload = provider_runtime._provider_failure_payload
+    observed_errors = []
+    def capture_error(error, **kwargs):
+        observed_errors.append(error)
+        return original_payload(error, **kwargs)
+    monkeypatch.setattr(provider_runtime, "_provider_failure_payload", capture_error)
     stream = _CleanupFailingRuntimeStream()
     bus = _CaptureFailingChunkBus()
     runtime = ProviderRuntime(circuit_breaker_manager=object())
@@ -501,7 +508,11 @@ async def test_r10_h_runtime_cleanup_failure_does_not_mask_publication_error():
         "provider.stream.chunk_emitted",
         "provider.failed",
     ]
-    assert bus.events[-1].payload["error"] == "publication authority"
+    assert len(observed_errors) == 1
+    assert type(observed_errors[0]) is ValueError
+    assert str(observed_errors[0]) == "publication authority"
+    assert bus.events[-1].payload["error"] == "Provider operation failed."
+    assert bus.events[-1].payload["_server_stream_aborted"] is True
 
 
 class _BlockingCancellationBus:
