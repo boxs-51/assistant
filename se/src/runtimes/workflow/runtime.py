@@ -175,6 +175,19 @@ class WorkflowRuntime(BaseRuntime):
                     raise PermissionError("Agent is not permitted for this identity.")
         return selection, identity, enforced
 
+    async def _authorize_personal_agent_execution(self, agent_id, identity, *, agent=None):
+        if (agent_id is None
+                or getattr(self.container, "personal_agent_durability", False) is not True):
+            return
+        from ...application.personal_agents import authorize_new_agent_execution
+        try:
+            await authorize_new_agent_execution(
+                self.container, identity, agent_id, agent=agent)
+        except PermissionError:
+            raise AgentPolicyError("AGENT_NOT_PERMITTED", 403) from None
+        except Exception:
+            raise AgentPolicyError("AGENT_ADMISSION_UNAVAILABLE", 503) from None
+
     def consume_chat_admission(self, event: BaseEvent) -> _ChatAdmission | None:
         """One-time proof: only the Workflow owner can mint an admission receipt."""
         token = event.payload.get("_server_admission_ticket")
@@ -284,6 +297,18 @@ class WorkflowRuntime(BaseRuntime):
                         raise AgentPolicyError(
                             "CHAT_GRANT_EPOCH_UNAVAILABLE", 503,
                         ) from None
+
+            if mode == "AGENT" and getattr(self.container, "personal_agent_durability", False) is True:
+                try:
+                    personal_selection, personal_identity, _ = self._select_authorized_agent(
+                        body, event.payload["identity"])
+                except PermissionError:
+                    raise AgentPolicyError("AGENT_NOT_PERMITTED", 403) from None
+                if personal_identity is None and personal_selection.agent_id is not None:
+                    raw = event.payload["identity"]
+                    personal_identity = raw if isinstance(raw, Identity) else Identity.model_validate(raw)
+                await self._authorize_personal_agent_execution(
+                    personal_selection.agent_id, personal_identity)
 
             # Bounded admission leases, without a second persistent store.
             now = time.monotonic()
@@ -712,6 +737,7 @@ class WorkflowRuntime(BaseRuntime):
             if identity is None:
                 identity_data = event.payload.get("identity")
                 identity = identity_data if isinstance(identity_data, Identity) else Identity.model_validate(identity_data)
+            await self._authorize_personal_agent_execution(agent_id, identity, agent=agent)
             messages = body.get("messages", [])
             prompt = next((item.get("content") for item in reversed(messages) if item.get("role") == "user"), "")
             requested_limits = body.get("agent_limits")

@@ -26,11 +26,13 @@ class AgentCapabilityDriver(BaseCapabilityDriver):
         agent_runtime: Any,
         execution_id_factory: AgentExecutionIdFactory | None = None,
         execution_supervisor: Any | None = None,
+        admission_guard=None,
     ):
         super().__init__(definition)
         self._agent = agent
         self._agent_runtime = agent_runtime
         self._execution_supervisor = execution_supervisor
+        self._admission_guard = admission_guard
         self._execution_id_factory = (
             execution_id_factory or AgentExecutionIdFactory()
         )
@@ -65,6 +67,21 @@ class AgentCapabilityDriver(BaseCapabilityDriver):
                 capability_id=self.definition.capability_id,
                 invocation_id=context.invocation_id,
             ) from exc
+
+        if self._admission_guard is not None:
+            try:
+                await self._admission_guard(context.identity)
+            except Exception as exc:
+                denied = isinstance(exc, PermissionError)
+                raise CapabilityError(
+                    code="AGENT_NOT_PERMITTED" if denied else "AGENT_ADMISSION_UNAVAILABLE",
+                    message="Owner Agent admission denied." if denied else "Owner Agent admission unavailable.",
+                    category="AUTHORIZATION" if denied else "INTERNAL",
+                    retryable=not denied,
+                    safe_for_client=True,
+                    capability_id=self.definition.capability_id,
+                    invocation_id=context.invocation_id,
+                ) from None
 
         child_limits = AgentExecutionLimits()
         budget_bounds = [float(child_limits.timeout_seconds)]

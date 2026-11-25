@@ -45,6 +45,42 @@ def validate_owner_agent_configuration(row, owner: str):
     return canonical
 
 
+async def authorize_new_agent_execution(container, identity, agent_id: str, *, agent=None, expected_owner=None):
+    """Authorize a fresh execution from durable state, not a cached runtime grant.
+
+    The SQL fence is the admission point; do not hold it over inference.
+    Existing Task/Execution continuation has its own authority path.
+    """
+    if (identity is None or identity.auth_type != "jwt" or not identity.user_id):
+        raise PermissionError("Owner Agent admission denied.")
+    try:
+        catalog = container.capability_runtime.catalog
+        if catalog.contains_definition(agent_id):
+            definition = catalog.get_definition(agent_id)
+            catalog_owner = definition.metadata.get("caller_owner_user_id")
+            if expected_owner is not None and catalog_owner != expected_owner:
+                raise PermissionError("Owner Agent admission denied.")
+            expected_owner = catalog_owner
+        if expected_owner is not None and expected_owner != identity.user_id:
+            raise PermissionError("Owner Agent admission denied.")
+        async with container.uow_factory() as uow:
+            row = await uow.agents.lock_new_personal_agent(identity.user_id, agent_id)
+            if row is None:
+                if expected_owner is not None:
+                    raise PermissionError("Owner Agent admission denied.")
+            else:
+                canonical = validate_owner_agent_configuration(row, identity.user_id)
+                if agent is not None and canonical_agent_values(
+                    agent, identity.user_id
+                )["canonical_digest"] != canonical["canonical_digest"]:
+                    raise RuntimeError("Agent definition differs from durable configuration.")
+            await uow.commit()
+    except PermissionError:
+        raise PermissionError("Owner Agent admission denied.") from None
+    except Exception:
+        raise RuntimeError("Owner Agent admission unavailable.") from None
+
+
 def owner_agent_definition(body: AgentDefinition, owner: str) -> CapabilityDefinition:
     return CapabilityDefinition(
         id=body.name, name=body.name, description=body.goal, input_schema={"type": "object"},
@@ -97,6 +133,9 @@ def attach_owner_agent(container, body, definition):
         definition, body, container.agent_runtime,
         execution_supervisor=getattr(container, "agent_execution_supervisor", None),
         execution_id_factory=getattr(container, "agent_execution_id_factory", None),
+        admission_guard=lambda identity: authorize_new_agent_execution(
+            container, identity, body.name, agent=body,
+            expected_owner=definition.metadata["caller_owner_user_id"]),
     )
     item = CapabilityImplementation.from_definition(
         definition, implementation_id=iid, location=CapabilityExecutionLocation.SERVER,
