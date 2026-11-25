@@ -1,10 +1,26 @@
 # CHECK_POINT_ACTION — assistant Project Work Ledger
 
 Current track: Personal AI Server / PS-COMPLETE-V1.
-Updated 2026-11-25 (+07).
+Updated: 2026-11-25 (+07).
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 Branch: feature/mod01-s2-server-default-red-first.
-Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01.01 read gate and Cancel revoke fixed (other mutation/admission open); PS-02.01 cleanup fixed; personal product PARTIAL / RELEASE HOLD / ENFORCED OFF constraint.
+Verified baseline: 4435acb127cc5613059d6d22dbb76dc57ca3a127 (clean before this update).
+Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 in progress (R03 PARTIAL); PS-02.01 embedding cleanup scoped PASS; RELEASE HOLD; ENFORCED OFF constraint.
+
+## Current action — read this first
+Owner request: "cap nhat action checkpoint roi tiep tuc" (update action checkpoint and continue).
+Goal: functional single-Owner personal server, not multi-user expansion or release certification. Autonomous local development authorized by [Owner decision](docs/checkpoints/current/PS_COMPLETE_V1_DEVELOPMENT_AUTHORITY_20261125.md).
+
+| Priority | Action | State / acceptance |
+|---|---|---|
+| 1 | PS-01.05 Interrupted execution / orphan RUNNING Task | IN_PROGRESS: trace Task CAS -> Execution creation -> lease/sweep; RED-first proof; never blindly restart an uncertain invocation |
+| 2 | Session/Execution durable readback and close | NEXT: SQL scoped Owner, cold read/write, no cache-only authority |
+| 3 | PS-01 completion | Remaining recovery, retry/cancel and budget checks; signed transport acceptance; keep residuals explicit |
+| 4 | PS-02 Provider | Real personal chat path, safe deadline/cancel/errors; external calls require separate permission |
+| 5 | PS-03 through PS-07 | Context/Memory, Capability/Tool/MCP/HITL, Storage, Client, composed acceptance |
+
+Latest verified source: 54ed9b07 (cold ASSIGNED Task start and Session metadata restore), 10 selected PASS, 122.38s, exit0. Fresh coordinator on isolated SQLite, not physical restart or live Provider.
+Next action does not authorize live DB migration, push, merge, deploy, external Provider request or ENFORCED change. Preserve historical evidence and source; local commit per slice.
 
 ## Current entry points
 - [Active roadmap and Goal Ledger](docs/checkpoints/current/PS_COMPLETE_V1_ROADMAP_20261124.md)
@@ -42,7 +58,7 @@ Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01.01 read gate and C
 
 ## Current handoff
 PS-00: source custody committed; documentation reconciliation and final Git readback.
-PS-01.01: P1-08C Phase B; historical 13 FAIL/5 PASS; signed HTTP aggregate RED mismatch/orphan/inactive=200. Scoped read fix b6c71cf8; Cancel writer fix e5fc9752, 42 selected PASS. Start/execute and other mutation-side authority remain open.
+PS-01.01: P1-08C Phase B; historical 13 FAIL/5 PASS; signed HTTP aggregate RED mismatch/orphan/inactive=200. Scoped read fix b6c71cf8; Cancel writer fix e5fc9752, 42 selected PASS. Start/execute and branch mutation/activation addressed in later slices below; residual SQL and transport checks remain.
 PS-02.01: cleanup fix 4f45e25b; targeted GREEN. See continuation checkpoint.
 PS-01.02: durable Start/Execute admission fixed at 4727fd0c, 7 selected PASS plus 2 follow-up PASS at 2e055848; branch writer 39feb998: 14 architecture PASS and 3 SQL denial PASS markers (suite timed out); Fork/Retry replay/consume scope 0bf56f2b: 21 architecture PASS + 1 real SQLite Fork positive/replay PASS; activation scope f5b9759c: 6 RED -> GREEN, 30 architecture PASS + 1 SQLite revoke/restore Fork PASS; next Agent lifecycle/versioning, residual branch SQL checks retained. PS-01.03: version selection SQL/API b6c91f1a, 19 selected PASS; selected root Task admission b5569cf4, 13 selected PASS; physical Agent disable/Session join 7075746f, 21 pre-Join + 10 final targeted PASS (overlap); Chat/Capability/Workflow admission 50e446f3, 4 RED -> GREEN, 93 selected PASS; cold Task start/Session restore 54ed9b07, 10 selected PASS; next interrupted execution and orphan RUNNING recovery, Session/Execution durable readback. Provider, Context/Memory, Capability, Storage, Client and integration remain open. Owner explicitly authorizes autonomous development within roadmap, no canonical Issue prerequisite; release gates unchanged.
 
