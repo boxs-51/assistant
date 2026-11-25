@@ -24,11 +24,13 @@ Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01.01 read gate and C
 
 - [Start/Execute admission](docs/checkpoints/current/PS_COMPLETE_V1_START_ADMISSION_20261125.md)
 
+- [Start verification and branch authority](docs/checkpoints/current/PS_COMPLETE_V1_BRANCH_AUTHORITY_20261125.md)
+
 ## Current handoff
 PS-00: source custody committed; documentation reconciliation and final Git readback.
 PS-01.01: P1-08C Phase B; historical 13 FAIL/5 PASS; signed HTTP aggregate RED mismatch/orphan/inactive=200. Scoped read fix b6c71cf8; Cancel writer fix e5fc9752, 42 selected PASS. Start/execute and other mutation-side authority remain open.
 PS-02.01: cleanup fix 4f45e25b; targeted GREEN. See continuation checkpoint.
-PS-01.02: durable Start/Execute admission fixed at 4727fd0c, 7 selected PASS; duplicate and TBO command receipts pending. PS-01.03 onward: Agent lifecycle, Provider, Context/Memory, Capability, Storage, Client, integration. Owner explicitly authorizes autonomous development within roadmap, no canonical Issue prerequisite; release gates unchanged.
+PS-01.02: durable Start/Execute admission fixed at 4727fd0c, 7 selected PASS plus 2 follow-up PASS at 2e055848; branch writer fix 39feb998 UNVERIFIED (host timeout). PS-01.03 onward: Agent lifecycle, Provider, Context/Memory, Capability, Storage, Client, integration. Owner explicitly authorizes autonomous development within roadmap, no canonical Issue prerequisite; release gates unchanged.
 
 Every work slice: inspect current source/authority, trace root cause, test, record exact evidence and gaps, update checkpoint, commit explicit paths locally, verify clean status. WIP is not release. No push/merge/deploy or ENFORCED activation implicit.
 

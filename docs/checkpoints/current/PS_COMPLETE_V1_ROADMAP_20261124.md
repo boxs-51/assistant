@@ -44,6 +44,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Start/Execute admission](PS_COMPLETE_V1_START_ADMISSION_20261125.md): 4727fd0c, 7 selected PASS (8 scenarios in aggregate); duplicate/TBO receipt pending, remaining mutation authority and lifecycle open.
 
+[Start verification and branch authority](PS_COMPLETE_V1_BRANCH_AUTHORITY_20261125.md): duplicate/TBO follow-up 2 PASS; Discard/Adopt/Aggregate writer fix 39feb998, dynamic verification blocked by host timeouts. Fork/Retry and lifecycle remain open.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
