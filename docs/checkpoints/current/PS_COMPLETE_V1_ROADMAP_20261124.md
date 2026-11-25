@@ -62,6 +62,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Durable lifecycle chain](PS_COMPLETE_V1_DURABLE_LIFECYCLE_20261125.md): bafa77cf, fdaa43d8, d7c9f9dc, 2e97710f. Root dispatch/Session/Execution readback and shutdown regression scoped proof; interrupted execution recovery remains active.
 
+[Recovery and Provider egress](PS_COMPLETE_V1_RECOVERY_PROVIDER_EGRESS_20261125.md): 3a5ef36e standalone H1-A 9 PASS; e36f0848 Gemini G3 RED -> GREEN, 114 offline PASS; 6fa163ac personal HTTP 38 PASS. R03 partial (fresh lease and replay authority gaps); PS-02 active, no external egress.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
