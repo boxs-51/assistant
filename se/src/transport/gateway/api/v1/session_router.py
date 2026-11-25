@@ -138,6 +138,54 @@ async def summarize_owned_session(
     return result if result is not None else {"status": "NO_MESSAGES"}
 
 
+
+
+async def _read_personal_memory(container, identity, session_id, *, limit, memory_id=None, after_id=None):
+    if getattr(container, "personal_agent_durability", False) is not True:
+        raise HTTPException(status_code=503, detail="Personal Memory service unavailable.")
+    if identity.auth_type != "jwt" or not identity.user_id:
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    from .....infrastructure.storage.services.personal_memory_read import read_session_memory
+    try:
+        async with container.uow_factory() as uow:
+            return await read_session_memory(uow.session, owner_user_id=identity.user_id,
+                session_id=session_id, limit=limit, memory_id=memory_id, after_id=after_id)
+    except PermissionError:
+        raise HTTPException(status_code=404, detail="Memory not found.") from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="Memory readback unavailable.") from None
+
+
+@router.get("/{session_id}/memory")
+async def list_owned_session_memory(
+    session_id: str,
+    identity: Identity = Depends(get_current_identity),
+    container: ApplicationContainer = Depends(get_container),
+    limit: int = 20,
+    after_id: str | None = None,
+):
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise HTTPException(status_code=422, detail="Invalid Memory limit.")
+    if after_id is not None and (len(after_id) != 64 or any(c not in "0123456789abcdef" for c in after_id)):
+        raise HTTPException(status_code=422, detail="Invalid Memory cursor.")
+    return await _read_personal_memory(container, identity, session_id, limit=limit, after_id=after_id)
+
+
+@router.get("/{session_id}/memory/{memory_id}")
+async def read_owned_session_memory(
+    session_id: str,
+    memory_id: str,
+    identity: Identity = Depends(get_current_identity),
+    container: ApplicationContainer = Depends(get_container),
+):
+    if len(memory_id) != 64 or any(c not in "0123456789abcdef" for c in memory_id):
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    rows = await _read_personal_memory(container, identity, session_id, limit=1, memory_id=memory_id)
+    if not rows:
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    return rows[0]
+
+
 @router.post(
     "/{session_id}/memory/promotions/tool-response",
     response_model=MemoryRecord,
