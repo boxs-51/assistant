@@ -151,12 +151,14 @@ class MultiAgentCoordinator:
         return session
 
     async def _restore_owned_session(self, session_id: str, identity: Identity) -> AgentSession:
-        if identity.auth_type != "jwt" or not identity.user_id:
-            raise PermissionError("Owner Session access denied.")
+        self._require_owner_jwt(identity)
         result = await self.durable_store.load_owned_session(session_id, identity.user_id)
         if result is None:
             raise PermissionError("Agent session access denied.")
-        row, members = result
+        return self._cache_durable_session(*result)
+
+    def _cache_durable_session(self, row, members) -> AgentSession:
+        session_id = row.id
         session = AgentSession(session_id=row.id, owner_user_id=row.owner_user_id,
             agent_ids=members, status=AgentSessionStatus(row.status),
             created_at=self._record_timestamp(row.created_at, time.time()),
@@ -273,8 +275,31 @@ class MultiAgentCoordinator:
         session.updated_at = time.time()
         return message
 
-    async def send_message_async(self, *args, **kwargs) -> AgentMessage:
-        message = self.send_message(*args, **kwargs)
+    @staticmethod
+    def _require_owner_jwt(identity: Identity):
+        if identity.auth_type != "jwt" or not identity.user_id:
+            raise PermissionError("Owner Session access denied.")
+
+    def _message_from_record(self, row) -> AgentMessage:
+        return AgentMessage(message_id=row.id, session_id=row.session_id,
+            sender_id=row.sender_id, recipient_id=row.recipient_id,
+            message_type=AgentMessageType(row.message_type), payload=row.payload,
+            created_at=self._record_timestamp(row.created_at, time.time()))
+
+    async def send_message_async(self, session_id: str, sender_id: str,
+                                 message_type: AgentMessageType, payload: dict,
+                                 identity: Identity, recipient_id: Optional[str] = None) -> AgentMessage:
+        if self.personal_agent_admission:
+            self._require_owner_jwt(identity)
+            if self.durable_store is None:
+                raise RuntimeError("Durable Session unavailable.")
+            record = await self.durable_store.save_personal_session_message(identity.user_id, {
+                "id": f"msg_{uuid.uuid4().hex}", "session_id": session_id,
+                "sender_id": sender_id, "recipient_id": recipient_id,
+                "message_type": message_type.value, "payload": payload,
+            })
+            return self._message_from_record(record)
+        message = self.send_message(session_id, sender_id, message_type, payload, identity, recipient_id)
         await self._persist("save_message", {
             "id": message.message_id,
             "session_id": message.session_id,
@@ -288,6 +313,24 @@ class MultiAgentCoordinator:
     def list_messages(self, session_id: str, identity: Identity) -> List[AgentMessage]:
         self._require_session(session_id, identity)
         return list(self._messages[session_id])
+
+    async def list_messages_async(self, session_id: str, identity: Identity) -> List[AgentMessage]:
+        if not self.personal_agent_admission:
+            return self.list_messages(session_id, identity)
+        self._require_owner_jwt(identity)
+        if self.durable_store is None:
+            raise RuntimeError("Durable Session unavailable.")
+        rows = await self.durable_store.list_personal_session_messages(session_id, identity.user_id)
+        return [self._message_from_record(row) for row in rows]
+
+    async def close_session_async(self, session_id: str, identity: Identity) -> AgentSession:
+        if not self.personal_agent_admission:
+            return self.close_session(session_id, identity)
+        self._require_owner_jwt(identity)
+        if self.durable_store is None:
+            raise RuntimeError("Durable Session unavailable.")
+        row, members = await self.durable_store.close_personal_session(session_id, identity.user_id)
+        return self._cache_durable_session(row, members)
 
     def create_task(
         self,

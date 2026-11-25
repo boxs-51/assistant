@@ -185,8 +185,13 @@ async def list_agent_messages(
     identity: Identity = Depends(get_current_identity),
 ):
     try:
+        if getattr(coordinator, "personal_agent_admission", False) is True:
+            return await coordinator.list_messages_async(session_id, identity)
         return coordinator.list_messages(session_id, identity)
     except Exception as error:
+        if (getattr(coordinator, "personal_agent_admission", False) is True
+                and not isinstance(error, PermissionError)):
+            raise HTTPException(status_code=503, detail="Agent Session unavailable.") from None
         raise map_error(error) from error
 
 
@@ -206,6 +211,9 @@ async def send_agent_message(
             recipient_id=body.recipient_id,
         )
     except Exception as error:
+        if (getattr(coordinator, "personal_agent_admission", False) is True
+                and not isinstance(error, PermissionError)):
+            raise HTTPException(status_code=503, detail="Agent Session unavailable.") from None
         raise map_error(error) from error
 
 
@@ -412,8 +420,13 @@ async def close_agent_session(
     identity: Identity = Depends(get_current_identity),
 ):
     try:
+        if getattr(coordinator, "personal_agent_admission", False) is True:
+            return await coordinator.close_session_async(session_id, identity)
         return coordinator.close_session(session_id, identity)
     except Exception as error:
+        if (getattr(coordinator, "personal_agent_admission", False) is True
+                and not isinstance(error, PermissionError)):
+            raise HTTPException(status_code=503, detail="Agent Session unavailable.") from None
         raise map_error(error) from error
 
 

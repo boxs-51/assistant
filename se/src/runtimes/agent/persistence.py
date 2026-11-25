@@ -346,6 +346,8 @@ class DurableAgentStore:
         async with self.uow_factory() as uow:
             if personal_agent_digests is not None:
                 from ...application.personal_agents import validate_owner_agent_configuration
+                if not agent_ids:
+                    await uow.agents.lock_personal_agent_owner(owner_user_id)
                 for agent_id in sorted(set(agent_ids)):
                     row = await uow.agents.lock_new_personal_agent(owner_user_id, agent_id)
                     if row is not None:
@@ -362,6 +364,33 @@ class DurableAgentStore:
             if row is None:
                 return None
             return row, await uow.agents.list_members(session_id)
+
+    async def list_personal_session_messages(self, session_id: str, owner_user_id: str):
+        async with self.uow_factory() as uow:
+            if await uow.agents.get_owned_session(session_id, owner_user_id) is None:
+                raise PermissionError("Agent session access denied.")
+            return await uow.agents.list_owned_session_messages(session_id, owner_user_id)
+
+    async def save_personal_session_message(self, owner_user_id: str, values: dict):
+        values = _normalize_json_fields(values, _MESSAGE_JSON_FIELDS, path="agent_messages")
+        async with self.uow_factory() as uow:
+            row = await uow.agents.lock_owned_session(values["session_id"], owner_user_id)
+            if row.status != "ACTIVE" or values["sender_id"] != owner_user_id:
+                raise PermissionError("Agent session message denied.")
+            recipient = values.get("recipient_id")
+            if recipient is not None:
+                await uow.agents.require_personal_session_member(
+                    owner_user_id, row.id, recipient)
+            record = await uow.agents.save_message(values)
+            await uow.commit()
+            return record
+
+    async def close_personal_session(self, session_id: str, owner_user_id: str):
+        async with self.uow_factory() as uow:
+            row = await uow.agents.close_owned_session(session_id, owner_user_id)
+            members = await uow.agents.list_members(session_id)
+            await uow.commit()
+            return row, members
 
     async def add_personal_session_agent(self, session_id: str, owner_user_id: str,
                                          agent_id: str, digest: str):

@@ -173,7 +173,7 @@ class AgentRepository(BaseRepository):
             statement = statement.with_for_update()
         return (await self.session.execute(statement)).one_or_none()
 
-    async def _lock_personal_agent_owner(self, owner_user_id: str):
+    async def lock_personal_agent_owner(self, owner_user_id: str):
         from ..models.sql.user_data.user import User
         owner_filter = and_(User.id == owner_user_id, User.status == "active")
         if self.session.get_bind().dialect.name == "sqlite":
@@ -191,7 +191,7 @@ class AgentRepository(BaseRepository):
 
     async def lock_new_personal_agent(self, owner_user_id: str, agent_id: str):
         """Owner fence shared with selection and disable; trusted non-personal IDs unchanged."""
-        await self._lock_personal_agent_owner(owner_user_id)
+        await self.lock_personal_agent_owner(owner_user_id)
         row = await self.lock_admitted_personal_agent(owner_user_id, agent_id)
         if row is not None and not row.admission_enabled:
             raise PermissionError("Agent unavailable for new admission.")
@@ -209,7 +209,7 @@ class AgentRepository(BaseRepository):
 
     async def set_personal_agent_admission(self, owner_user_id: str, agent_id: str,
                                            *, enabled: bool, expected_revision: int):
-        await self._lock_personal_agent_owner(owner_user_id)
+        await self.lock_personal_agent_owner(owner_user_id)
         model = PersonalAgentDefinitionRecord
         row = (await self.session.execute(select(model).where(
             model.agent_id == agent_id, model.owner_user_id == owner_user_id,
@@ -228,7 +228,7 @@ class AgentRepository(BaseRepository):
     async def lock_selection_for_task(self, owner_user_id: str, selection_id: str,
                                       session_id: str, agent_id: str):
         """Share the selection writer fence, and verify durable Session membership."""
-        await self._lock_personal_agent_owner(owner_user_id)
+        await self.lock_personal_agent_owner(owner_user_id)
         record = await self.get_personal_agent_selection(
             owner_user_id, selection_id, for_update=True)
         if record is None:
@@ -267,7 +267,7 @@ class AgentRepository(BaseRepository):
     ):
         """Owner-fenced CAS; callers commit only after validating the target."""
         model = PersonalAgentSelectionRecord
-        await self._lock_personal_agent_owner(owner_user_id)
+        await self.lock_personal_agent_owner(owner_user_id)
         target_model = PersonalAgentDefinitionRecord
         target = (await self.session.execute(
             select(target_model).where(target_model.agent_id == agent_id,
@@ -327,13 +327,31 @@ class AgentRepository(BaseRepository):
         )
         return result.scalar_one_or_none()
 
-    async def get_owned_session(self, session_id: str, owner_user_id: str):
+    async def get_owned_session(self, session_id: str, owner_user_id: str, *, for_update: bool = False):
         from ..models.sql.user_data.user import User
-        return (await self.session.execute(select(AgentSessionRecord)
+        statement = (select(AgentSessionRecord)
             .join(User, User.id == AgentSessionRecord.owner_user_id)
             .where(AgentSessionRecord.id == session_id,
                    AgentSessionRecord.owner_user_id == owner_user_id,
-                   User.status == "active"))).scalar_one_or_none()
+                   User.status == "active"))
+        if for_update:
+            statement = statement.with_for_update()
+        return (await self.session.execute(statement)).scalar_one_or_none()
+
+    async def lock_owned_session(self, session_id: str, owner_user_id: str):
+        await self.lock_personal_agent_owner(owner_user_id)
+        row = await self.get_owned_session(session_id, owner_user_id, for_update=True)
+        if row is None:
+            raise PermissionError("Agent session access denied.")
+        return row
+
+    async def close_owned_session(self, session_id: str, owner_user_id: str):
+        row = await self.lock_owned_session(session_id, owner_user_id)
+        if row.status == "ACTIVE":
+            row.status = "CANCELLED"
+            await self.session.flush()
+            await self.session.refresh(row)
+        return row
 
     async def add_member(self, session_id: str, agent_id: str):
         self.session.add(AgentSessionMemberRecord(session_id=session_id, agent_id=agent_id))
@@ -360,6 +378,17 @@ class AgentRepository(BaseRepository):
             .order_by(AgentMessageRecord.created_at.asc())
         )
         return list(result.scalars().all())
+
+    async def list_owned_session_messages(self, session_id: str, owner_user_id: str):
+        from ..models.sql.user_data.user import User
+        message = AgentMessageRecord
+        return list((await self.session.execute(select(message)
+            .join(AgentSessionRecord, AgentSessionRecord.id == message.session_id)
+            .join(User, User.id == AgentSessionRecord.owner_user_id)
+            .where(message.session_id == session_id,
+                   AgentSessionRecord.owner_user_id == owner_user_id,
+                   User.status == "active")
+            .order_by(message.created_at.asc(), message.id.asc()))).scalars().all())
 
     async def save_task(self, values: Dict[str, Any]):
         record = AgentTaskRecord(**values)
