@@ -37,7 +37,7 @@ class _GeminiOutcomeClient:
             return httpx.Response(
                 200,
                 headers={
-                    "X-Goog-Upload-URL": "https://upload.example/session/f5b"
+                    "X-Goog-Upload-URL": "https://generativelanguage.googleapis.com/upload/session/f5b"
                 },
                 request=httpx.Request(method, url),
             )

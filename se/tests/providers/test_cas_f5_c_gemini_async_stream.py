@@ -21,7 +21,7 @@ class _StreamingClient:
                 200,
                 headers={
                     "X-Goog-Upload-URL":
-                    "https://upload.example/session/f5c"
+                    "https://generativelanguage.googleapis.com/upload/session/f5c"
                 },
                 request=httpx.Request(method, url),
             )

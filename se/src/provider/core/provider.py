@@ -27,7 +27,8 @@ class BaseProvider(ABC):
         api_mapper: ApiTypeMapper,
         model_mapper: ModelMapper,
         capability_manager: ModelCapabilityManager,
-        provider_capabilities: Set[ProviderCapability] = set()
+        provider_capabilities: Set[ProviderCapability] = set(),
+        *, follow_redirects: bool | None = None
     ):
         super().__init__()
         self.name = provider_name
@@ -37,6 +38,8 @@ class BaseProvider(ABC):
         self.mapper = model_mapper
         self.capability_manager = capability_manager
         self.provider_capabilities = provider_capabilities
+        self._redirect_options = ({} if follow_redirects is None
+                                  else {"follow_redirects": follow_redirects})
 
     def has_provider_capability(self, capability: ProviderCapability) -> bool:
         """Kiểm tra xem nhà cung cấp có hỗ trợ một năng lực nhất định hay không."""
@@ -146,6 +149,7 @@ class BaseProvider(ABC):
                 params=params,
                 headers=auth_headers,
                 timeout=timeout,
+                **self._redirect_options,
             )
             
             logger.info(
@@ -219,6 +223,7 @@ class BaseProvider(ABC):
                 params=params,
                 headers=auth_headers,
                 timeout=timeout,
+                **self._redirect_options,
             ) as response:
                 response.raise_for_status()
                 yield response

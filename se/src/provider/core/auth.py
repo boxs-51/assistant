@@ -1,3 +1,4 @@
+import httpx
 from abc import ABC, abstractmethod
 from typing import Dict, Tuple
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
@@ -22,11 +23,27 @@ class BearerToken(AuthStrategy):
         return url, headers
     
 class ApiKeyHeader(AuthStrategy):
-    def __init__(self, api_key: str, header_name="x-goog-api-key"):
+    def __init__(self, api_key: str, header_name="x-goog-api-key", *, allowed_https_host=None):
         self.api_key = api_key
         self.header_name = header_name
+        self.allowed_https_host = allowed_https_host
+
+    def validate_url(self, url: str) -> None:
+        if self.allowed_https_host is None:
+            return
+        try:
+            target = httpx.URL(url)
+            allowed = (target.scheme == "https"
+                       and target.host == self.allowed_https_host
+                       and target.port in (None, 443)
+                       and not target.userinfo and not target.fragment)
+        except (ValueError, httpx.InvalidURL):
+            allowed = False
+        if not allowed:
+            raise PermissionError("Provider outbound origin denied.")
 
     def prepare_request(self, url, headers):
+        self.validate_url(url)
         headers[self.header_name] = self.api_key
         return url, headers
 

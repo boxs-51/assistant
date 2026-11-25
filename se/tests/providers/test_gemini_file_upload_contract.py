@@ -16,7 +16,7 @@ class _FakeProviderClient:
             return httpx.Response(
                 200,
                 headers={
-                    "X-Goog-Upload-URL": "https://upload.example/session/abc"
+                    "X-Goog-Upload-URL": "https://generativelanguage.googleapis.com/upload/session/abc"
                 },
                 request=httpx.Request(method, url),
             )
@@ -77,7 +77,7 @@ async def test_gemini_resumable_upload_uses_x_goog_upload_url_and_protocol():
 
     upload_method, upload_url, upload_kwargs = client.calls[1]
     assert upload_method == "POST"
-    assert upload_url == "https://upload.example/session/abc"
+    assert upload_url == "https://generativelanguage.googleapis.com/upload/session/abc"
     assert upload_kwargs["headers"]["X-Goog-Upload-Offset"] == "0"
     assert upload_kwargs["headers"]["X-Goog-Upload-Command"] == "upload, finalize"
 

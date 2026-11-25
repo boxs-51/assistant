@@ -25,7 +25,9 @@ class GeminiProvider(BaseProvider):
         # 3. Lắp ráp các thành phần (Composition)
         super().__init__(
             provider_name="gemini",
-            auth_strategy=ApiKeyHeader(api_key=str(config.api_key), header_name="x-goog-api-key"),
+            auth_strategy=ApiKeyHeader(api_key=str(config.api_key), header_name="x-goog-api-key",
+                                       allowed_https_host="generativelanguage.googleapis.com"),
+            follow_redirects=False,
             endpoint_builder=EndpointBuilder(base_url=str(config.base_url)),
             api_mapper=ApiTypeMapper(api_map=GEMINI_API_MAP),
             model_mapper=ModelMapper(model_map=GEMINI_MODEL_MAP),

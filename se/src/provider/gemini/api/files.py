@@ -277,6 +277,7 @@ class GeminiFiles(FileProvider):
             json=file_metadata,
             headers=auth_headers,
             timeout=timeout if timeout else 300.0,
+            follow_redirects=False,
         )
         init_response.raise_for_status()
 
@@ -289,6 +290,8 @@ class GeminiFiles(FileProvider):
                     "Gemini resumable upload initialization succeeded but "
                     "did not return 'X-Goog-Upload-URL'."
                 )
+
+        self.provider.auth.validate_url(upload_url)
 
         logger.info(
             "Resumable upload session created. Streaming data from object..."
@@ -323,6 +326,7 @@ class GeminiFiles(FileProvider):
                 "X-Goog-Upload-Command": "upload, finalize",
             },
             timeout=timeout if timeout else 300.0,
+            follow_redirects=False,
         )
         upload_response.raise_for_status()
 

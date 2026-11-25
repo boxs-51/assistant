@@ -42,21 +42,29 @@ def _gemini_response(text="SQLite", *, reason="STOP", extra=None):
     result._elapsed = timedelta(milliseconds=3)
     return result
 
+# Current offline candidate, canonical LF bytes (Git content); original
+# 2026-11-23 raw-byte pin remains in historical checkpoint and Git history.
 SOURCE_SHA = {
     "se/src/context/manager.py":
-        "ef351d9f0ae1604617a54edd73172d2481b201e7ec95a68efa8f9584fd8d0150",
+        "a705e2bbaa3b9021788fd941c07b97cd662bfbb3a8020121ebb7282b6de3476d",
     "se/src/context/claim_evidence.py":
-        "64e5af1248a5e81225c5ab92c4b781562fbbe35dee18d1897478d54535d51841",
+        "d257422ece23e8999142d01ac76e38bd63f1a80b4a5bc073292b0e6f99ddb3e6",
     "se/src/provider/core/provider.py":
-        "f077df6eba192457e01e0e823cf0f1e88a0c1e6e849f706fc42582231a690177",
+        "a115dda771e401a0d55c0baa6906df7647b8e4f67e933ba5874baf231ba6802c",
     "se/src/provider/gemini/converters/chats/response.py":
-        "06cecd94b0fa9b20aa7a2b19f915c53b894badfe331cdc4f68b95d400bcdf28e",
+        "f27adfa522409643e764189472dce3987a0412f831894e53428117ac031d15aa",
+    "se/src/provider/core/auth.py":
+        "e08f1f3f92b8038b756952a5d05d49d52162010880810d5755afab7a84017a38",
+    "se/src/provider/gemini/__init__.py":
+        "69bfaf7a3e2064fe56f6f83307f7ce590cbfe9c3d15be505feba76732ea4337d",
+    "se/src/provider/gemini/api/files.py":
+        "acda65ee4b3802aedee2bdf4a9b0b03ade593bffeb0015bad65eef0fd57c11c4",
 }
 
 
 def test_g0_pinned_source_ast_and_hashes():
     for path, expected in SOURCE_SHA.items():
-        raw = Path(path).read_bytes()
+        raw = Path(path).read_bytes().replace(b"\r\n", b"\n")
         assert hashlib.sha256(raw).hexdigest() == expected, path
         ast.parse(raw.decode("utf8"), filename=path)
 
@@ -156,7 +164,8 @@ async def test_g3_red_unapproved_origin_must_be_blocked_before_send():
         enabled=True, api_key=KEY, base_url="https://example.invalid"))
     async with httpx.AsyncClient(transport=httpx.MockTransport(capture),
                                  trust_env=False, follow_redirects=False) as client:
-        await untrusted.chat.chat(body=body(), http_client=client, timeout=5.0)
+        with pytest.raises(PermissionError):
+            await untrusted.chat.chat(body=body(), http_client=client, timeout=5.0)
     assert seen == [], "G3: missing origin allowlist at outbound boundary"
 
 
@@ -186,9 +195,8 @@ async def test_g4_red_raw_response_must_not_escape_gateway_metadata():
 async def test_g4_red_unrecognized_native_finish_must_not_be_stop():
     """RED: unrecognized native stop reason must not become success."""
     response = _gemini_response(reason="UNRECOGNIZED_REASON")
-    result = await ResponseChats().adapt_chat(response)
-    assert result.choices[0].finish_reason != "stop", (
-        "G4: unknown native finishReason laundered into STOP")
+    with pytest.raises(ResponseValidationError, match="Unsupported Gemini finish reason"):
+        await ResponseChats().adapt_chat(response)
 
 
 @pytest.mark.asyncio
