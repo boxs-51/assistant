@@ -259,13 +259,14 @@ def test_h1a_freezes_lifecycle_and_external_authority_closed() -> None:
 
     assert "H1ARecoveryControlPlane(" in main
     assert "await recovery_control_plane.start()" in main
-    assert "await recovery_control_plane.quiesce()" in main
-    assert main.index("await recovery_control_plane.quiesce()") < main.index(
-        "await container.agent_execution_supervisor.quiesce()"
-    )
-    assert main.index("await recovery_control_plane.quiesce()") < main.index(
-        "await storage_engine.disconnect()"
-    )
+    # PS-STAB-03 moved shutdown through the failure-preserving cleanup helper.
+    # The transport lifespan matrix independently exercises actual call order.
+    recovery_cleanup = 'await clean(recovery_control_plane, "quiesce")'
+    supervisor_cleanup = 'await clean(container.agent_execution_supervisor, "quiesce")'
+    storage_cleanup = 'await clean(storage_engine, "disconnect")'
+    assert recovery_cleanup in main
+    assert main.index(recovery_cleanup) < main.index(supervisor_cleanup)
+    assert main.index(recovery_cleanup) < main.index(storage_cleanup)
 
 
 def test_h1a_exit_gate_requires_fresh_production_preclaim() -> None:
