@@ -132,9 +132,15 @@ class AgentMessageRequest(GatewayBaseModel):
     recipient_id: Optional[str] = None
 
 
+class AgentSelectionRef(GatewayBaseModel):
+    selection_id: str = Field(min_length=1, max_length=255, strict=True)
+    expected_revision: int = Field(ge=1, le=2147483647, strict=True)
+
+
 class AgentTaskCreateRequest(GatewayBaseModel):
     session_id: str
     assigned_agent_id: str
+    selection: Optional[AgentSelectionRef] = None
     input: Dict[str, Any] = Field(default_factory=dict)
     parent_task_id: Optional[str] = None
     connection_id: Optional[str] = None

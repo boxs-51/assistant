@@ -9,6 +9,7 @@ from ...agent.registry import AgentRegistry
 from ...domain.schemas.agent import AgentDefinition
 from ...domain.schemas.identity import Identity
 from ...domain.schemas.multi_agent import (
+    AgentSelectionRef,
     AgentMessage,
     AgentMessageType,
     AgentSession,
@@ -268,10 +269,15 @@ class MultiAgentCoordinator:
         self._tasks[task.task_id] = task
         return task
 
-    async def create_task_async(self, *args, **kwargs) -> AgentTask:
+    async def create_task_async(self, *args, selection: AgentSelectionRef | None = None, **kwargs) -> AgentTask:
         identity = kwargs.get("identity")
         if identity is None and len(args) >= 4:
             identity = args[3]
+        if selection is not None:
+            if identity is None or identity.auth_type != "jwt" or not identity.user_id:
+                raise PermissionError("Owner JWT is required for Agent selection.")
+            if self.task_budget_service is None or self.durable_store is None:
+                raise RuntimeError("Durable Agent selection admission unavailable.")
         task = self.create_task(*args, **kwargs)
         values = {
             "id": task.task_id,
@@ -291,9 +297,18 @@ class MultiAgentCoordinator:
         }
         try:
             if self.task_budget_service is not None:
+                selection_kwargs = {}
+                if selection is not None:
+                    from ...application.personal_agents import canonical_agent_values
+                    agent = self._require_agent(task.assigned_agent_id, identity)
+                    selection_kwargs = {
+                        "selection": selection,
+                        "selection_agent_digest": canonical_agent_values(agent, identity.user_id)["canonical_digest"],
+                    }
                 await self.task_budget_service.create_task_with_budget(
                     values,
                     identity=identity,
+                    **selection_kwargs,
                 )
             else:
                 await self._persist("save_task", values)

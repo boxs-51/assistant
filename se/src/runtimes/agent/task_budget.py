@@ -83,6 +83,10 @@ class TaskBudgetConflictError(TaskBudgetError):
     code = "TASK_BUDGET_CONFLICT"
 
 
+class AgentSelectionConflictError(TaskBudgetConflictError):
+    code = "AGENT_SELECTION_CONFLICT"
+
+
 class TaskBudgetIncarnationChangedError(TaskBudgetConflictError):
     code = "USER_BUDGET_TASKBUDGET_INCARCATION_CHANGED"
 
@@ -657,6 +661,8 @@ class TaskBudgetService:
         limits: TaskBudgetLimits | None = None,
         policy: TaskBudgetPolicy | None = None,
         identity=None,
+        selection=None,
+        selection_agent_digest: str | None = None,
     ):
         """Atomically persist one AgentTask, TaskBudget and optional UBQ binding."""
         task_id = str(task_values.get("id") or "")
@@ -698,6 +704,24 @@ class TaskBudgetService:
                     parent_task_id=parent_task_id,
                     identity=identity,
                 )
+
+            if selection is not None:
+                from ...application.personal_agents import validate_owner_agent_configuration
+                if (identity is None or identity.auth_type != "jwt" or not identity.user_id
+                        or normalized_task.get("created_by") != identity.user_id
+                        or parent_task_id is not None):
+                    raise PermissionError("Owner root Task selection required.")
+                row, target = await uow.agents.lock_selection_for_task(
+                    identity.user_id, selection.selection_id,
+                    normalized_task["session_id"], normalized_task["assigned_agent_id"])
+                if not row.enabled:
+                    raise PermissionError("Agent selection disabled.")
+                if (row.revision != selection.expected_revision
+                        or row.agent_id != normalized_task["assigned_agent_id"]):
+                    raise AgentSelectionConflictError("Agent selection changed.")
+                canonical = validate_owner_agent_configuration(target, identity.user_id)
+                if canonical["canonical_digest"] != selection_agent_digest:
+                    raise AgentSelectionConflictError("Loaded Agent differs from selected definition.")
 
             if parent_task_id is not None:
                 parent = await uow.agents.lock_task_gc_serialization_fence(

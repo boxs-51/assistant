@@ -155,12 +155,12 @@ class AgentRepository(BaseRepository):
             )
         )).scalar_one_or_none()
 
-    async def get_personal_agent_selection(self, owner_user_id: str, selection_id: str):
+    async def get_personal_agent_selection(self, owner_user_id: str, selection_id: str, *, for_update: bool = False):
         """Selection read requires current Owner and matching physical target."""
         from ..models.sql.user_data.user import User
         model = PersonalAgentSelectionRecord
         target = PersonalAgentDefinitionRecord
-        return (await self.session.execute(
+        statement = (
             select(model, target)
             .join(User, User.id == model.owner_user_id)
             .join(target, and_(target.agent_id == model.agent_id,
@@ -168,15 +168,13 @@ class AgentRepository(BaseRepository):
             .where(model.owner_user_id == owner_user_id,
                    model.selection_id == selection_id,
                    User.status == "active", target.state == "ACTIVE")
-        )).one_or_none()
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        return (await self.session.execute(statement)).one_or_none()
 
-    async def put_personal_agent_selection(
-        self, owner_user_id: str, selection_id: str, *,
-        agent_id: str, expected_revision: int, enabled: bool,
-    ):
-        """Owner-fenced CAS; callers commit only after validating the target."""
+    async def _lock_personal_agent_owner(self, owner_user_id: str):
         from ..models.sql.user_data.user import User
-        model = PersonalAgentSelectionRecord
         owner_filter = and_(User.id == owner_user_id, User.status == "active")
         if self.session.get_bind().dialect.name == "sqlite":
             # Acquire the SQLite writer before reading authority or revision.
@@ -190,6 +188,34 @@ class AgentRepository(BaseRepository):
             )) is not None
         if not active:
             raise PermissionError("Owner is unavailable.")
+
+    async def lock_selection_for_task(self, owner_user_id: str, selection_id: str,
+                                      session_id: str, agent_id: str):
+        """Share the selection writer fence, and verify durable Session membership."""
+        await self._lock_personal_agent_owner(owner_user_id)
+        record = await self.get_personal_agent_selection(
+            owner_user_id, selection_id, for_update=True)
+        if record is None:
+            raise PermissionError("Agent selection unavailable.")
+        session = await self.session.scalar(
+            select(AgentSessionRecord.id).join(
+                AgentSessionMemberRecord, AgentSessionMemberRecord.session_id == AgentSessionRecord.id
+            ).where(AgentSessionRecord.id == session_id,
+                    AgentSessionRecord.owner_user_id == owner_user_id,
+                    AgentSessionRecord.status == "ACTIVE",
+                    AgentSessionMemberRecord.agent_id == agent_id).with_for_update()
+        )
+        if session is None:
+            raise PermissionError("Agent session access denied.")
+        return record
+
+    async def put_personal_agent_selection(
+        self, owner_user_id: str, selection_id: str, *,
+        agent_id: str, expected_revision: int, enabled: bool,
+    ):
+        """Owner-fenced CAS; callers commit only after validating the target."""
+        model = PersonalAgentSelectionRecord
+        await self._lock_personal_agent_owner(owner_user_id)
         target_model = PersonalAgentDefinitionRecord
         target = (await self.session.execute(
             select(target_model).where(target_model.agent_id == agent_id,

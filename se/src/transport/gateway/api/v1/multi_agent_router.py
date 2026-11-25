@@ -29,6 +29,7 @@ from .....runtimes.agent.persistence import (
 )
 from .....runtimes.agent.retry_planning import RetryPlanError, RetryPlanDeferred
 from .....runtimes.agent.task_budget import (
+    AgentSelectionConflictError,
     AggregateAdmissionError,
     BranchResolutionError,
     ForkConsumeDeferred,
@@ -214,6 +215,11 @@ async def create_agent_task(
     container: ApplicationContainer = Depends(get_container),
 ):
     try:
+        selection_kwargs = {}
+        if body.selection is not None:
+            if not getattr(container, "personal_agent_durability", False):
+                raise HTTPException(status_code=503, detail="Agent selection unavailable.")
+            selection_kwargs["selection"] = body.selection
         connection_snapshot = None
         if body.connection_id:
             connection_snapshot = validate_connection_affinity(
@@ -236,13 +242,20 @@ async def create_agent_task(
                 if connection_snapshot is not None
                 else None
             ),
+            **selection_kwargs,
         )
     except ConnectionAffinityError as error:
         raise HTTPException(
             status_code=error.status_code,
             detail={"code": error.code, "message": error.message},
         ) from error
+    except HTTPException:
+        raise
+    except AgentSelectionConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except Exception as error:
+        if body.selection is not None and not isinstance(error, (PermissionError, LookupError)):
+            raise HTTPException(status_code=503, detail="Agent selection admission unavailable.") from None
         raise map_error(error) from error
 
 
