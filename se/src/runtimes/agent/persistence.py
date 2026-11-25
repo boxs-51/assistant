@@ -356,6 +356,13 @@ class DurableAgentStore:
             await uow.commit()
             return record
 
+    async def load_owned_session(self, session_id: str, owner_user_id: str):
+        async with self.uow_factory() as uow:
+            row = await uow.agents.get_owned_session(session_id, owner_user_id)
+            if row is None:
+                return None
+            return row, await uow.agents.list_members(session_id)
+
     async def add_personal_session_agent(self, session_id: str, owner_user_id: str,
                                          agent_id: str, digest: str):
         from ...application.personal_agents import validate_owner_agent_configuration

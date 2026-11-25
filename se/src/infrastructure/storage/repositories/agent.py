@@ -192,11 +192,18 @@ class AgentRepository(BaseRepository):
     async def lock_new_personal_agent(self, owner_user_id: str, agent_id: str):
         """Owner fence shared with selection and disable; trusted non-personal IDs unchanged."""
         await self._lock_personal_agent_owner(owner_user_id)
+        row = await self.lock_admitted_personal_agent(owner_user_id, agent_id)
+        if row is not None and not row.admission_enabled:
+            raise PermissionError("Agent unavailable for new admission.")
+        return row
+
+    async def lock_admitted_personal_agent(self, owner_user_id: str, agent_id: str):
+        """Caller already holds the current Owner/Task fence; disable is not revoke."""
         model = PersonalAgentDefinitionRecord
         row = (await self.session.execute(select(model).where(
             model.agent_id == agent_id).with_for_update())).scalar_one_or_none()
         if row is not None and (row.owner_user_id != owner_user_id
-                                or row.state != "ACTIVE" or not row.admission_enabled):
+                                or row.state != "ACTIVE"):
             raise PermissionError("Agent unavailable for new admission.")
         return row
 
@@ -319,6 +326,14 @@ class AgentRepository(BaseRepository):
             select(AgentSessionRecord).where(AgentSessionRecord.id == session_id)
         )
         return result.scalar_one_or_none()
+
+    async def get_owned_session(self, session_id: str, owner_user_id: str):
+        from ..models.sql.user_data.user import User
+        return (await self.session.execute(select(AgentSessionRecord)
+            .join(User, User.id == AgentSessionRecord.owner_user_id)
+            .where(AgentSessionRecord.id == session_id,
+                   AgentSessionRecord.owner_user_id == owner_user_id,
+                   User.status == "active"))).scalar_one_or_none()
 
     async def add_member(self, session_id: str, agent_id: str):
         self.session.add(AgentSessionMemberRecord(session_id=session_id, agent_id=agent_id))

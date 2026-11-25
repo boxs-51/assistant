@@ -778,6 +778,7 @@ class TaskBudgetService:
         target_state: str,
         values: dict[str, Any] | None = None,
         owner_user_id: str | None = None,
+        admitted_agent: tuple[str, str, bool] | None = None,
     ):
         """CAS one nonterminal AgentTask while TaskBudget remains OPEN.
 
@@ -847,6 +848,22 @@ class TaskBudgetService:
                         return task
 
                     if current_state == "ASSIGNED" and target_state == "RUNNING":
+                        if admitted_agent is not None:
+                            from ...application.personal_agents import validate_owner_agent_configuration
+                            agent_id, digest, required = admitted_agent
+                            if not owner_user_id or task.assigned_agent_id != agent_id:
+                                raise PermissionError("Agent Task assignment changed.")
+                            row = await uow.agents.lock_admitted_personal_agent(owner_user_id, agent_id)
+                            if row is None and required:
+                                raise PermissionError("Admitted Agent unavailable.")
+                            if row is not None and validate_owner_agent_configuration(
+                                row, owner_user_id
+                            )["canonical_digest"] != digest:
+                                raise PermissionError("Admitted Agent definition changed.")
+                            await uow.agents.require_personal_session_member(
+                                owner_user_id, task.session_id, agent_id)
+                            if await uow.agents.has_execution_for_task(task_id):
+                                raise ValueError("Task already has execution history; use recovery.")
                         now = float(self._wall_clock())
                         task_horizon_at = getattr(task, "task_horizon_at", None)
                         if (

@@ -70,6 +70,7 @@ class MultiAgentCoordinator:
         )
         self.agent_authorizer = None
         self.personal_agent_admission = False
+        self.personal_agent_catalog = None
         self._sessions: Dict[str, AgentSession] = {}
         self._tasks: Dict[str, AgentTask] = {}
         self._messages: Dict[str, List[AgentMessage]] = {}
@@ -149,6 +150,27 @@ class MultiAgentCoordinator:
             raise LookupError("Agent session not found or access denied.")
         return session
 
+    async def _restore_owned_session(self, session_id: str, identity: Identity) -> AgentSession:
+        if identity.auth_type != "jwt" or not identity.user_id:
+            raise PermissionError("Owner Session access denied.")
+        result = await self.durable_store.load_owned_session(session_id, identity.user_id)
+        if result is None:
+            raise PermissionError("Agent session access denied.")
+        row, members = result
+        session = AgentSession(session_id=row.id, owner_user_id=row.owner_user_id,
+            agent_ids=members, status=AgentSessionStatus(row.status),
+            created_at=self._record_timestamp(row.created_at, time.time()),
+            updated_at=self._record_timestamp(row.updated_at, time.time()))
+        cached = self._sessions.get(session_id)
+        if cached is None:
+            self._sessions[session_id] = session
+            self._messages.setdefault(session_id, [])
+        else:
+            for field in AgentSession.model_fields:
+                setattr(cached, field, getattr(session, field))
+            session = cached
+        return session
+
     def _require_agent(self, agent_id: str, identity: Identity) -> AgentDefinition:
         if self.agent_authorizer is not None and not self.agent_authorizer(
             identity, agent_id
@@ -214,7 +236,7 @@ class MultiAgentCoordinator:
         if self.durable_store is None:
             raise RuntimeError("Durable Agent admission unavailable.")
         from ...application.personal_agents import canonical_agent_values
-        session = self._require_session(session_id, identity)
+        session = await self._restore_owned_session(session_id, identity)
         agent = self._require_agent(agent_id, identity)
         digest = canonical_agent_values(agent, identity.user_id)["canonical_digest"]
         await self.durable_store.add_personal_session_agent(
@@ -313,6 +335,9 @@ class MultiAgentCoordinator:
                 raise PermissionError("Owner JWT is required for Agent selection.")
             if self.task_budget_service is None or self.durable_store is None:
                 raise RuntimeError("Durable Agent selection admission unavailable.")
+        if self.personal_agent_admission:
+            session_id = kwargs.get("session_id", args[0] if args else None)
+            await self._restore_owned_session(session_id, identity)
         task = self.create_task(*args, **kwargs)
         values = {
             "id": task.task_id,
@@ -659,23 +684,23 @@ class MultiAgentCoordinator:
         return task
 
     async def start_task(self, task_id: str, identity: Identity, executor) -> AgentTask:
-        task = self.get_task(task_id, identity)
-        if task_id in self._running_tasks and not self._running_tasks[task_id].done():
+        if self.task_budget_service is None and task_id in self._running_tasks and not self._running_tasks[task_id].done():
             raise ValueError(f"Agent task '{task_id}' is already running.")
-        if task.status in {
-            AgentTaskStatus.WAITING,
-            AgentTaskStatus.COMPLETED,
-            AgentTaskStatus.FAILED,
-            AgentTaskStatus.CANCELLED,
-        }:
-            raise ValueError(
-                f"Agent task '{task_id}' cannot start from {task.status.value}."
-            )
-
         if self.task_budget_service is not None:
             task = await self._admit_task(task_id, identity)
             work = self._execute_admitted_task(task, identity, executor)
         else:
+            task = self.get_task(task_id, identity)
+            if task.status in {
+                AgentTaskStatus.WAITING,
+                AgentTaskStatus.COMPLETED,
+                AgentTaskStatus.FAILED,
+                AgentTaskStatus.CANCELLED,
+            }:
+                raise ValueError(
+                    f"Agent task '{task_id}' cannot start from {task.status.value}."
+                )
+
             work = self.execute_task(task_id, identity, executor)
         runner = asyncio.create_task(work, name=f"agent-task:{task_id}")
         self._running_tasks[task_id] = runner
@@ -722,7 +747,13 @@ class MultiAgentCoordinator:
         )
 
     async def _admit_task(self, task_id: str, identity: Identity) -> AgentTask:
-        task = self.get_task(task_id, identity)
+        if self.task_budget_service is not None:
+            source = await self._load_owned_task_record(task_id, identity)
+            task = self._task_from_record(source)
+            if task.status is AgentTaskStatus.RUNNING:
+                raise ValueError("Agent task is already running.")
+        else:
+            task = self.get_task(task_id, identity)
         if task.status is AgentTaskStatus.WAITING:
             raise ValueError(
                 f"Agent task '{task_id}' is WAITING and must resume its "
@@ -736,23 +767,42 @@ class MultiAgentCoordinator:
             raise ValueError(f"Agent task '{task_id}' is already terminal.")
 
         if self.task_budget_service is not None:
-            await self._load_owned_task_record(task_id, identity)
+            admission_kwargs = {}
+            if self.personal_agent_admission:
+                from ...application.personal_agents import canonical_agent_values
+                await self._restore_owned_session(task.session_id, identity)
+                agent = self._require_agent(task.assigned_agent_id, identity)
+                catalog = self.personal_agent_catalog
+                required = bool(catalog is not None and catalog.contains_definition(task.assigned_agent_id)
+                    and catalog.get_definition(task.assigned_agent_id).metadata.get("caller_owner_user_id"))
+                admission_kwargs["admitted_agent"] = (
+                    task.assigned_agent_id,
+                    canonical_agent_values(agent, identity.user_id)["canonical_digest"],
+                    required,
+                )
             durable = await self.task_budget_service.transition_task(
                 task_id,
                 allowed_source_states=("ASSIGNED",),
                 target_state="RUNNING",
                 owner_user_id=identity.user_id,
+                **admission_kwargs,
                 values={
                     "wait_reasons": [],
                     "output": None,
                     "error": None,
                 },
             )
-            self._sync_task_from_record(task, durable)
+            task = self._task_from_record(durable)
             if task.status is not AgentTaskStatus.RUNNING:
                 raise ValueError(
                     f"Agent task '{task_id}' is already terminal."
                 )
+            cached = self._tasks.get(task_id)
+            if cached is not None:
+                for field in AgentTask.model_fields:
+                    setattr(cached, field, getattr(task, field))
+                task = cached
+            self._tasks[task_id] = task
         else:
             task.status = AgentTaskStatus.RUNNING
 
