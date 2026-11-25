@@ -48,6 +48,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Branch verification and Fork/Retry scope](PS_COMPLETE_V1_FORK_RETRY_SCOPE_20261125.md): 14 architecture PASS; 3 SQLite denial cases observed PASS, overall run timeout; Fork/Retry replay/consume 0bf56f2b: 21 architecture PASS + 1 SQLite Fork positive/replay PASS; other SQL controls pending. Activation and lifecycle open.
 
+[Branch activation authority](PS_COMPLETE_V1_BRANCH_ACTIVATION_20261125.md): f5b9759c; 30 architecture PASS (6 RED -> GREEN) and 1 real SQLite Fork revoke/restore replay PASS. Next Agent lifecycle/versioning, remaining SQL/HTTP/PG and independent review open.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
