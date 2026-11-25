@@ -50,6 +50,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Branch activation authority](PS_COMPLETE_V1_BRANCH_ACTIVATION_20261125.md): f5b9759c; 30 architecture PASS (6 RED -> GREEN) and 1 real SQLite Fork revoke/restore replay PASS. Next Agent lifecycle/versioning, remaining SQL/HTTP/PG and independent review open.
 
+[Agent version selection foundation](PS_COMPLETE_V1_AGENT_SELECTION_20261125.md): b6c91f1a, 2 RED -> GREEN, 19 selected PASS. Migration 33c source only. Selection admission/disable integration and lifecycle remain open.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
