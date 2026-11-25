@@ -4,8 +4,8 @@ Current track: Personal AI Server / PS-COMPLETE-V1.
 Updated: 2026-11-25 (+07).
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 Branch: feature/mod01-s2-server-default-red-first.
-Verified baseline: 3e127c792fc35a16aee2a98aa3bee5be75d6524f (clean before this update).
-Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 in progress (R03 PARTIAL); PS-02 active (embedding, Gemini egress, public failure and file scoped PASS); RELEASE HOLD; ENFORCED OFF constraint.
+Verified baseline: 180bc9bcbd1511599da8dba1a7e4e75c6e024b1d (clean before this update).
+Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02 R02 PARTIAL (offline provider and dispatcher scoped PASS); PS-03 R06 active (Owner Memory readback scoped PASS); RELEASE HOLD; ENFORCED OFF constraint.
 
 ## Current action — read this first
 Owner request: "ban thuc hien cac chuoi cong viec tu kiem tra sua loi, va phat trien di dung tu dung lai tai moi buoc nua" (continuous local development, testing and fixing).
@@ -13,13 +13,13 @@ Goal: functional single-Owner personal server, not multi-user expansion or relea
 
 | Priority | Action | State / acceptance |
 |---|---|---|
-| 1 | PS-02 Provider Runtime | IN_PROGRESS: public errors/deadline/cancel/fallback 174 PASS; Gemini File 63 PASS; next model/file dispatcher cleanup, remaining direct error boundaries and local Provider acceptance |
-| 2 | PS-01 Recovery | PARTIAL: cold start/cancel and H1-A expired owned lease regression PASS; fresh execution lease/heartbeat and uncertain invocation recovery open |
-| 3 | Session/Execution persistence | SCOPED PASS: fdaa43d8, d7c9f9dc; taskless provenance and history bounds open |
-| 4 | PS-01/PS-02 composed acceptance | Remaining budget/retry/cancel, signed transport and authorized real Provider path |
-| 5 | PS-03 through PS-07 | Context/Memory, Capability/Tool/MCP/HITL, Storage, Client, composed acceptance |
+| 1 | PS-03 Context/Memory | IN_PROGRESS: explicit Session-scoped Owner Memory list/detail 70 PASS; next transactional correction/revoke and explicit selection, no automatic model visibility |
+| 2 | PS-02 Provider Runtime | PARTIAL: shared Model/File/Embedding dispatcher cleanup 31 PASS; actual provider, publication deadline/work cancellation and direct error gaps remain |
+| 3 | PS-01 Recovery | PARTIAL: cold start/cancel, H1-A expired lease scoped PASS; fresh execution lease/heartbeat and uncertain invocation recovery open |
+| 4 | Session/Execution persistence | SCOPED PASS: fdaa43d8, d7c9f9dc; taskless provenance and history bounds open |
+| 5 | PS-04 through PS-07 | Capability/Tool/MCP/HITL, Storage, Client, composed acceptance |
 
-Latest verified slices: 1fee361f Provider public errors + R10/UBQ/SSE 174 PASS; 3e127c79 Gemini File correct target, status and privacy 63 PASS. Prior recovery 9 PASS, Gemini egress 114 PASS, personal HTTP 38 PASS retained historical. Counts overlap; no actual Provider/physical restart. All jobs exited.
+Latest verified slices: 19692409 Provider dispatcher 31 PASS; 180bc9bc Owner Memory readback 70 PASS (one existing dependency warning). Prior Provider 174/63 PASS retained historical. Counts overlap. All jobs exited. No actual Provider or physical restart.
 Next action does not authorize live DB migration, push, merge, deploy, external Provider request or ENFORCED change. Preserve historical evidence and source; local commit per slice.
 
 ## Current entry points
@@ -61,6 +61,8 @@ Next action does not authorize live DB migration, push, merge, deploy, external 
 - [Recovery and Provider egress](docs/checkpoints/current/PS_COMPLETE_V1_RECOVERY_PROVIDER_EGRESS_20261125.md)
 
 - [Provider public errors and Gemini file operations](docs/checkpoints/current/PS_COMPLETE_V1_PROVIDER_ERRORS_FILES_20261125.md)
+
+- [Dispatcher and Memory readback](docs/checkpoints/current/PS_COMPLETE_V1_DISPATCH_MEMORY_READ_20261125.md)
 
 ## Current handoff
 PS-00: source custody committed; documentation reconciliation and final Git readback.

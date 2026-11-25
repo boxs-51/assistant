@@ -66,6 +66,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Provider public errors and Gemini file operations](PS_COMPLETE_V1_PROVIDER_ERRORS_FILES_20261125.md): 1fee361f public failure sanitization and 174 PASS; 3e127c79 scoped File GET/DELETE, status and privacy, 63 PASS. R02 partial; actual Provider not tested, R03 lease gap remains.
 
+[Dispatcher and Memory readback](PS_COMPLETE_V1_DISPATCH_MEMORY_READ_20261125.md): 19692409 shared cleanup 31 PASS; 180bc9bc explicit Owner Session Memory list/detail 70 PASS. PS-03 active; no automatic model visibility or new mutation authority. R02/R03/R06 partial.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
