@@ -1,4 +1,6 @@
 import asyncio
+import re
+import httpx
 from dataclasses import dataclass
 from typing import AsyncIterable, List, Any, Union, BinaryIO
 from urllib.parse import urljoin
@@ -24,17 +26,25 @@ class GeminiFiles(FileProvider):
         self.response = ResponseFiles()
         self.provider = provider
 
+    @staticmethod
+    def _file_id(value: str) -> str:
+        # A single path segment, not a URL or collection identifier.
+        if not isinstance(value, str):
+            raise ValueError("Invalid Gemini file identifier.")
+        result = value.removeprefix("files/")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", result):
+            raise ValueError("Invalid Gemini file identifier.")
+        return result
+
     async def download_file(self, **kwargs) -> bytes:
         """
         Lưu ý quan trọng: Google Gemini File API hiện tại KHÔNG hỗ trợ tải ngược 
         nội dung nhị phân (binary content) của file về local sau khi đã upload.
         URI được trả về chỉ dùng làm tham chiếu ngữ cảnh (context reference) cho Model.
         """
-        file_uri = kwargs.get("uri")
         logger.error(
             "Gemini File API does not support downloading binary data back after upload", 
             provider=self.provider.name, 
-            uri=file_uri
         )
         raise NotImplementedError(
             "Downloading binary contents via Gemini File API is not supported by Google. "
@@ -54,13 +64,11 @@ class GeminiFiles(FileProvider):
             logger.error("Missing required parameter 'http_client' in delete_file request")
             raise ValueError("Parameter 'http_client' is required.")
 
-        clean_file_id = raw_file_name.replace("files/", "")
+        clean_file_id = self._file_id(raw_file_name)
 
         logger.info(
             "Initiating file deletion request to Gemini",
             provider=self.provider.name,
-            requested_file=raw_file_name,
-            resolved_id=clean_file_id
         )
 
         try:
@@ -68,8 +76,8 @@ class GeminiFiles(FileProvider):
             response = await self.provider.send(
                 client=http_client,
                 method="DELETE",
-                api_type=ApiType.FILES,
-                model=clean_file_id,
+                api_type="v1beta/files/{file_id}",
+                file_id=clean_file_id,
                 timeout=timeout
             )
 
@@ -78,21 +86,21 @@ class GeminiFiles(FileProvider):
             # Gemini trả về 200 OK và body rỗng khi xóa thành công
             # Thêm trường hợp nếu file không tồn tại (404), ta cũng coi như xóa thành công (Idempotent)
             if status_code in [200, 204]:
-                logger.info("Successfully deleted file from Gemini", provider=self.provider.name, file_id=clean_file_id)
+                logger.info("Successfully deleted file from Gemini", provider=self.provider.name)
                 return True
             elif status_code == 404:
-                logger.warning("File already deleted or expired on Gemini", provider=self.provider.name, file_id=clean_file_id)
+                logger.warning("File already deleted or expired on Gemini", provider=self.provider.name)
                 return True
                 
             return False
 
         except Exception as e:
             # Nếu hàm self.send tự ném lỗi khi gặp 404, hãy xử lý tại đây để tránh sập luồng vô lý
-            if "404" in str(e):
-                logger.warning("File not found during delete (might be expired)", provider=self.provider.name, file_id=clean_file_id)
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404:
+                logger.warning("File not found during delete (might be expired)", provider=self.provider.name)
                 return True
                 
-            logger.error("Unexpected error in delete_file", provider=self.provider.name, file_id=clean_file_id, error=str(e))
+            logger.error("Unexpected error in delete_file", provider=self.provider.name, error_type=type(e).__name__)
             raise e
         
     async def list_files(self, **kwargs) -> List[Any]:
@@ -133,7 +141,7 @@ class GeminiFiles(FileProvider):
             return await self.response.adapt_file_list_response(response=response)
 
         except Exception as e:
-            logger.error("Failed to fetch or parse files list from Gemini API", error=str(e), provider=self.provider.name)
+            logger.error("Failed to fetch or parse files list from Gemini API", error_type=type(e).__name__, provider=self.provider.name)
             raise e
         
     async def get_file(self, **kwargs) -> Any:
@@ -150,13 +158,11 @@ class GeminiFiles(FileProvider):
             raise ValueError("Parameter 'http_client' is required.")
 
         # Chuẩn hóa tên file: loại bỏ tiền tố "files/" nếu có
-        clean_file_id = raw_file_name.replace("files/", "")
+        clean_file_id = self._file_id(raw_file_name)
 
         logger.info(
             "Fetching file metadata from Gemini",
             provider=self.provider.name,
-            requested_file=raw_file_name,
-            resolved_id=clean_file_id
         )
 
         try:
@@ -164,18 +170,18 @@ class GeminiFiles(FileProvider):
             response = await self.provider.send(
                 client=http_client,
                 method="GET",
-                api_type=ApiType.FILES,
-                model=clean_file_id,  # Tận dụng tham số định tuyến id/name qua model/endpoint
+                api_type="v1beta/files/{file_id}",
+                file_id=clean_file_id,  # Tận dụng tham số định tuyến id/name qua model/endpoint
                 timeout=timeout
             )
 
-            logger.info("Successfully fetched file metadata from Gemini", provider=self.provider.name, file_id=clean_file_id)
+            logger.info("Successfully fetched file metadata from Gemini", provider=self.provider.name)
             
             # Sử dụng lại hàm adapt_file_upload_response vì cấu trúc JSON trả về giống nhau
             return await self.response.adapt_file_upload_response(response)
 
         except Exception as e:
-            logger.error("Unexpected error in get_file", provider=self.provider.name, file_id=clean_file_id, error=str(e))
+            logger.error("Unexpected error in get_file", provider=self.provider.name, error_type=type(e).__name__)
             raise e
         
     async def _upload_file_once(
@@ -255,9 +261,7 @@ class GeminiFiles(FileProvider):
         logger.info(
             "Initiating resumable upload session to Gemini via Stream",
             provider=self.provider.name,
-            file_name=resolved_display_name,
             file_size_bytes=file_size,
-            mime_type=mime_type,
         )
 
         state.phase = "auth_preparation"
@@ -418,6 +422,6 @@ class GeminiFiles(FileProvider):
                 provider=self.provider.name,
                 phase=state.phase,
                 remote_mutation_attempted=state.remote_mutation_attempted,
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
             raise

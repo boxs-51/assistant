@@ -75,13 +75,8 @@ class ResponseFiles():
             # 1. Kiểm tra mã trạng thái HTTP (Gemini Resumable PUT thường trả về 200 OK hoặc 201 Created)
             status_code = getattr(response, "status_code", None) or getattr(response, "status", 200)
             if status_code not in (200, 201):
-                raw_text = ""
-                try:
-                    raw_text = response.text if hasattr(response, "text") else str(await response.text())
-                except Exception:
-                    pass
-                logger.error("Gemini File API returned failure status code", status_code=status_code, response=raw_text)
-                raise ValueError(f"Gemini File API upload failed with status code {status_code}. Response: {raw_text}")
+                logger.error("Gemini File API returned failure status code", status_code=status_code)
+                raise ValueError(f"Gemini File API upload failed with status code {status_code}.")
 
             # Trích xuất dữ liệu JSON từ Response
             # LƯU Ý: Nếu dùng aiohttp, hãy đổi thành: raw_data = await response.json()
@@ -95,13 +90,11 @@ class ResponseFiles():
 
             logger.info(
                 "Successfully adapted Gemini File API response to GatewayAttachment",
-                file_id=attachment.id,
-                file_uri=attachment.uri,
             )
             return attachment
 
         except Exception as e:
-            logger.error("Failed to adapt Gemini file upload response due to unexpected error", error=str(e))
+            logger.error("Failed to adapt Gemini file upload response due to unexpected error", error_type=type(e).__name__)
             raise e
         
     async def adapt_file_list_response(self, response: Any) -> List[GatewayAttachment]:
@@ -125,8 +118,7 @@ class ResponseFiles():
                 except Exception as map_err:
                     logger.error(
                         "Error mapping raw Gemini file data to GatewayAttachment", 
-                        file_name=f.get("name") if isinstance(f, dict) else None,
-                        error=str(map_err)
+                        error_type=type(map_err).__name__
                     )
                     continue
 
@@ -138,5 +130,5 @@ class ResponseFiles():
             return final_attachments
 
         except Exception as e:
-            logger.error("Failed to adapt Gemini file list response", error=str(e))
+            logger.error("Failed to adapt Gemini file list response", error_type=type(e).__name__)
             raise e

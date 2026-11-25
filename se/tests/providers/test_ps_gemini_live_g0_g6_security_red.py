@@ -58,7 +58,9 @@ SOURCE_SHA = {
     "se/src/provider/gemini/__init__.py":
         "69bfaf7a3e2064fe56f6f83307f7ce590cbfe9c3d15be505feba76732ea4337d",
     "se/src/provider/gemini/api/files.py":
-        "acda65ee4b3802aedee2bdf4a9b0b03ade593bffeb0015bad65eef0fd57c11c4",
+        "a8d5d98d5963db7894275e35ebbe671661f24850c4c476377b0d1edfbc0bf8ad",
+    "se/src/provider/gemini/converters/files/response.py":
+        "2eb1ecc818259c201973f7bc6dd141f886465c131ac7ee86581a1c93057f467f",
 }
 
 
