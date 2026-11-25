@@ -1,14 +1,15 @@
 """Explicit, bounded Owner-only Memory readback; no model retrieval authority."""
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 
-from se.src.context.memory import canonical_memory_bytes, create_memory_record, memory_records_replay_equivalent
+from se.src.context.memory import canonical_memory_bytes, create_memory_record, memory_records_replay_equivalent, memory_content_digest
 from se.src.infrastructure.storage.models.sql.chat_data.session import Session
 from se.src.infrastructure.storage.models.sql.user_data.user import User
-from se.src.infrastructure.storage.models.sql.memory import MemoryRecordRow
+from se.src.infrastructure.storage.models.sql.memory import MemoryRecordRow, PersonalMemoryStateRow
 from se.src.infrastructure.storage.models.sql.promotion_reservation import PromotionReservationRow
-from se.src.infrastructure.storage.repositories.memory import DurableMemoryRecordRepository
+from se.src.infrastructure.storage.repositories.memory import DurableMemoryRecordRepository, sqlite_memory_admission_transaction
 from se.src.infrastructure.storage.repositories.promotion_reservation import (
     DurablePromotionReservationRepository, DurablePromotionReservationState,
 )
@@ -27,16 +28,27 @@ async def read_session_memory(db, *, owner_user_id: str, session_id: str,
     if db.in_transaction():
         raise RuntimeError("Personal Memory readback requires a fresh transaction.")
     await db.execute(text("BEGIN"))
+    return await _read_snapshot(db, owner_user_id=owner_user_id, session_id=session_id,
+                                limit=limit, memory_id=memory_id, after_id=after_id)
+
+
+async def require_owned_session(db, owner_user_id: str, session_id: str):
     owned = select(Session.id).join(User, User.id == Session.user_id).where(
         Session.id == session_id, Session.user_id == owner_user_id, User.status == "active")
     if (await db.execute(owned)).scalar_one_or_none() is None:
         raise PermissionError("Memory access denied.")
 
+
+async def _read_snapshot(db, *, owner_user_id, session_id, limit, memory_id=None, after_id=None):
+    await require_owned_session(db, owner_user_id, session_id)
+
     memory = MemoryRecordRow
     reservation = PromotionReservationRow
+    state = PersonalMemoryStateRow
     query = select(memory.memory_id).join(
         reservation, reservation.promotion_authority_id == memory.promotion_authority_id
-    ).where(
+    ).outerjoin(state, state.memory_id == memory.memory_id).where(
+        or_(state.memory_id.is_(None), state.state != "REVOKED"),
         memory.owner_user_id == owner_user_id,
         memory.source_ref_json["session_id"].as_string() == session_id,
         memory.source_ref_json["source_kind"].as_string() == "TOOL_RESPONSE_PAYLOAD",
@@ -84,7 +96,71 @@ async def read_session_memory(db, *, owner_user_id: str, session_id: str,
         payload = record.model_dump(mode="json")
         item = {name: payload[name] for name in ("memory_id", "memory_scope", "created_at", "content_digest", "canonical_bytes")}
         item["source_ref"] = payload["source_ref_snapshot"]
-        if memory_id is not None:
+        lifecycle = await db.get(PersonalMemoryStateRow, key)
+        item["original_content_digest"] = record.content_digest
+        item["revision"] = 0
+        item["state"] = "ORIGINAL"
+        if lifecycle is not None:
+            value = lifecycle.correction_text
+            if (lifecycle.state != "CORRECTED" or lifecycle.revision < 1
+                    or not isinstance(value, str) or not value.strip()
+                    or len(canonical_memory_bytes(value)) > 262144
+                    or memory_content_digest(value) != lifecycle.correction_digest):
+                raise RuntimeError("Memory correction is inconsistent.")
+            item.update(revision=lifecycle.revision, state=lifecycle.state,
+                        content_digest=lifecycle.correction_digest,
+                        canonical_bytes=len(canonical_memory_bytes(value)),
+                        updated_at=lifecycle.updated_at)
+            if memory_id is not None:
+                item["content"] = value
+        elif memory_id is not None:
             item["content"] = payload["content"]
         result.append(item)
+    return result
+
+
+class PersonalMemoryConflictError(RuntimeError):
+    """Owner view revision is stale or terminally revoked."""
+
+
+async def update_session_memory(db, *, owner_user_id, session_id, memory_id,
+                                expected_revision, action, content):
+    if type(expected_revision) is not int or not 0 <= expected_revision < 2147483647:
+        raise ValueError("Invalid Memory revision.")
+    if action == "correct":
+        if not isinstance(content, str) or not content.strip() or len(canonical_memory_bytes(content)) > 262144:
+            raise ValueError("Invalid Memory correction.")
+    elif action != "revoke" or content is not None:
+        raise ValueError("Invalid Memory operation.")
+    # Reuse the canonical SQLite writer fence: acquire write intent before
+    # checking Owner, original record and current revision.
+    async with sqlite_memory_admission_transaction(db) as records:
+        await require_owned_session(db, owner_user_id, session_id)
+        record = await records.get(memory_id)
+        if (record is None or record.owner_user_id != owner_user_id
+                or record.source_ref_snapshot.session_id != session_id
+                or record.source_ref_snapshot.source_kind.value != "TOOL_RESPONSE_PAYLOAD"):
+            raise PermissionError("Memory access denied.")
+        state = await db.get(PersonalMemoryStateRow, memory_id)
+        current = state.revision if state else 0
+        if current != expected_revision or (state is not None and state.state == "REVOKED"):
+            raise PersonalMemoryConflictError("Memory revision conflict.")
+        if action == "correct":
+            verified = await _read_snapshot(db, owner_user_id=owner_user_id, session_id=session_id,
+                                            limit=1, memory_id=memory_id)
+            if not verified:
+                raise PermissionError("Memory source unavailable.")
+        # Revocation does not require a still-live tool result: the Owner can
+        # hide a stale Memory without restoring its underlying source.
+        if state is None:
+            state = PersonalMemoryStateRow(memory_id=memory_id)
+            db.add(state)
+        state.revision = current + 1
+        state.state = "CORRECTED" if action == "correct" else "REVOKED"
+        state.correction_text = content
+        state.correction_digest = memory_content_digest(content) if action == "correct" else None
+        state.updated_at = datetime.now(timezone.utc).isoformat()
+        await db.flush()
+        result = {"memory_id": memory_id, "revision": state.revision, "state": state.state,
+                  "updated_at": state.updated_at}
     return result

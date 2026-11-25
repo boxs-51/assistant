@@ -101,7 +101,8 @@ def test_migration_is_linear_child_of_reviewed_head(tmp_path, monkeypatch):
     _, config = _config(tmp_path, monkeypatch)
     scripts = ScriptDirectory.from_config(config)
     # 32a remains independently testable after its reviewed linear child 32b.
-    assert scripts.get_heads() == ["33d_personal_agent_admission"]
+    assert scripts.get_heads() == ["33e_personal_memory_state"]
+    assert scripts.get_revision("33e_personal_memory_state").down_revision == "33d_personal_agent_admission"
     assert scripts.get_revision("33d_personal_agent_admission").down_revision == "33c_personal_agent_selections"
     assert scripts.get_revision("33c_personal_agent_selections").down_revision == "33b_personal_skill_publications"
     assert scripts.get_revision("33b_personal_skill_publications").down_revision == "33a_personal_agent_definitions"

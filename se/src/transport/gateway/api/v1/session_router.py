@@ -1,4 +1,5 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt, StrictStr, model_validator
+from typing import Literal
 from .....context.compaction import ContextWindowExceeded, ContextLimitsUnavailable
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from datetime import datetime, timezone
@@ -140,11 +141,15 @@ async def summarize_owned_session(
 
 
 
-async def _read_personal_memory(container, identity, session_id, *, limit, memory_id=None, after_id=None):
+def _require_personal_memory_identity(container, identity):
     if getattr(container, "personal_agent_durability", False) is not True:
         raise HTTPException(status_code=503, detail="Personal Memory service unavailable.")
     if identity.auth_type != "jwt" or not identity.user_id:
         raise HTTPException(status_code=404, detail="Memory not found.")
+
+
+async def _read_personal_memory(container, identity, session_id, *, limit, memory_id=None, after_id=None):
+    _require_personal_memory_identity(container, identity)
     from .....infrastructure.storage.services.personal_memory_read import read_session_memory
     try:
         async with container.uow_factory() as uow:
@@ -186,6 +191,61 @@ async def read_owned_session_memory(
     return rows[0]
 
 
+class PersonalMemoryUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+    expected_revision: StrictInt = Field(ge=0, lt=2147483647)
+    action: Literal["correct", "revoke"]
+    content: StrictStr | None = Field(default=None, max_length=262144)
+
+    @model_validator(mode="after")
+    def validate_operation(self):
+        if self.action == "correct":
+            if not self.content or not self.content.strip():
+                raise ValueError("Memory correction requires non-empty text.")
+        elif self.content is not None:
+            raise ValueError("Revocation cannot contain correction text.")
+        return self
+
+
+@router.patch("/{session_id}/memory/{memory_id}")
+async def update_owned_session_memory(
+    session_id: str, memory_id: str, body: PersonalMemoryUpdate,
+    identity: Identity = Depends(get_current_identity),
+    container: ApplicationContainer = Depends(get_container),
+):
+    _require_personal_memory_identity(container, identity)
+    if len(memory_id) != 64 or any(c not in "0123456789abcdef" for c in memory_id):
+        raise HTTPException(status_code=404, detail="Memory not found.")
+    from .....infrastructure.storage.services.personal_memory_read import (
+        update_session_memory, PersonalMemoryConflictError,
+    )
+    from .....context.memory import canonical_memory_bytes
+    if body.content is not None and len(canonical_memory_bytes(body.content)) > 262144:
+        raise HTTPException(status_code=422, detail="Memory correction too large.")
+    try:
+        async with container.uow_factory() as uow:
+            return await update_session_memory(uow.session, owner_user_id=identity.user_id,
+                session_id=session_id, memory_id=memory_id, **body.model_dump())
+    except PermissionError:
+        raise HTTPException(status_code=404, detail="Memory not found.") from None
+    except PersonalMemoryConflictError:
+        raise HTTPException(status_code=409, detail="Memory revision conflict.") from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="Memory update unavailable.") from None
+
+
+async def _require_personal_promotion_owner(container, identity, session_id):
+    _require_personal_memory_identity(container, identity)
+    from .....infrastructure.storage.services.personal_memory_read import require_owned_session
+    try:
+        async with container.uow_factory() as uow:
+            await require_owned_session(uow.session, identity.user_id, session_id)
+    except PermissionError:
+        raise HTTPException(status_code=404, detail="Memory not found.") from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="Memory service unavailable.") from None
+
+
 @router.post(
     "/{session_id}/memory/promotions/tool-response",
     response_model=MemoryRecord,
@@ -203,6 +263,9 @@ async def promote_tool_response_payload_memory_for_session(
             detail="Authenticated user identity is required for Memory promotion.",
         )
 
+    personal = getattr(container, "personal_agent_durability", False) is True
+    if personal:
+        await _require_personal_promotion_owner(container, identity, session_id)
     await _owned_session(container, session_id, identity)
 
     if source_ref.source_kind is not ContextSourceKind.TOOL_RESPONSE_PAYLOAD:
@@ -216,10 +279,15 @@ async def promote_tool_response_payload_memory_for_session(
             detail="Promotion source session does not match the requested session.",
         )
 
-    return await container.storage.promote_tool_response_payload_memory(
+    record = await container.storage.promote_tool_response_payload_memory(
         source_ref=source_ref,
         owner_user_id=principal,
     )
+    if personal:
+        rows = await _read_personal_memory(container, identity, session_id, limit=1, memory_id=record.memory_id)
+        if not rows or rows[0]["revision"] != 0:
+            raise HTTPException(status_code=409, detail="Memory view has changed.")
+    return record
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
