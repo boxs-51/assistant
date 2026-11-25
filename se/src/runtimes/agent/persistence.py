@@ -491,11 +491,18 @@ class DurableAgentStore:
         source_execution_id: str,
         source_checkpoint_id: str,
         target_user_id: str,
+        require_active_owner: bool = False,
         overlay_messages,
     ) -> ForkReplayResult | None:
         """Replay one committed FORK without requiring the source to stay current."""
 
         async with self.uow_factory() as uow:
+            if require_active_owner:
+                await uow.agents.lock_task_gc_serialization_fence(task_id)
+                if await uow.agents.get_owned_task_for_update(
+                    task_id, target_user_id
+                ) is None:
+                    raise PermissionError("Agent task access denied.")
             receipt = await uow.agents.get_task_fork_admission(
                 task_id,
                 fork_request_id,
@@ -1131,10 +1138,17 @@ class DurableAgentStore:
         source_execution_id: str,
         source_checkpoint_id: str | None,
         target_user_id: str,
+        require_active_owner: bool = False,
     ) -> RetryReplayResult | None:
         """Replay one committed RETRY without requiring a stale source head."""
 
         async with self.uow_factory() as uow:
+            if require_active_owner:
+                await uow.agents.lock_task_gc_serialization_fence(task_id)
+                if await uow.agents.get_owned_task_for_update(
+                    task_id, target_user_id
+                ) is None:
+                    raise PermissionError("Agent task access denied.")
             receipt = await uow.agents.get_task_retry_admission(
                 task_id, retry_request_id
             )

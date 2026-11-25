@@ -20,6 +20,7 @@ from se.src.runtimes.agent.supervisor import AgentExecutionSupervisor
 from se.tests.integration.test_r8_d_atomic_fork_consume import (
     _Uow,
     _seed_source,
+    _seed_owner_scope,
     _setup,
 )
 
@@ -30,7 +31,7 @@ USER = "user-r8-d"
 def _identity() -> Identity:
     return Identity(
         user_id=USER,
-        auth_type="api_key",
+        auth_type="jwt",
         scopes={"*"},
     )
 
@@ -55,17 +56,6 @@ def _request(source, request_id: str, overlay: str) -> AgentTaskForkRequest:
 
 def _store(sessions) -> DurableAgentStore:
     return DurableAgentStore(lambda: _Uow(sessions))
-
-
-async def _seed_owner_scope(sessions, source):
-    from se.src.infrastructure.storage.models.sql.user_data.user import User
-    from se.src.infrastructure.storage.models.sql.agent import AgentSessionRecord
-    async with sessions() as db:
-        await db.execute(User.__table__.insert(), dict(
-            id=USER, email="r8-g@qa.invalid", password_hash="disabled", status="active"))
-        await db.execute(AgentSessionRecord.__table__.insert(), dict(
-            id=source["session_id"], owner_user_id=USER))
-        await db.commit()
 
 
 class _RuntimeProbe:
@@ -131,6 +121,7 @@ async def test_r8_g_g1_vertical_fork_happy_path_and_same_request_replay(tmp_path
             task_id="task-r8-g-g1",
             fork_request_id="unused-r8-g-g1-plan",
         )
+        await _seed_owner_scope(sessions, source)
         store = _store(sessions)
         container = _container(
             store,
@@ -216,6 +207,7 @@ async def test_r8_g_g2_sibling_runners_have_isolated_branch_contexts(tmp_path):
             task_id="task-r8-g-g2",
             fork_request_id="unused-r8-g-g2-plan",
         )
+        await _seed_owner_scope(sessions, source)
         store = _store(sessions)
         container = _container(
             store,
@@ -294,6 +286,7 @@ async def test_r8_g_g2_root_compat_runner_does_not_block_fork_ownership(
             task_id="task-r8-g-g2-root-compat",
             fork_request_id="unused-r8-g-g2-root-plan",
         )
+        await _seed_owner_scope(sessions, source)
         store = _store(sessions)
         container = _container(
             store,
@@ -332,7 +325,6 @@ async def test_r8_g_g2_root_compat_runner_does_not_block_fork_ownership(
         await asyncio.wait_for(root_started.wait(), timeout=1)
         assert not root_runner.done()
 
-        await _seed_owner_scope(sessions, source)
         response = await coordinator.fork_task(
             source["task_id"],
             _request(
@@ -384,6 +376,7 @@ async def test_r8_g_g3_capacity_rejection_has_zero_partial_fork_state(tmp_path):
             task_id="task-r8-g-g3",
             fork_request_id="fork-r8-g-g3-first",
         )
+        await _seed_owner_scope(sessions, source)
         first_admission = await service.consume_fork_plan(source["plan"])
         before = await service.get_budget(source["task_id"])
 
@@ -448,6 +441,7 @@ async def test_r8_g_g4_restart_after_consume_activates_same_execution_once(tmp_p
             task_id="task-r8-g-g4",
             fork_request_id="fork-r8-g-g4",
         )
+        await _seed_owner_scope(sessions, source)
         admission = await service.consume_fork_plan(source["plan"])
 
         store = _store(sessions)
@@ -502,6 +496,7 @@ async def test_r8_g_g4_restart_safe_cancel_settles_dormant_fork(tmp_path):
             task_id="task-r8-g-g4-cancel",
             fork_request_id="fork-r8-g-g4-cancel",
         )
+        await _seed_owner_scope(sessions, source)
         admission = await service.consume_fork_plan(source["plan"])
         store = _store(sessions)
         coordinator = MultiAgentCoordinator(
@@ -514,7 +509,6 @@ async def test_r8_g_g4_restart_safe_cancel_settles_dormant_fork(tmp_path):
         assert coordinator._tasks == {}
         assert coordinator._sessions == {}
 
-        await _seed_owner_scope(sessions, source)
         result = await coordinator.cancel_task_and_wait(
             source["task_id"],
             _identity().model_copy(update={"auth_type": "jwt"}),

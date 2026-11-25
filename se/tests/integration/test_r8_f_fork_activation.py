@@ -20,6 +20,7 @@ from se.src.runtimes.agent.supervisor import (
 from se.tests.integration.test_r8_d_atomic_fork_consume import (
     _Uow,
     _seed_source,
+    _seed_owner_scope,
     _setup,
 )
 
@@ -459,6 +460,7 @@ async def test_r8_f_cancel_wins_revision_one_race_and_blocks_runtime(tmp_path):
             planner,
             task_id="task-r8-f-cancel-wins-race",
         )
+        await _seed_owner_scope(sessions, source)
         admission = await service.consume_fork_plan(source["plan"])
         store = _store(sessions)
         runtime = AgentRuntime(
@@ -542,6 +544,7 @@ async def test_r8_f_activation_wins_then_task_cancel_forces_handoff_fail_close(
             planner,
             task_id="task-r8-f-activation-wins-race",
         )
+        await _seed_owner_scope(sessions, source)
         admission = await service.consume_fork_plan(source["plan"])
         store = _store(sessions)
         runtime = AgentRuntime(

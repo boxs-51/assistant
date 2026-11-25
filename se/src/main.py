@@ -234,6 +234,7 @@ async def execute_forked_agent_task_control_plane(
         source_execution_id=request.source_execution_id,
         source_checkpoint_id=request.source_checkpoint_id,
         target_user_id=principal,
+        require_active_owner=True,
         overlay_messages=request.overlay_messages,
     )
     if replay is not None:
@@ -248,7 +249,7 @@ async def execute_forked_agent_task_control_plane(
             target_user_id=principal,
             overlay_messages=tuple(request.overlay_messages),
         )
-        admission = await budget_service.consume_fork_plan(plan)
+        admission = await budget_service.consume_fork_plan(plan, require_active_owner=True)
 
     current = await store.load_execution(admission.execution_id)
     if current is None:
@@ -418,6 +419,7 @@ async def execute_retried_agent_task_control_plane(
         source_execution_id=request.source_execution_id,
         source_checkpoint_id=request.source_checkpoint_id,
         target_user_id=principal,
+        require_active_owner=True,
     )
     if replay is not None:
         admission = replay.admission
@@ -430,7 +432,7 @@ async def execute_retried_agent_task_control_plane(
             source_checkpoint_id=request.source_checkpoint_id,
             target_user_id=principal,
         )
-        admission = await container.task_budget_service.consume_retry_plan(plan)
+        admission = await container.task_budget_service.consume_retry_plan(plan, require_active_owner=True)
     current = await store.load_execution(admission.execution_id)
     if current is None:
         raise RetryControlError(

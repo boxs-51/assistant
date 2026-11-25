@@ -2503,8 +2503,16 @@ class TaskBudgetService:
     async def _probe_retry_replay(
         self,
         plan: RetryPlan,
+        *,
+        require_active_owner: bool = False,
     ) -> RetryAdmission | None:
         async with self._uow_factory() as uow:
+            if require_active_owner:
+                await uow.agents.lock_task_gc_serialization_fence(plan.task_id)
+                if await uow.agents.get_owned_task_for_update(
+                    plan.task_id, plan.target_user_id
+                ) is None:
+                    raise PermissionError("Agent task access denied.")
             receipt = await uow.agents.get_task_retry_admission(
                 plan.task_id,
                 plan.retry_request_id,
@@ -2523,6 +2531,8 @@ class TaskBudgetService:
     async def consume_retry_plan(
         self,
         plan: RetryPlan,
+        *,
+        require_active_owner: bool = False,
     ) -> RetryAdmission:
         """Atomically admit one same-Branch retry without starting runtime."""
 
@@ -2544,6 +2554,12 @@ class TaskBudgetService:
         for _ in range(self._max_conflict_retries):
             try:
                 async with self._uow_factory() as uow:
+                    if require_active_owner:
+                        await uow.agents.lock_task_gc_serialization_fence(plan.task_id)
+                        if await uow.agents.get_owned_task_for_update(
+                            plan.task_id, plan.target_user_id
+                        ) is None:
+                            raise PermissionError("Agent task access denied.")
                     receipt = await uow.agents.get_task_retry_admission(
                         plan.task_id,
                         plan.retry_request_id,
@@ -2564,7 +2580,7 @@ class TaskBudgetService:
                         )
                     except (RetryPlanRejected, RetryPlanDeferred) as exc:
                         await uow.rollback()
-                        replay = await self._probe_retry_replay(plan)
+                        replay = await self._probe_retry_replay(plan, require_active_owner=require_active_owner)
                         if replay is not None:
                             return replay
                         raise self._retry_consume_error(exc) from exc
@@ -2740,20 +2756,20 @@ class TaskBudgetService:
                         task_budget_revision=int(updated_budget.revision),
                     )
             except IntegrityError:
-                replay = await self._probe_retry_replay(plan)
+                replay = await self._probe_retry_replay(plan, require_active_owner=require_active_owner)
                 if replay is not None:
                     return replay
                 continue
             except OperationalError as exc:
                 message = str(exc).lower()
                 if "locked" in message or "busy" in message:
-                    replay = await self._probe_retry_replay(plan)
+                    replay = await self._probe_retry_replay(plan, require_active_owner=require_active_owner)
                     if replay is not None:
                         return replay
                     continue
                 raise
 
-        replay = await self._probe_retry_replay(plan)
+        replay = await self._probe_retry_replay(plan, require_active_owner=require_active_owner)
         if replay is not None:
             return replay
         raise RetryConsumeConflict(
@@ -2869,8 +2885,16 @@ class TaskBudgetService:
     async def _probe_fork_replay(
         self,
         plan: ForkPlan,
+        *,
+        require_active_owner: bool = False,
     ) -> ForkAdmission | None:
         async with self._uow_factory() as uow:
+            if require_active_owner:
+                await uow.agents.lock_task_gc_serialization_fence(plan.task_id)
+                if await uow.agents.get_owned_task_for_update(
+                    plan.task_id, plan.target_user_id
+                ) is None:
+                    raise PermissionError("Agent task access denied.")
             receipt = await uow.agents.get_task_fork_admission(
                 plan.task_id,
                 plan.fork_request_id,
@@ -2889,6 +2913,8 @@ class TaskBudgetService:
     async def consume_fork_plan(
         self,
         plan: ForkPlan,
+        *,
+        require_active_owner: bool = False,
     ) -> ForkAdmission:
         """Atomically consume one R8-C ForkPlan into durable R8-D authority.
 
@@ -2914,6 +2940,12 @@ class TaskBudgetService:
         for _ in range(self._max_conflict_retries):
             try:
                 async with self._uow_factory() as uow:
+                    if require_active_owner:
+                        await uow.agents.lock_task_gc_serialization_fence(plan.task_id)
+                        if await uow.agents.get_owned_task_for_update(
+                            plan.task_id, plan.target_user_id
+                        ) is None:
+                            raise PermissionError("Agent task access denied.")
                     receipt = await uow.agents.get_task_fork_admission(
                         plan.task_id,
                         plan.fork_request_id,
@@ -2934,7 +2966,7 @@ class TaskBudgetService:
                         )
                     except (ForkPlanRejected, ForkPlanDeferred) as exc:
                         await uow.rollback()
-                        replay = await self._probe_fork_replay(plan)
+                        replay = await self._probe_fork_replay(plan, require_active_owner=require_active_owner)
                         if replay is not None:
                             return replay
                         raise self._fork_consume_error(exc) from exc
@@ -3140,20 +3172,20 @@ class TaskBudgetService:
                         task_budget_revision=int(updated_budget.revision),
                     )
             except IntegrityError:
-                replay = await self._probe_fork_replay(plan)
+                replay = await self._probe_fork_replay(plan, require_active_owner=require_active_owner)
                 if replay is not None:
                     return replay
                 continue
             except OperationalError as exc:
                 message = str(exc).lower()
                 if "locked" in message or "busy" in message:
-                    replay = await self._probe_fork_replay(plan)
+                    replay = await self._probe_fork_replay(plan, require_active_owner=require_active_owner)
                     if replay is not None:
                         return replay
                     continue
                 raise
 
-        replay = await self._probe_fork_replay(plan)
+        replay = await self._probe_fork_replay(plan, require_active_owner=require_active_owner)
         if replay is not None:
             return replay
         raise ForkConsumeConflict(
