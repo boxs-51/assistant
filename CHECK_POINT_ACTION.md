@@ -4,7 +4,7 @@ Current track: Personal AI Server / PS-COMPLETE-V1.
 Updated: 2026-12-03 (+07).
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 Branch: feature/mod01-s2-server-default-red-first.
-Verified baseline: 1e625fb2a4642319f9883ae96d878fd3ad90d542 (source/test commit clean before checkpoint doc).
+Verified baseline: e62c6319bf83d3a3296bd4288fc1521ef993a1fb (source/test committed; checkpoint doc pending).
 Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02 R02 PARTIAL (offline provider and dispatcher scoped PASS); PS-03 R06 PARTIAL (Client selection and signed HTTP scoped PASS); PS-04 R04 active; RELEASE HOLD; ENFORCED OFF constraint.
 
 ## Current action — read this first
@@ -13,14 +13,14 @@ Goal: functional single-Owner personal server, not multi-user expansion or relea
 
 | Priority | Action | State / acceptance |
 |---|---|---|
-| 1 | PS-04 Capability/Tool/MCP/HITL | IN_PROGRESS: MCP result status 26 PASS incl real stdio; next registration/disable/reconnect and HITL persistence/replay |
+| 1 | PS-04 Capability/Tool/MCP/HITL | IN_PROGRESS: MCP result 26 PASS; expired transport cleanup 57 PASS; HITL cancel 28 PASS + TCP/SQLite approve/deny 3 PASS; next physical reconnect/WS cleanup, MCP structured result, Skill revoke and replay |
 | 2 | PS-02 Provider Runtime | PARTIAL: shared Model/File/Embedding dispatcher cleanup 31 PASS; actual provider, publication deadline/work cancellation and direct error gaps remain |
 | 3 | PS-01 Recovery | PARTIAL: cold start/cancel, H1-A expired lease scoped PASS; fresh execution lease/heartbeat and uncertain invocation recovery open |
 | 4 | Session/Execution persistence | SCOPED PASS: fdaa43d8, d7c9f9dc; taskless provenance and history bounds open |
 | 5 | PS-03 Context/Memory | PARTIAL: Client selection 56 PASS; signed HTTP canonical turn 1 PASS; physical WebView/Provider and expanded bounds/races deferred to composed acceptance |
 | 6 | PS-05 through PS-07 | Storage, Client, composed acceptance |
 
-Latest verified slices: 1e625fb2 MCP protocol failure status 26 PASS incl actual local stdio child and server invocation lifecycle. Prior 64ab6163 Client Memory selection 56 PASS and 85abcbaf signed HTTP 1 PASS retained. Counts overlap. No active jobs, physical WebView, actual Provider or live migration.
+Latest verified slices: 512809fd expired transport 57 PASS; e62c6319 cancellable HITL 28 PASS and real TCP/SQLite regression 3 PASS (fixture seeded active SQL Owner after initial 2 FAIL). Prior MCP 26 PASS retained. Counts overlap; no pending jobs. No physical WebView/actual Provider/live migration.
 Next action does not authorize live DB migration, push, merge, deploy, external Provider request or ENFORCED change. Preserve historical evidence and source; local commit per slice.
 
 ## Current entry points
@@ -72,6 +72,8 @@ Next action does not authorize live DB migration, push, merge, deploy, external 
 - [Client Memory selection and signed HTTP acceptance](docs/checkpoints/current/PS_COMPLETE_V1_CLIENT_MEMORY_SELECTION_20261203.md)
 
 - [MCP tool result status](docs/checkpoints/current/PS_COMPLETE_V1_MCP_RESULT_STATUS_20261203.md)
+
+- [Connection and HITL cleanup](docs/checkpoints/current/PS_COMPLETE_V1_CONNECTION_HITL_20261203.md)
 
 ## Current handoff
 PS-00: source custody committed; documentation reconciliation and final Git readback.

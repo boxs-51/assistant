@@ -76,6 +76,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [MCP tool result status](PS_COMPLETE_V1_MCP_RESULT_STATUS_20261203.md): 1e625fb2 correct error outcome on both adapters, 26 PASS incl real stdio. R04 partial; registration/lifecycle and HITL/replay remain.
 
+[Connection and HITL cleanup](PS_COMPLETE_V1_CONNECTION_HITL_20261203.md): 512809fd expired transport lifecycle 57 PASS; e62c6319 cancellable HITL 28 PASS and TCP/SQLite approve/deny 3 PASS after fixture reconciliation. R04 partial; physical reconnect, Skill, result/replay and composed cancellation remain.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
