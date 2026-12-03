@@ -60,3 +60,20 @@ async def test_heartbeat_eviction_retires_transport_and_pending_waiters():
         for task in (execution,reconcile):
             if not task.done(): task.cancel()
         await asyncio.gather(execution,reconcile,return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_expiry_closes_exact_bound_socket_after_retiring_authority():
+    runtime=ConnectionRuntime()
+    now=[100.]
+    runtime.registry.lifecycle._clock=lambda:now[0]
+    closed=[]
+    class Socket(FakeSocket):
+        async def close(self, *, code):
+            assert not runtime.registry.is_active("expired")
+            closed.append(code)
+    runtime.registry.register("qa","user-1",Socket(),connection_id="expired")
+    runtime.registry.activate("expired")
+    now[0]=200.
+    await runtime.evict_stale_connections()
+    assert closed==[1001]

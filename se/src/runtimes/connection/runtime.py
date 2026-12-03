@@ -4,7 +4,8 @@ import structlog
 from typing import Dict, Any, Optional
 
 from ...kernel.base import BaseRuntime, RuntimeContext, RuntimeManifest
-from .registry import ConnectionRegistry
+from .registry import ConnectionRegistry, ConnectionSocketUnavailableError
+from .contracts import ConnectionState
 from .protocol import RealtimeEnvelope
 from .realtime import RealtimeMultiplexer
 from ..capability.registration import ClientCapabilityRegistrationService
@@ -107,6 +108,16 @@ class ConnectionRuntime(BaseRuntime):
 
     async def evict_stale_connections(self):
         """Retire expired sockets and drain both pending correlation domains."""
+        # Snapshot exact transport handles before registry eviction removes
+        # them. Never use the session-ID fallback for socket closure.
+        sockets = {}
+        for connection in self.registry.lifecycle.list(state=ConnectionState.ACTIVE):
+            try:
+                sockets[connection.connection_id] = self.registry.require_active_socket(
+                    connection.connection_id
+                )
+            except ConnectionSocketUnavailableError:
+                continue
         stale = self.registry.evict_stale()
         # Fence all expired connections before the first await. A stale
         # transport whose socket has been removed cannot be revived by a
@@ -115,6 +126,18 @@ class ConnectionRuntime(BaseRuntime):
             self._retire_connection(connection.connection_id)
         for connection in stale:
             await self.realtime.disconnect(connection.connection_id)
+        # Only close retired transports; new registrations cannot replace
+        # these captured handles. Drain correlation before waiting on I/O.
+        async def close_expired(connection_id):
+            close = getattr(sockets.get(connection_id), "close", None)
+            if close is not None:
+                try:
+                    await asyncio.wait_for(close(code=1001), timeout=2.0)
+                except Exception:
+                    logger.warning("Expired transport close failed",
+                                   connection_id=connection_id)
+
+        await asyncio.gather(*(close_expired(item.connection_id) for item in stale))
         return stale
 
     async def _monitor_heartbeats(self):
