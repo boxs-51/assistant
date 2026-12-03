@@ -58,17 +58,23 @@ async def _ensure_connection(websocket, identity, connection_runtime, envelope):
         },
         connection_id=connection_id,
     )
-    snapshot = connection_runtime.registry.activate(connection_id)
-    await _send_realtime(
-        websocket,
-        RealtimeEnvelope(
-            type="connection.registered",
-            message_id=f"registered-{uuid.uuid4().hex}",
-            session_id=snapshot.session_id,
-            connection_id=snapshot.connection_id,
-            payload={"state": snapshot.state.value},
-        ),
-    )
+    try:
+        snapshot = connection_runtime.registry.activate(connection_id)
+        await _send_realtime(
+            websocket,
+            RealtimeEnvelope(
+                type="connection.registered",
+                message_id=f"registered-{uuid.uuid4().hex}",
+                session_id=snapshot.session_id,
+                connection_id=snapshot.connection_id,
+                payload={"state": snapshot.state.value},
+            ),
+        )
+    except BaseException:
+        # Registration has succeeded locally, but no binding may survive
+        # an unsuccessful ACK (including cancellation of this handler).
+        await connection_runtime.disconnect_connection(connection_id)
+        raise
     return connection_id
 
 
@@ -1153,8 +1159,8 @@ async def websocket_endpoint(
             # run_resume_request already logs request-local exceptions.
             pass
 
+    active_connection_id = None
     try:
-        active_connection_id = None
         # Vòng lặp để nhận tin nhắn từ client (ví dụ: yêu cầu subscribe)
         while True:
             data = await websocket.receive_text()
@@ -1174,6 +1180,8 @@ async def websocket_endpoint(
                 else:
                     envelope = RealtimeEnvelope.model_validate(message)
                     if envelope.type == "connection.register":
+                        if active_connection_id is not None:
+                            raise ValueError("Transport already registered; reconnect with a new socket.")
                         active_connection_id = await _ensure_connection(
                             websocket,
                             identity,
@@ -1255,6 +1263,8 @@ async def websocket_endpoint(
                 await websocket.send_text(json.dumps({"status": "error", "message": "Invalid JSON format"}))
 
     except WebSocketDisconnect:
+        pass
+    finally:
         if active_connection_id and connection_runtime is not None:
             # Fail connection-bound invocation/reconciliation futures first;
             # detached resume planners then observe transport loss rather than

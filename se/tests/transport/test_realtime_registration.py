@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -11,6 +12,7 @@ from se.src.infrastructure.event_bus.ws_manager import WebSocketConnectionManage
 from se.src.runtimes.capability.catalog import CapabilityCatalog
 from se.src.runtimes.capability.registration import ClientCapabilityRegistrationService
 from se.src.runtimes.connection.runtime import ConnectionRuntime
+from se.src.runtimes.connection.protocol import RealtimeEnvelope
 from se.src.runtimes.agent.resume_claim import (
     ResumeClaimDeferred,
     ResumeClaimRejected,
@@ -135,3 +137,74 @@ def test_r8_f_retryable_resume_conflict_preserves_same_claim_id():
     )
     assert events_router._resume_retry_claim_id(claim, rejected) is None
     assert events_router._resume_retry_claim_id(None, deferred) is None
+
+
+def test_websocket_cannot_register_second_connection_on_same_transport():
+    app, catalog, runtime = make_app()
+    with TestClient(app) as client:
+        with client.websocket_connect("/v1/events/ws?args={}&kwargs={}") as ws:
+            frame={"type":"connection.register","message_id":"first","connection_id":"conn-1",
+                   "session_id":"session-1","payload":{"client_id":"desktop-1"}}
+            ws.send_json(frame)
+            assert ws.receive_json()["type"]=="connection.registered"
+            ws.send_json({"type":"capability.register","message_id":"cap","connection_id":"conn-1",
+                          "payload":registration_payload()})
+            assert ws.receive_json()["type"]=="capability.registered"
+            ws.send_json({**frame,"message_id":"second","connection_id":"conn-2"})
+            assert ws.receive_json()["status"]=="error"
+            assert runtime.registry.is_active("conn-1")
+        assert runtime.registry.get("conn-1").state.value=="DISCONNECTED"
+        assert not catalog.list_implementations("filesystem.read",routable_only=True)
+        assert [item.connection_id for item in runtime.registry.lifecycle.list()]==["conn-1"]
+
+
+@pytest.mark.asyncio
+async def test_connection_ack_failure_retires_just_created_binding():
+    app, catalog, runtime = make_app()
+    class BrokenSocket:
+        async def send_json(self, data):
+            raise OSError("synthetic ACK failure")
+    envelope=RealtimeEnvelope(type="connection.register",message_id="qa-ack",
+                               connection_id="qa-ack",payload={"client_id":"desktop-1"})
+    with pytest.raises(OSError):
+        await events_router._ensure_connection(BrokenSocket(),
+            Identity(user_id="user-1",auth_type="jwt"),runtime,envelope)
+    assert runtime.registry.get("qa-ack").state.value=="DISCONNECTED"
+    assert runtime.registry.get_socket("qa-ack") is None
+
+
+@pytest.mark.asyncio
+async def test_receive_failure_cleans_registered_transport():
+    import json
+
+    app, catalog, runtime = make_app()
+    container = app.dependency_overrides[get_container]()
+    class BrokenReceiver:
+        client = SimpleNamespace(host="qa")
+        def __init__(self):
+            self.frames = iter([
+                {"type":"connection.register","message_id":"connect",
+                 "connection_id":"conn-1","session_id":"session-1",
+                 "payload":{"client_id":"desktop-1"}},
+                {"type":"capability.register","message_id":"cap",
+                 "connection_id":"conn-1","payload":registration_payload()},
+            ])
+            self.sent = []
+        async def accept(self):
+            pass
+        async def receive_text(self):
+            frame = next(self.frames, None)
+            if frame is None:
+                raise OSError("synthetic receiver failure")
+            return json.dumps(frame)
+        async def send_json(self, data):
+            self.sent.append(data)
+    socket = BrokenReceiver()
+    with pytest.raises(OSError, match="synthetic receiver failure"):
+        await events_router.websocket_endpoint(socket,
+            Identity(user_id="user-1",auth_type="jwt"),container)
+    assert [item["type"] for item in socket.sent] == [
+        "connection.registered", "capability.registered"]
+    assert runtime.registry.get("conn-1").state.value == "DISCONNECTED"
+    assert not catalog.list_implementations("filesystem.read",routable_only=True)
+    assert socket not in container.eventing_manager.ws_manager.active_connections
