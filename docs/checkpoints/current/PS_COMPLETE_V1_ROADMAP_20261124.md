@@ -1,5 +1,5 @@
 # PS-COMPLETE-V1: Personal AI Server roadmap
-Version 1.3 | 2026-12-03 (+07) | DEVELOPMENT / SINGLE DEVELOPER / RELEASE HOLD
+Version 1.4 | 2026-12-03 (+07) | DEVELOPMENT / SINGLE DEVELOPER / RELEASE HOLD
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 [Owner goal](PROJECT_PERSONAL_SERVER_FIRST_20261119.md) | [PS-00 baseline](PS_COMPLETE_V1_PS00_BASELINE_20261124.md)
 
@@ -9,7 +9,9 @@ Owner approved eliminating independent online DIRECT runtime. [UAR ADR-003](../.
 | UAR phase | PS alignment | Status |
 |---|---|---|
 | UAR-00 docs | R08 | DOC VERIFIED; no runtime PASS |
-| UAR-01 Agent chat / lease | PS-01 R03 | NEXT |
+| UAR-01 Agent chat / lease | PS-01 R03 | PARTIAL; [01A scoped PASS](AOS2_UAR01A_AGENT_CHAT_FOUNDATION_20261203.md); 01B NEXT |
+| UAR-01A selection / admission | PS-01 R03 | 9 RED→GREEN; 114 confirmed PASS across completed runs; opt-in default OFF |
+| UAR-01B durable execution lease / heartbeat | PS-01 R03 | NEXT; fresh owner fence, terminal/WAITING/cancel/recovery parity |
 | UAR-02 Context / Memory | PS-03 R06 | Pending |
 | UAR-02A Goal System | PS-03 R06, PS-05 R05 | Pending; durable CRUD/evidence/context |
 | UAR-02B User/Session restrictions | PS-03 R06 | Pending; versioned user decisions |
@@ -25,7 +27,7 @@ Owner approved eliminating independent online DIRECT runtime. [UAR ADR-003](../.
 
 ENFORCED OFF, release HOLD; SQLite first; retain offline and existing Agent definitions pending separate decisions. Prior next-action headings below are historical, not current work priority.
 
-**Approved ADR-004 extension:** [Goal / Risk / HITL V2](../../agent_platform/AOS_2_GOAL_RISK_HITL_V2.md) | [checkpoint](AOS2_ADR004_GOAL_RISK_HITL_20261203.md). UAR-01 remains NEXT; UAR-02A/B and UAR-03A/B/C are additive child slices. UAR-05 requires parity and affected GA gates; UAR-08 requires U01-U15 and GA01-GA14. No bypass of existing authorization. Parent PS goals and evidence retained.
+**Approved ADR-004 extension:** [Goal / Risk / HITL V2](../../agent_platform/AOS_2_GOAL_RISK_HITL_V2.md) | [checkpoint](AOS2_ADR004_GOAL_RISK_HITL_20261203.md). UAR-01B remains NEXT; UAR-02A/B and UAR-03A/B/C are additive child slices. UAR-05 requires parity and affected GA gates; UAR-08 requires U01-U15 and GA01-GA14. No bypass of existing authorization. Parent PS goals and evidence retained.
 
 ## Goal ledger
 - R01: Single Owner boot/login/shutdown and usable Client.

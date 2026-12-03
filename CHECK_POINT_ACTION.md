@@ -4,16 +4,16 @@ Current track: Personal AI Server / PS-COMPLETE-V1 / AOS-2 UAR.
 Updated: 2026-12-03 (+07).
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 Branch: feature/mod01-s2-server-default-red-first.
-Verified baseline: d4c8017940ff4e9454ea87053b54f52da12264e6 (UAR-00 committed; ADR-004 documentation extension).
-Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02 R02 PARTIAL (offline provider and dispatcher scoped PASS); PS-03 R06 PARTIAL (Client selection and signed HTTP scoped PASS); PS-04 R04 partial (shared convergence); UAR-00 DOC VERIFIED; ADR-004 DOC VERIFIED; UAR-01 NEXT; RELEASE HOLD; ENFORCED OFF constraint.
+Verified baseline: 537d7a9af47452a734c0f536a12655f6c3ac8647 (ADR-004 committed; UAR-01A source/test slice).
+Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02 R02 PARTIAL (offline provider and dispatcher scoped PASS); PS-03 R06 PARTIAL (Client selection and signed HTTP scoped PASS); PS-04 R04 partial (shared convergence); UAR-00 DOC VERIFIED; ADR-004 DOC VERIFIED; UAR-01 PARTIAL / 01A scoped PASS / 01B NEXT; RELEASE HOLD; ENFORCED OFF constraint.
 
 ## Current action — read this first
 Owner request: "ban thuc hien cac chuoi cong viec tu kiem tra sua loi, va phat trien di dung tu dung lai tai moi buoc nua" (continuous local development, testing and fixing).
 Goal: functional single-Owner personal server, not multi-user expansion or release certification. Autonomous local development authorized by [Owner decision](docs/checkpoints/current/PS_COMPLETE_V1_DEVELOPMENT_AUTHORITY_20261125.md).
 
-**Current Owner direction (2026-12-03):** eliminate independent online DIRECT runtime and converge on existing AgentRuntime. [UAR ADR-003](docs/agent_platform/AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) / [UAR-00 checkpoint](docs/checkpoints/current/AOS2_UAR_ARCHITECTURE_REVIEW_20261203.md). **Next UAR-01**: RED-first design and taskless Agent selection/admission/lifecycle/lease, ENFORCED OFF. UAR-02..08 pending. The PS backlog below is carry-forward, not current execution order; MCP structured result, Skill revoke, replay migrate to UAR-03. No source changes in UAR-00.
+**Current Owner direction (2026-12-03):** eliminate independent online DIRECT runtime and converge on existing AgentRuntime. [UAR ADR-003](docs/agent_platform/AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) / [UAR-00 checkpoint](docs/checkpoints/current/AOS2_UAR_ARCHITECTURE_REVIEW_20261203.md). **UAR-01A:** [Agent Chat foundation checkpoint](docs/checkpoints/current/AOS2_UAR01A_AGENT_CHAT_FOUNDATION_20261203.md) — 9 RED→GREEN, 114 confirmed PASS across completed runs (one expanded run timed out; standalone legacy fixture import-order failure noted). Opt-in selection/admission implemented, default OFF. **Next UAR-01B:** durable fresh lease, heartbeat, fencing and cancellation/recovery tests; ENFORCED OFF. UAR-02..08 pending. The PS backlog below is carry-forward, not current execution order; MCP structured result, Skill revoke, replay migrate to UAR-03. No source changes in UAR-00.
 
-**Owner-approved ADR-004 extension:** [Goal / Risk / HITL V2](docs/agent_platform/AOS_2_GOAL_RISK_HITL_V2.md) / [checkpoint](docs/checkpoints/current/AOS2_ADR004_GOAL_RISK_HITL_20261203.md). Persistent Session Goals, Agent/User CRUD and evidence, advisory scanner, versioned restrictions, L1 always ask / L2 MEDIUM+ or UNKNOWN / L3 scoped opt-in no risk-based prompt. UAR-02A/B and UAR-03A/B/C pending; UAR-01 remains NEXT. No runtime changes or authority bypass.
+**Owner-approved ADR-004 extension:** [Goal / Risk / HITL V2](docs/agent_platform/AOS_2_GOAL_RISK_HITL_V2.md) / [checkpoint](docs/checkpoints/current/AOS2_ADR004_GOAL_RISK_HITL_20261203.md). Persistent Session Goals, Agent/User CRUD and evidence, advisory scanner, versioned restrictions, L1 always ask / L2 MEDIUM+ or UNKNOWN / L3 scoped opt-in no risk-based prompt. UAR-02A/B and UAR-03A/B/C pending; UAR-01B remains NEXT. ADR-004 implementation not started; no authority bypass.
 
 | Priority | Action | State / acceptance |
 |---|---|---|

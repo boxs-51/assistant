@@ -182,16 +182,17 @@ class SessionRuntime(BaseRuntime):
         payload.pop("_server_admission_ticket", None)
         payload.pop("admission", None)
         payload.pop("_server_durable_turn", None)
-        # Only ENFORCED Agent turns carry an internal route binding.
-        # DIRECT/LEGACY retain their pre-existing event payload contract.
-        if receipt.enforced:
+        # Bind opted-in Agent foundation turns without activating durable writer.
+        if receipt.enforced or getattr(receipt, "foundation", False) is True:
             payload["_server_route"] = {
-                "enforced": True,
+                "enforced": receipt.enforced,
                 "agent_id": receipt.agent_id,
                 "source": receipt.selection_source,
                 "version": getattr(receipt.policy, "version", None),
                 "policy_fingerprint": workflow._policy_fingerprint(receipt.policy),
             }
+            if getattr(receipt, "foundation", False) is True:
+                payload["_server_route"]["foundation"] = True
         else:
             payload.pop("_server_route", None)
         await self._persist_admitted_request(

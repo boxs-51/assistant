@@ -300,6 +300,8 @@ class AgentSelectionPolicySettings(BaseModel):
     """Operator-owned, opt-in product Agent Chat selection policy."""
 
     mode: Literal["LEGACY", "ENFORCED"] = "LEGACY"
+    # UAR-01 opt-in for personal AGENT chat; independent of ENFORCED.
+    server_default_enabled: bool = Field(default=False, strict=True)
     version: str = "mod01-s2-v1"
     canonical_agent_id: str = "agent-coordinator"
     canonical_manifest_sha256: str | None = None
@@ -330,6 +332,8 @@ class AgentSelectionPolicySettings(BaseModel):
             ):
                 raise ValueError("Agent alias must map directly to the canonical Agent")
         if self.mode == "ENFORCED":
+            if self.server_default_enabled:
+                raise ValueError("UAR server default opt-in is a LEGACY foundation only")
             # A new policy version must be explicitly reviewed and implemented.
             if self.version != "mod01-s2-v1":
                 raise ValueError("Unsupported ENFORCED Agent selection policy version")

@@ -114,7 +114,26 @@ class AgentResolver:
     ) -> AgentSelection:
         """Select server-approved canonical Agent, never a request-controlled target."""
         if policy.mode != "ENFORCED":
-            return self.select(request_body)
+            if getattr(policy, "server_default_enabled", False) is not True:
+                return self.select(request_body)
+            metadata = request_body.get("metadata")
+            if metadata is not None and not isinstance(metadata, Mapping):
+                raise AgentSelectionError(source="DEFAULT", field="metadata.routing")
+            routing = metadata.get("routing") if metadata is not None else None
+            if routing is not None and not isinstance(routing, Mapping):
+                raise AgentSelectionError(source="DEFAULT", field="metadata.routing")
+            default = routing.get("default_agent_id") if routing is not None else None
+            if default is not None:
+                normalized = self._normalized_id(default)
+                if normalized is None:
+                    raise AgentSelectionError(source="DEFAULT", field="metadata.routing.default_agent_id")
+                if normalized != policy.canonical_agent_id:
+                    raise AgentPolicyError("AGENT_SELECTOR_NOT_APPROVED", 403)
+            # Explicit authorized Agents remain available; metadata cannot choose a default.
+            explicit = self.select({"agent_id": request_body.get("agent_id")})
+            if explicit.agent_id is not None:
+                return explicit
+            return AgentSelection(agent_id=policy.canonical_agent_id, source="SERVER_DEFAULT")
 
         # Validate both supplied inputs, even if the explicit selector wins.
         explicit = request_body.get("agent_id")

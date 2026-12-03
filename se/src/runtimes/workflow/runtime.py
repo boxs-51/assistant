@@ -35,6 +35,7 @@ class _ChatAdmission:
     selection_source: str | None
     enforced: bool
     created_at: float
+    foundation: bool = False
 
 
 logger = structlog.get_logger(__name__)
@@ -114,14 +115,26 @@ class WorkflowRuntime(BaseRuntime):
     def _policy_fingerprint(policy) -> str | None:
         if policy is None:
             return None
-        serialized = policy.model_dump_json()
+        # Retain historical fingerprints when the additive opt-in is inactive.
+        if getattr(policy, "server_default_enabled", False) is True:
+            serialized = policy.model_dump_json()
+        else:
+            serialized = policy.model_dump_json(exclude={"server_default_enabled"})
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _foundation_enabled(policy) -> bool:
+        return (policy is not None and policy.mode == "LEGACY"
+                and getattr(policy, "server_default_enabled", False) is True)
 
     def _select_authorized_agent(self, body: dict, identity_data):
         """Shared pre-persist and pre-execution authorization; no Agent loading."""
         resolver = AgentResolver(self.container.agent_registry)
         policy = self._selection_policy()
         enforced = policy is not None and policy.mode == "ENFORCED"
+        foundation = self._foundation_enabled(policy)
+        if foundation and getattr(self.container, "personal_agent_durability", False) is not True:
+            raise AgentPolicyError("AGENT_ADMISSION_UNAVAILABLE", 503)
         agent_settings = getattr(
             getattr(self.container, "config", None), "agent", None
         )
@@ -132,10 +145,10 @@ class WorkflowRuntime(BaseRuntime):
                 raise AgentPolicyError("CHAT_GRANT_EPOCH_UNAVAILABLE", 503)
         selection = (
             resolver.select_product(body, policy)
-            if enforced else resolver.select(body)
+            if (enforced or foundation) else resolver.select(body)
         )
         identity = None
-        if enforced:
+        if enforced or foundation:
             try:
                 identity = (
                     identity_data if isinstance(identity_data, Identity)
@@ -143,21 +156,22 @@ class WorkflowRuntime(BaseRuntime):
                 )
             except (ValueError, TypeError):
                 raise AgentPolicyError("AGENT_OWNER_REQUIRED", 403) from None
-            if not str(identity.user_id or "").strip():
+            if not str(identity.user_id or "").strip() or (foundation and identity.auth_type != "jwt"):
                 raise AgentPolicyError("AGENT_OWNER_REQUIRED", 403)
             if getattr(self.container, "agent_runtime", None) is None:
                 raise AgentPolicyError("AGENT_RUNTIME_UNAVAILABLE", 503)
-            verifier = getattr(getattr(self.container, "support_loader", None),
-                               "verify_product_agent", None)
-            if not callable(verifier):
-                raise AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503)
-            verifier(policy)
+            if enforced:
+                verifier = getattr(getattr(self.container, "support_loader", None),
+                                   "verify_product_agent", None)
+                if not callable(verifier):
+                    raise AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503)
+                verifier(policy)
         if selection.agent_id is not None:
             catalog = getattr(
                 getattr(self.container, "capability_runtime", None),
                 "catalog", None,
             )
-            if enforced and (
+            if (enforced or foundation) and (
                 catalog is None
                 or not catalog.contains_definition(selection.agent_id)
             ):
@@ -170,7 +184,7 @@ class WorkflowRuntime(BaseRuntime):
                     )
                 definition = catalog.get_definition(selection.agent_id)
                 if not self.container.authorization_service.is_allowed(identity, definition):
-                    if enforced:
+                    if enforced or foundation:
                         raise AgentPolicyError("AGENT_NOT_PERMITTED", 403)
                     raise PermissionError("Agent is not permitted for this identity.")
         return selection, identity, enforced
@@ -200,7 +214,7 @@ class WorkflowRuntime(BaseRuntime):
             return None
         if self._selection_policy() is not receipt.policy:
             return None
-        if receipt.enforced:
+        if receipt.enforced or receipt.foundation:
             try:
                 body = event.payload["request_body"]
                 if body.get("_chat_execution_mode") != "AGENT":
@@ -209,7 +223,8 @@ class WorkflowRuntime(BaseRuntime):
                     body, event.payload.get("identity"),
                 )
                 if (
-                    not enforced
+                    enforced != receipt.enforced
+                    or self._foundation_enabled(self._selection_policy()) != receipt.foundation
                     or selection.agent_id != receipt.agent_id
                     or selection.source != receipt.selection_source
                 ):
@@ -325,7 +340,8 @@ class WorkflowRuntime(BaseRuntime):
                             "CHAT_GRANT_EPOCH_UNAVAILABLE", 503,
                         ) from None
 
-            if mode == "AGENT" and getattr(self.container, "personal_agent_durability", False) is True:
+            foundation = mode == "AGENT" and self._foundation_enabled(policy)
+            if foundation or (mode == "AGENT" and getattr(self.container, "personal_agent_durability", False) is True):
                 try:
                     personal_selection, personal_identity, _ = self._select_authorized_agent(
                         body, event.payload["identity"])
@@ -334,8 +350,20 @@ class WorkflowRuntime(BaseRuntime):
                 if personal_identity is None and personal_selection.agent_id is not None:
                     raw = event.payload["identity"]
                     personal_identity = raw if isinstance(raw, Identity) else Identity.model_validate(raw)
-                await self._authorize_personal_agent_execution(
-                    personal_selection.agent_id, personal_identity)
+                if foundation:
+                    selected_agent = personal_selection.agent_id
+                    selected_source = personal_selection.source
+                    try:
+                        resolution = AgentResolver(self.container.agent_registry).resolve(personal_selection)
+                    except AgentResolutionError:
+                        raise AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503) from None
+                    if resolution is None:
+                        raise AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503)
+                    await self._authorize_personal_agent_execution(
+                        selected_agent, personal_identity, agent=resolution.agent)
+                else:
+                    await self._authorize_personal_agent_execution(
+                        personal_selection.agent_id, personal_identity)
 
             # Bounded admission leases, without a second persistent store.
             now = time.monotonic()
@@ -352,6 +380,7 @@ class WorkflowRuntime(BaseRuntime):
                 selection_source=selected_source,
                 enforced=enforced,
                 created_at=now,
+                foundation=foundation,
             )
             payload = dict(event.payload)
             payload.pop("admission", None)
@@ -464,9 +493,15 @@ class WorkflowRuntime(BaseRuntime):
             await self._publish_memory_selection_failure(event, 403)
             return
         approved_route = event.payload.get("_server_route")
+        if (mode == "AGENT" and self._foundation_enabled(self._selection_policy())
+                and not (isinstance(approved_route, dict) and approved_route.get("foundation") is True)):
+            await self._publish_chat_admission_failure(
+                event, AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503),
+            )
+            return
         if (
             isinstance(approved_route, dict)
-            and approved_route.get("enforced")
+            and (approved_route.get("enforced") or approved_route.get("foundation"))
             and mode != "AGENT"
         ):
             await self._publish_chat_admission_failure(
@@ -729,9 +764,10 @@ class WorkflowRuntime(BaseRuntime):
             selection_policy = self._selection_policy()
             agent_id = selection.agent_id
             approved_route = event.payload.get("_server_route")
-            if isinstance(approved_route, dict) and approved_route.get("enforced"):
+            if isinstance(approved_route, dict) and (approved_route.get("enforced") or approved_route.get("foundation")):
                 if (
-                    not enforced
+                    enforced != bool(approved_route.get("enforced"))
+                    or self._foundation_enabled(selection_policy) != bool(approved_route.get("foundation"))
                     or selection.agent_id != approved_route.get("agent_id")
                     or selection.source != approved_route.get("source")
                     or self._policy_fingerprint(selection_policy)
@@ -748,6 +784,8 @@ class WorkflowRuntime(BaseRuntime):
                 else {}
             )
             if agent_id is None:
+                if self._foundation_enabled(selection_policy):
+                    raise AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503)
                 await self._execute_direct(
                     event,
                     body,
@@ -763,7 +801,7 @@ class WorkflowRuntime(BaseRuntime):
             try:
                 resolution = resolver.resolve(selection)
             except AgentResolutionError as exc:
-                if enforced:
+                if enforced or self._foundation_enabled(selection_policy):
                     raise AgentPolicyError("AGENT_DEFAULT_UNAVAILABLE", 503) from None
                 await self.event_bus.publish(BaseEvent(
                     event_name="provider.failed",
