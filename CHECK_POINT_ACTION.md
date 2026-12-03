@@ -1,15 +1,17 @@
 # CHECK_POINT_ACTION — assistant Project Work Ledger
 
-Current track: Personal AI Server / PS-COMPLETE-V1.
+Current track: Personal AI Server / PS-COMPLETE-V1 / AOS-2 UAR.
 Updated: 2026-12-03 (+07).
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 Branch: feature/mod01-s2-server-default-red-first.
-Verified baseline: a63b30e26b5dd5f56e5d48ed4becb58591f67c6a (source/test committed; checkpoint doc pending).
-Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02 R02 PARTIAL (offline provider and dispatcher scoped PASS); PS-03 R06 PARTIAL (Client selection and signed HTTP scoped PASS); PS-04 R04 active; RELEASE HOLD; ENFORCED OFF constraint.
+Verified source baseline: 2508b6f02a1f545dcd597cb3a9fea8d0b2ba9230 (prior WS checkpoint committed; UAR-00 docs-only slice).
+Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02 R02 PARTIAL (offline provider and dispatcher scoped PASS); PS-03 R06 PARTIAL (Client selection and signed HTTP scoped PASS); PS-04 R04 partial (shared convergence); UAR-00 DOC VERIFIED; UAR-01 NEXT; RELEASE HOLD; ENFORCED OFF constraint.
 
 ## Current action — read this first
 Owner request: "ban thuc hien cac chuoi cong viec tu kiem tra sua loi, va phat trien di dung tu dung lai tai moi buoc nua" (continuous local development, testing and fixing).
 Goal: functional single-Owner personal server, not multi-user expansion or release certification. Autonomous local development authorized by [Owner decision](docs/checkpoints/current/PS_COMPLETE_V1_DEVELOPMENT_AUTHORITY_20261125.md).
+
+**Current Owner direction (2026-12-03):** eliminate independent online DIRECT runtime and converge on existing AgentRuntime. [UAR ADR-003](docs/agent_platform/AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) / [UAR-00 checkpoint](docs/checkpoints/current/AOS2_UAR_ARCHITECTURE_REVIEW_20261203.md). **Next UAR-01**: RED-first design and taskless Agent selection/admission/lifecycle/lease, ENFORCED OFF. UAR-02..08 pending. The PS backlog below is carry-forward, not current execution order; MCP structured result, Skill revoke, replay migrate to UAR-03. No source changes in UAR-00.
 
 | Priority | Action | State / acceptance |
 |---|---|---|
@@ -77,7 +79,7 @@ Next action does not authorize live DB migration, push, merge, deploy, external 
 
 - [WS expiry/reconnect and registration ownership](docs/checkpoints/current/PS_COMPLETE_V1_WS_RECONNECT_20261203.md)
 
-## Current handoff
+## Prior PS handoff (carry-forward under UAR)
 PS-00: source custody committed; documentation reconciliation and final Git readback.
 PS-01.01: P1-08C Phase B; historical 13 FAIL/5 PASS; signed HTTP aggregate RED mismatch/orphan/inactive=200. Scoped read fix b6c71cf8; Cancel writer fix e5fc9752, 42 selected PASS. Start/execute and branch mutation/activation addressed in later slices below; residual SQL and transport checks remain.
 PS-02.01: cleanup fix 4f45e25b; targeted GREEN. See continuation checkpoint.

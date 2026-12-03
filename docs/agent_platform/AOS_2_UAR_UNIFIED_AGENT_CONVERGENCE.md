@@ -1,0 +1,102 @@
+# AOS-2 UAR — Unified online Agent Runtime
+ID: AOS-2-UAR-ADR-003 | v1.0 | 2026-12-03 (+07)
+Baseline: 2508b6f02a1f545dcd597cb3a9fea8d0b2ba9230
+Status: OWNER-APPROVED DIRECTION / detailed design PROPOSED / UAR-00 DOCS ONLY / RELEASE HOLD / ENFORCED OFF.
+
+## Decision and scope
+Owner decided to remove independent DIRECT chat and converge online chat on existing AgentRuntime, then explicitly approved UAR-00 documentation and roadmap integration. This does not freeze all AOS-2 proposals. [ADR-001](AOS_2_SINGLE_SERVER_OWNED_AGENT_ARCHITECTURE_PROPOSED.md) and [ADR-002](AOS_2_AUTH_AGENT_CORE_BOUNDARY_AND_TEST_PLAN_PROPOSED.md) retain historical evidence. Preserve current Agent definitions/versioning, Task APIs, offline Client and stored data. Exact default Agent ID, policy representation and definition cardinality remain proposed. One runtime implementation does not mean one global session or execution. No new framework, store, container or microservice. [Development authority](../checkpoints/current/PS_COMPLETE_V1_DEVELOPMENT_AUTHORITY_20261125.md) applies; no push/merge/deploy/live migration/external provider calls/ENFORCED activation.
+
+## AS-IS audit (baseline source)
+| ID | Source | Observed behavior / cutover concern |
+|---|---|---|
+| UA-01 | se/src/runtimes/chat/direct.py:19-198 | Separate bounded inference/tool loop |
+| UA-02 | se/src/runtimes/workflow/runtime.py:750-761 | Missing selector falls back DIRECT |
+| UA-03 | workflow/runtime.py:500-532 | Raw provider.chat.execute fallback; remove only chat bypass |
+| UA-04 | se/src/domain/schemas/request.py:58-67; workflow/runtime.py:275-293,459-465; chat/direct.py:54-97 | DIRECT-only selected Memory, revision guard, no tools |
+| UA-05 | se/src/transport/gateway/api/v1/chat_router.py:250-263; workflow/runtime.py:845-901 | Receipt/claim gated by ENFORCED |
+| UA-06 | cl/src/ui/bridge.py:927-952; cl/src/schemas/request.py | Offline branch and online flag |
+| UA-07 | chat/direct.py:94-115,155-196; chat/contracts.py | READ_ONLY, batch admission, fresh context Skill, default 2 rounds/4 calls |
+| UA-08 | chat_router.py:472-480,819-833 | Different terminal commit and stream semantics |
+| UA-09 | se/src/runtimes/agent/resolver.py:86-149 | Legacy metadata default vs ENFORCED server default |
+| UA-10 | workflow/runtime.py:790-839; agent/contracts/context.py:51-69 | Last user prompt vs full transcript; task_id optional |
+| UA-11 | agent/persistence.py:2199-2251,5757 | Lease primitives exist; static scan found no runtime renewal caller; behavior unverified |
+| UA-12 | se/src/main.py:1311-1345,1550-1565; application/container.py:35 | Shared inference adapter, DIRECT-owned Memory wiring |
+
+Tracked literal scan across server/client source and tests (.py/.js/.html): DirectChatRuntime 15 files, direct_chat_runtime 11, _execute_direct 13, agent_enabled 35, chat_execution_mode 18, memory_selection 10. Overlapping sets; not full dynamic caller proof. No new runtime tests. Findings are cutover priorities, not confirmed vulnerabilities.
+
+## Target (proposed)
+```mermaid
+flowchart TD
+ C[Client UI / local tools / HITL] --> G[Gateway / Auth]
+ G --> A[Admission / Agent selection]
+ A --> R[Existing AgentRuntime]
+ T[Task coordinator] --> R
+ R --> X[Context / Memory / Skill]
+ R --> P[ProviderInferenceAdapter]
+ R --> K[ToolExecutionCoordinator]
+ K --> B[CapabilityRuntime / policy / drivers]
+ R --> S[Canonical SQL UoW / AgentStore / MessageService]
+ B --> S
+ S --> E[Committed output / Gateway stream]
+```
+Chat uses taskless execution by default (proposed); no obligatory planning or second LLM call. AgentDefinition is versioned configuration; Session is conversation; Turn is request/output; Execution is an attempt; Task optional; Iteration and Invocation belong to execution. One terminal output winner per turn. Keep Owner/session/connection/lease identities distinct.
+
+Gateway owns trusted Identity and transport; Application/Workflow owns admission and mapping, not inference; AgentRuntime owns reasoning/iteration/lifecycle; TaskBudget owns task accounting; Context/Memory owns scoped history and references; CapabilityRuntime owns authorization, invocation and reconciliation; Provider owns model adapter and egress; SQL UoW owns transactions/CAS/receipts; Client owns UI and local host. Keep Auth/Core logical test boundary, no service split.
+
+## Required invariants
+- All accepted online chat enters existing AgentRuntime; unavailable/disabled Agent fails closed, no DIRECT/raw chat provider fallback. Non-chat provider operations unchanged.
+- Reuse resolver/catalog, trusted server default, fresh version/grant/disable fences; no untrusted metadata default. ENFORCED stays OFF. Audit API-key/guest behavior; never invent Owner identity.
+- Legacy false/omitted agent_enabled maps to restricted policy without elevating permission; authorized explicit selection preserved. Policy representation TBD. Preserve read-only visibility, 2/4 bounds, batch pre-admission, temporal context and fresh context Skill authority.
+- Selected Memory V1: existing Owner session, <=4 unique revision-pinned refs, plain text, no executable tools including synthetic budget tools, no new realtime authority. Reuse PersonalMemorySelection, canonical_memory_bytes and pre-attempt guard before unsent/retried inference. Reference data not instructions; no unintended transcript exposure.
+- Preserve history, multimodal assets/hydration, model/config/structured output, usage, errors, deadline/cancellation and SSE terminal-after-commit. Taskless provenance and atomic receipt/claim/revoke under ENFORCED OFF must be proved, not assumed.
+- Stable invocation identity, typed result and replay fence; unknown external effect requires reconciliation, not blind retry. Reuse existing stores/adapters/UoW. SQLite first; retain PG compatibility. No destructive migration.
+- Offline and AgentDefinition cardinality changes out of scope. No broad rewrite or parallel side-effect dispatch. Detailed default/alias, policy, receipt, lease and compatibility expiry design unresolved.
+
+## Roadmap (under PS-COMPLETE-V1)
+| Phase | Scope and reuse | Exit evidence / PS goals |
+|---|---|---|
+| UAR-00 | Architecture reconciliation, research, docs | Documentation checks only; R08 |
+| UAR-01 | Default selection, admission, taskless lifecycle, lease/renewal/release | U01-U04,U10-U11; PS-01 R03 |
+| UAR-02 | Temporal/history/Memory/Skill/assets via Agent adapters | U06-U07,U14; PS-03 R06 |
+| UAR-03 | Capability policy, typed result, invocation/replay/HITL | U05,U08; PS-04 R04 |
+| UAR-04 | Receipt/claim/output/SSE with ENFORCED OFF | U09-U11, signed SQL/HTTP; PS-05 R05, PS-02 R02 |
+| UAR-05 | Route online chat only to Agent; no fallback | U01-U05,U09,U12-U14; parity gates 01..04 |
+| UAR-06 | Client wire/UI, offline unchanged | U12; PS-06 R01 |
+| UAR-07 | Remove DIRECT runtime and wiring, preserve compatibility | Zero online DIRECT bypass, full caller inventory and regression |
+| UAR-08 | Exact candidate composed acceptance, latency/recovery | U01-U15; PS-07 R07 |
+
+Sequence 00 -> 01 -> 02/03 -> 04 -> 05 -> 06 -> 07 -> 08. 02/03 can proceed independently if contracts stable. Preserve PS goals and prior evidence. Existing MCP structured result, Skill revoke and replay carry to UAR-03. Auto reconnect, Provider, history/assets/backup remain open. No new DIRECT features except safety/compatibility fixes. Next UAR-01 design + RED-first.
+## Acceptance oracles (not run)
+| ID | Test expectation |
+|---|---|
+| U01 | One existing Agent loop; one inference for simple no-tool answer |
+| U02 | Trusted default and authorized explicit selector; reject untrusted default |
+| U03 | No DIRECT/raw chat provider fallback on unavailable/disabled Agent |
+| U04 | Taskless chat tracks execution/output, creates no Task/Branch |
+| U05 | Legacy restricted mode cannot invoke mutating/ungranted tools; invalid batch zero dispatch |
+| U06 | Selected Memory scope, revision, plain-text/no-tool guard and retry/revoke |
+| U07 | Revoked Skill not exposed before unsent inference |
+| U08 | Stable invocation ID; replay/conflict/uncertain outcome; no duplicate effect |
+| U09 | HTTP/SSE committed terminal ordering, idempotency, safe errors |
+| U10 | Deadline/cancel releases supervisor, lease, waiters |
+| U11 | Restart/lease expiry/recovery fence; no blind side-effect replay |
+| U12 | Old/new Client flags, selector/history; offline unaffected |
+| U13 | Existing Task start/cancel/fork/retry/budget/disable regression |
+| U14 | Multimodal/assets/history/model/config/structured output parity |
+| U15 | Measure latency and inference count vs baseline; agree threshold before cutover |
+
+Use fake inference, existing fixtures, isolated SQLite, signed HTTP/SSE, TCP/WS, adversarial revoke/race/replay. Preserve behavioral tests even if selectors change. Physical WebView and real Provider require authorized environment. No fresh runtime PASS.
+
+## Research (public primary references verified 2026-12-03)
+- [OpenAI Agents SDK: Running agents](https://openai.github.io/openai-agents-python/running_agents/) — central runner, iterative tools and final output; reuse AgentRuntime.
+- [LangGraph: Persistence](https://docs.langchain.com/oss/python/langgraph/persistence) — thread checkpoint vs long-term store; reuse AgentStore and Memory; checkpoint alone cannot guarantee external exactly-once effects.
+- [Anthropic: Building effective agents](https://www.anthropic.com/engineering/building-effective-agents) — simple composable patterns, workflow vs agent; no mandatory planner.
+- [Pydantic AI: Deferred Tools](https://pydantic.dev/docs/ai/tools-toolsets/deferred-tools/) — typed deferred results/approval/resume; reuse HITL and WAITING.
+- [MCP: Tool Annotations as Risk Vocabulary](https://blog.modelcontextprotocol.io/posts/2026-03-16-tool-annotations/) — untrusted tool hints are not authorization; retain host policy.
+
+Selected: agent-centric modular monolith, one online loop and existing durable/capability contracts. Reject independent DIRECT as long-term runtime (Owner decision), external framework replacement (duplicate ownership/migration risk), mandatory multi-agent supervisor (unnecessary for personal baseline). Research patterns are not evidence of local implementation.
+
+## Rollback and review
+Each slice: RED-first, explicit local commit, checkpoint, clean readback. Establish parity before switch; never dual-dispatch side-effect requests. Revert isolated changes only after reconciling receipts/executions and preserving durable data; no destructive schema rollback, blind replay or automatic fallback. After UAR-07 a reviewed Git revert is the rollback, not hidden runtime route. Independent architecture/security review and actual acceptance pending.
+
+[UAR-00 checkpoint](../checkpoints/current/AOS2_UAR_ARCHITECTURE_REVIEW_20261203.md) | [PS roadmap](../checkpoints/current/PS_COMPLETE_V1_ROADMAP_20261124.md).

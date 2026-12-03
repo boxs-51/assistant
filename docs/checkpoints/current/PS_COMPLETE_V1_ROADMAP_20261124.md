@@ -1,7 +1,24 @@
 # PS-COMPLETE-V1: Personal AI Server roadmap
-Version 1.1 | 2026-11-25 (+07) | DEVELOPMENT / SINGLE DEVELOPER / RELEASE HOLD
+Version 1.2 | 2026-12-03 (+07) | DEVELOPMENT / SINGLE DEVELOPER / RELEASE HOLD
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 [Owner goal](PROJECT_PERSONAL_SERVER_FIRST_20261119.md) | [PS-00 baseline](PS_COMPLETE_V1_PS00_BASELINE_20261124.md)
+
+## Active priority override — AOS-2 UAR
+Owner approved eliminating independent online DIRECT runtime. [UAR ADR-003](../../agent_platform/AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) and [UAR-00 checkpoint](AOS2_UAR_ARCHITECTURE_REVIEW_20261203.md) define convergence under PS-COMPLETE-V1. PS goals and prior evidence remain valid; UAR is the current dependency order for affected work, not a replacement roadmap. No independent DIRECT feature investment except safety/compatibility fixes.
+
+| UAR phase | PS alignment | Status |
+|---|---|---|
+| UAR-00 docs | R08 | DOC VERIFIED; no runtime PASS |
+| UAR-01 Agent chat / lease | PS-01 R03 | NEXT |
+| UAR-02 Context / Memory | PS-03 R06 | Pending |
+| UAR-03 Capability / Skill / MCP / HITL | PS-04 R04 | Pending; structured result, revoke, replay |
+| UAR-04 Canonical turn / SSE | PS-05 R05, PS-02 R02 | Pending |
+| UAR-05 Routing cutover | PS-01/02 | Pending parity gates |
+| UAR-06 Client | PS-06 R01 | Pending |
+| UAR-07 Remove DIRECT | PS-01/04 | Pending zero-bypass and regression proof |
+| UAR-08 Acceptance | PS-07 R07 | Pending |
+
+ENFORCED OFF, release HOLD; SQLite first; retain offline and existing Agent definitions pending separate decisions. Prior next-action headings below are historical, not current work priority.
 
 ## Goal ledger
 - R01: Single Owner boot/login/shutdown and usable Client.
@@ -28,7 +45,7 @@ Product remains PARTIAL; no release certification.
 
 Dependency order PS-00 -> 01 -> 02 -> 03 -> 04 -> 05 -> 06 -> 07; safe read-only discovery may parallelize. SQLite personal first, retain PostgreSQL and Legacy compatibility. Reuse existing UoW, policies and runtimes. No broad rewrite.
 
-## Next: PS-01.01 P1-08C Phase B
+## Historical next action (2026-11-24): PS-01.01 P1-08C Phase B
 Trace all Task callers, reuse history predicates, distinguish raw internal lookup, Owner-scoped read and transactional mutation authority. Development scope authorized; RED-first, signed isolated HTTP, revoke race and regression. Historical A01-A10: 13 FAIL/5 PASS.
 
 ## 2026-11-25 progress

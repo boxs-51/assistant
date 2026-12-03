@@ -1,9 +1,10 @@
 # Agent Platform — document entry point
 
-**Status as of 2026-10-29:** navigation only. The current **AOS-2 single server-owned Agent design is PROPOSED v0.2 / NOT FROZEN**. Historical AE production gate `R14_E_FINAL_EXIT=HOLD` remains separate.
+**Status as of 2026-12-03:** navigation only. [AOS-2-UAR-ADR-003](AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) records the Owner-approved online convergence direction; UAR-00 docs only, UAR-01 next. The historical 2026-10-29 review state follows. The current **AOS-2 single server-owned Agent design is PROPOSED v0.2 / NOT FROZEN**. Historical AE production gate `R14_E_FINAL_EXIT=HOLD` remains separate.
 
 | Question | Use this source | Effectivity |
 | --- | --- | --- |
+| What is the active online convergence plan? | [UAR ADR-003](AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md), [UAR-00 checkpoint](../checkpoints/current/AOS2_UAR_ARCHITECTURE_REVIEW_20261203.md) | Owner-approved direction; design PROPOSED; runtime unchanged |
 | Where is the integrated architecture of all other subsystems? | [AOS-2 System Architecture Atlas](AOS_2_PLATFORM_SYSTEM_ARCHITECTURE_PROPOSED.md), [11 subsystem dossiers](systems/README.md), [Cross-System Test/Release Matrix](AOS_2_CROSS_SYSTEM_TEST_AND_RELEASE_MATRIX.md) | **PROPOSED v0.1** design, not owner-approved/released |
 | What was the independent Atlas review result? | [Initial Atlas review](AOS_2_SYSTEM_ATLAS_CODEX_REVIEW_20261029.md), [SYS-06 P2 delta review](AOS_2_SYSTEM_ATLAS_SYS06_P2_CODEX_DELTA_REVIEW_20261029.md) | Initial **REVISE: 1 P2**; subsequent **PASS_DELTA / P2 RESOLVED_IN_DESIGN**, without owner sign-off or freeze |
 | What is the target single Agent loop? | [AOS-2 ADR-001](AOS_2_SINGLE_SERVER_OWNED_AGENT_ARCHITECTURE_PROPOSED.md) | **PROPOSED v0.2** — target, not current implementation |

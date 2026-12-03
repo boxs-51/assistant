@@ -1,5 +1,7 @@
 # AOS-2 — Single Server-Owned Agent: Target Architecture (PROPOSED)
 
+> **2026-12-03 effectivity overlay:** Owner approved removing independent online DIRECT chat and converging on existing AgentRuntime. See [AOS-2-UAR-ADR-003](AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) for current source reconciliation, proposed migration and acceptance. This historical v0.2 text remains intact; no approval of single-definition/offline removal, freeze, production release or ENFORCED activation is implied.
+
 | Field | Value |
 | --- | --- |
 | Artifact | AOS-2-ADR-001 |
