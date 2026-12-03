@@ -370,16 +370,20 @@ class AgentRuntime:
         expected_task_budget_incarnation_generation: int | None = None,
     ) -> int:
         if fresh_lease is not None:
-            if (recovery_fence is not None or context.task_id is not None
-                    or checkpoint_values is not None or pending_invocations):
+            if recovery_fence is not None or context.task_id is not None:
                 raise ExecutionConflictError("FRESH_LEASE_TRANSITION_UNSUPPORTED")
-            # Once a terminal transaction starts, cancellation must drain its
-            # original winner, not abandon it or issue a second transition.
-            write = asyncio.create_task(
-                self._durable_store.compare_and_set_execution(
-                    context.execution_id, revision, values, fresh_lease=fresh_lease),
-                name=f"agent-lease-terminal:{context.execution_id}",
-            )
+            if checkpoint_values is not None:
+                operation = self._durable_store.commit_waiting_checkpoint(
+                    context.execution_id, revision, values,
+                    checkpoint_values=checkpoint_values, pending_invocations=list(pending_invocations),
+                    fresh_lease=fresh_lease)
+            else:
+                if pending_invocations:
+                    raise ExecutionConflictError("FRESH_LEASE_TRANSITION_UNSUPPORTED")
+                operation = self._durable_store.compare_and_set_execution(
+                    context.execution_id, revision, values, fresh_lease=fresh_lease)
+            # Drain the original SQL winner on cancellation, including R7 WAITING.
+            write = asyncio.create_task(operation, name=f"agent-lease-terminal:{context.execution_id}")
             try:
                 await asyncio.shield(write)
             except asyncio.CancelledError:
@@ -498,6 +502,7 @@ class AgentRuntime:
         record: AgentIteration,
         *,
         recovery_fence: Mapping[str, Any] | None = None,
+        fresh_lease: Mapping[str, Any] | None = None,
     ) -> None:
         if self._durable_store is None:
             return
@@ -515,6 +520,14 @@ class AgentRuntime:
             record.execution_id,
             iteration_number=record.iteration,
         )
+        if fresh_lease is not None:
+            if recovery_fence is not None:
+                raise ExecutionConflictError("MIXED_EXECUTION_LEASE_FENCES")
+            if existing is None:
+                await self._durable_store.save_iteration(values, fresh_lease=fresh_lease)
+            else:
+                await self._durable_store.update_iteration(existing.id, values, fresh_lease=fresh_lease)
+            return
         if existing is None:
             if recovery_fence is None:
                 await self._durable_store.save_iteration(values)
@@ -1795,9 +1808,6 @@ class AgentRuntime:
         expected_task_budget_incarnation_generation: int | None = None,
     ) -> AgentExecutionResult:
         waiting_attempt = result.state is AgentLoopState.WAITING
-        if fresh_lease is not None and waiting_attempt:
-            # R7 normalized WAITING release belongs to B3; never fall back.
-            raise ExecutionConflictError("FRESH_LEASE_WAITING_UNSUPPORTED")
         if waiting_attempt:
             target = AgentExecutionState.WAITING
             reason = result.wait_reason
@@ -2516,7 +2526,7 @@ class AgentRuntime:
                     context,
                     iteration=iteration_number,
                 )
-                await self._persist_iteration(record)
+                await self._persist_iteration(record, **lease_kwargs)
                 record.state = transition(record.state, AgentLoopState.THINKING)
 
                 timeout_operation = "context"
@@ -2550,7 +2560,7 @@ class AgentRuntime:
 
                 request_id = f"inf_{uuid.uuid4().hex}"
                 record.inference_request_id = request_id
-                await self._persist_iteration(record)
+                await self._persist_iteration(record, **lease_kwargs)
                 inference_timeout = context.remaining_for_operation(
                     getattr(
                         context.limits,
@@ -2671,7 +2681,7 @@ class AgentRuntime:
                 if not response.message.tool_calls:
                     record.close(AgentLoopState.FINALIZING)
                     record.close(AgentLoopState.COMPLETED)
-                    await self._persist_iteration(record)
+                    await self._persist_iteration(record, **lease_kwargs)
                     await self._publish(
                         AgentEventName.ITERATION_COMPLETED,
                         context,
@@ -2729,7 +2739,7 @@ class AgentRuntime:
                 record.tool_call_ids = [item.tool_call_id for item in tool_requests]
 
                 record.state = transition(record.state, AgentLoopState.WAITING_TOOL)
-                await self._persist_iteration(record)
+                await self._persist_iteration(record, **lease_kwargs)
                 iteration_id = f"{record.execution_id}:iteration:{record.iteration}"
                 tool_activities: dict[str, dict[str, Any]] = {}
                 assistant_text = _extract_text(response.message.content).strip()
@@ -2974,7 +2984,7 @@ class AgentRuntime:
                             AgentLoopState.FAILED,
                             error_code="WAITING_FOR_CONNECTION",
                         )
-                        await self._persist_iteration(record)
+                        await self._persist_iteration(record, **lease_kwargs)
                         return AgentExecutionResult(
                             execution_id=context.execution_id,
                             agent_id=context.agent_id,
@@ -3035,7 +3045,7 @@ class AgentRuntime:
                 # accounting. Context is authoritative after the tool batch.
                 total_usage = context.usage
                 record.close(AgentLoopState.THINKING)
-                await self._persist_iteration(record)
+                await self._persist_iteration(record, **lease_kwargs)
                 await self._publish(
                     AgentEventName.ITERATION_COMPLETED,
                     context,
@@ -3066,11 +3076,16 @@ class AgentRuntime:
                 context.clear_iteration_budget()
 
             except asyncio.CancelledError:
-                if fresh_lease is not None:
-                    # B3 must fence iteration cleanup atomically. Until then,
-                    # the fresh terminal authority handles cancellation only.
-                    raise
                 record = iterations[-1] if iterations else None
+                if fresh_lease is not None:
+                    if record is not None and record.state not in {
+                        AgentLoopState.COMPLETED, AgentLoopState.CANCELLED, AgentLoopState.TIMEOUT,
+                    }:
+                        record.close(AgentLoopState.CANCELLED, error_code="AGENT_CANCELLED")
+                        await self._persist_iteration(record, **lease_kwargs)
+                    # The owned parent commits terminal truth. No premature
+                    # terminal publication from a cancelled fresh worker.
+                    raise
                 if record is not None and record.state not in {
                     AgentLoopState.COMPLETED,
                     AgentLoopState.CANCELLED,
@@ -3080,7 +3095,7 @@ class AgentRuntime:
                         AgentLoopState.CANCELLED,
                         error_code="AGENT_CANCELLED",
                     )
-                    await self._persist_iteration(record)
+                    await self._persist_iteration(record, **lease_kwargs)
                     await self._publish(
                         AgentEventName.ITERATION_COMPLETED,
                         context,
@@ -3149,7 +3164,7 @@ class AgentRuntime:
                         AgentLoopState.TIMEOUT,
                         error_code=timeout_code,
                     )
-                    await self._persist_iteration(record)
+                    await self._persist_iteration(record, **lease_kwargs)
                     await self._publish(
                         AgentEventName.ITERATION_COMPLETED,
                         context,
@@ -3187,7 +3202,7 @@ class AgentRuntime:
                         AgentLoopState.TIMEOUT,
                         error_code=timeout_code,
                     )
-                    await self._persist_iteration(record)
+                    await self._persist_iteration(record, **lease_kwargs)
                     await self._publish(
                         AgentEventName.ITERATION_COMPLETED,
                         context,
@@ -3241,7 +3256,7 @@ class AgentRuntime:
                         AgentLoopState.FAILED,
                         error_code=error_code,
                     )
-                    await self._persist_iteration(record)
+                    await self._persist_iteration(record, **lease_kwargs)
                     await self._publish(
                         AgentEventName.ITERATION_COMPLETED,
                         context,

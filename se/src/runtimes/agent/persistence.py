@@ -1995,6 +1995,10 @@ class DurableAgentStore:
             return found
 
     async def save_execution(self, values: Dict[str, Any]):
+        self._reject_fresh_provenance_input(values)
+        return await self._save_execution(values)
+
+    async def _save_execution(self, values: Dict[str, Any]):
         values = _normalize_json_fields(
             values, _EXECUTION_JSON_FIELDS, path="agent_executions"
         )
@@ -2039,7 +2043,7 @@ class DurableAgentStore:
             raise ValueError("Fresh lease provenance is server-owned.")
         now = _utc_now()
         try:
-            return await self.save_execution({
+            return await self._save_execution({
                 **values, "state": "RUNNING", "revision": 1,
                 "context_state": {**context_state, "_uar_fresh_lease": {
                     "owner_instance_id": owner_instance_id, "lease_generation": 1}},
@@ -2053,6 +2057,30 @@ class DurableAgentStore:
                     "LEASE_ACQUIRE_REJECTED", "Execution already exists."
                 ) from None
             raise
+
+    @staticmethod
+    def _reject_fresh_provenance_input(values):
+        state = values.get("context_state")
+        if isinstance(state, Mapping) and "_uar_fresh_lease" in state:
+            raise LeaseAuthorityConflictError(
+                "FRESH_LEASE_PROVENANCE_RESERVED", "Fresh lease provenance is server-owned.")
+
+    @staticmethod
+    def _reject_unfenced_fresh_row(row):
+        state = getattr(row, "context_state", None)
+        if isinstance(state, Mapping) and "_uar_fresh_lease" in state:
+            raise LeaseAuthorityConflictError(
+                "FRESH_LEASE_FENCE_REQUIRED", "Fresh execution requires its owning lease fence.")
+
+    async def _lock_ordinary_execution_in_uow(self, uow, execution_id):
+        # Real repository uses a writer lock; historical synthetic repositories
+        # may implement only the original read contract.
+        lock = getattr(uow.agents, "lock_execution_mutation", None)
+        read = getattr(uow.agents, "get_execution", None)
+        row = await lock(execution_id) if callable(lock) else (
+            await read(execution_id) if callable(read) else None)
+        self._reject_unfenced_fresh_row(row)
+        return row
 
     async def _lock_fresh_lease_in_uow(self, uow, execution_id, fresh_lease):
         if set(fresh_lease) != {"owner_instance_id", "lease_generation"}:
@@ -2095,13 +2123,15 @@ class DurableAgentStore:
         recovery_fence: Mapping[str, Any] | None = None,
         fresh_lease: Mapping[str, Any] | None = None,
     ):
+        if fresh_lease is None:
+            self._reject_fresh_provenance_input(values)
         if fresh_lease is not None:
             if recovery_fence is not None or set(values) - {
                 "context_state", "transcript", "inference_request", "inference_response"
             }:
                 raise ValueError("Invalid fresh lease checkpoint fields or mixed fences.")
             incoming = values.get("context_state")
-            if incoming is not None and (
+            if "context_state" in values and (
                 not isinstance(incoming, Mapping) or "_uar_fresh_lease" in incoming
             ):
                 raise ValueError("Fresh lease provenance is server-owned.")
@@ -2122,7 +2152,7 @@ class DurableAgentStore:
             elif fresh_lease is not None:
                 execution = await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
             else:
-                execution = await uow.agents.get_execution(execution_id)
+                execution = await self._lock_ordinary_execution_in_uow(uow, execution_id)
             if execution is None:
                 raise KeyError(f"Unknown agent execution: {execution_id}")
 
@@ -2251,6 +2281,8 @@ class DurableAgentStore:
         recovery_fence: Mapping[str, Any] | None = None,
         fresh_lease: Mapping[str, Any] | None = None,
     ):
+        if fresh_lease is None:
+            self._reject_fresh_provenance_input(values)
         if fresh_lease is not None:
             if (recovery_fence is not None
                 or values.get("state") not in {"COMPLETED", "FAILED", "CANCELLED", "TIMEOUT"}
@@ -2289,6 +2321,8 @@ class DurableAgentStore:
             if fresh_lease is not None:
                 row = await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
                 self._require_fresh_lease_now(row)
+            elif recovery_fence is None:
+                await self._lock_ordinary_execution_in_uow(uow, execution_id)
             record = await uow.agents.compare_and_set_execution(
                 execution_id,
                 expected_revision,
@@ -2876,8 +2910,17 @@ class DurableAgentStore:
         *,
         checkpoint_values: Dict[str, Any],
         pending_invocations: List[Dict[str, Any]],
+        fresh_lease: Mapping[str, Any] | None = None,
     ):
         """Atomically persist one non-task normalized WAITING safe point."""
+        self._reject_fresh_provenance_input(values)
+        if fresh_lease is not None:
+            allowed = {"state", "wait_reason", "wait_expires_at", "result", "error",
+                       "completed_at", "remaining_active_budget_seconds"}
+            if set(values) - allowed or values.get("state") != "WAITING":
+                raise ValueError("Fresh WAITING transition has invalid fields.")
+            if values.get("completed_at") is not None:
+                raise ValueError("Fresh WAITING cannot be completed.")
         values = _normalize_json_fields(
             values, _EXECUTION_JSON_FIELDS, path="agent_executions"
         )
@@ -2885,7 +2928,10 @@ class DurableAgentStore:
         checkpoint_id = str(checkpoint_values["checkpoint_id"])
 
         async with self.uow_factory() as uow:
-            execution = await uow.agents.get_execution(execution_id)
+            if fresh_lease is not None:
+                execution = await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
+            else:
+                execution = await self._lock_ordinary_execution_in_uow(uow, execution_id)
             if execution is None:
                 raise ExecutionConflictError(
                     f"Unknown AgentExecution: {execution_id}"
@@ -2926,6 +2972,10 @@ class DurableAgentStore:
             except WaitingCheckpointConflictError as exc:
                 raise ExecutionConflictError(str(exc)) from exc
 
+            if fresh_lease is not None:
+                self._require_fresh_lease_now(execution)
+                transition_values = {**transition_values, "owner_instance_id": None,
+                                     "lease_expires_at": None}
             record = await uow.agents.compare_and_set_execution(
                 execution_id,
                 expected_revision,
@@ -2950,11 +3000,14 @@ class DurableAgentStore:
         values: Dict[str, Any],
         *,
         recovery_fence: Mapping[str, Any] | None = None,
+        fresh_lease: Mapping[str, Any] | None = None,
     ):
         values = _normalize_json_fields(
             values, _ITERATION_JSON_FIELDS, path="agent_iterations"
         )
         async with self.uow_factory() as uow:
+            if fresh_lease is not None and recovery_fence is not None:
+                raise ValueError("Mixed execution lease fences.")
             locked_recovery_execution = None
             if recovery_fence is not None:
                 execution_id = str(values.get("execution_id") or "")
@@ -2974,6 +3027,10 @@ class DurableAgentStore:
                     locked_recovery_execution,
                     recovery_fence,
                 )
+            elif fresh_lease is not None:
+                await self._lock_fresh_lease_in_uow(uow, str(values["execution_id"]), fresh_lease)
+            else:
+                await self._lock_ordinary_execution_in_uow(uow, str(values["execution_id"]))
             record = await uow.agents.save_iteration(values)
             await uow.commit()
             return record
@@ -2984,14 +3041,29 @@ class DurableAgentStore:
         values: Dict[str, Any],
         *,
         recovery_fence: Mapping[str, Any] | None = None,
+        fresh_lease: Mapping[str, Any] | None = None,
     ):
         values = _normalize_json_fields(
             values, _ITERATION_JSON_FIELDS, path="agent_iterations"
         )
         async with self.uow_factory() as uow:
+            if fresh_lease is not None and recovery_fence is not None:
+                raise ValueError("Mixed execution lease fences.")
+            reader = getattr(uow.agents, "get_iteration", None)
+            existing = await reader(iteration_id) if callable(reader) else None
+            if existing is not None:
+                execution_id = existing.execution_id
+                if any(k in values and values[k] != getattr(existing, k)
+                       for k in ("id", "execution_id", "iteration")):
+                    raise LeaseAuthorityConflictError(
+                        "ITERATION_IDENTITY_CONFLICT", "Iteration identity is immutable.")
+            elif fresh_lease is not None:
+                raise LeaseAuthorityConflictError(
+                    "ITERATION_NOT_FOUND", "Fresh iteration does not exist.")
+            else:
+                execution_id = str(values.get("execution_id") or "")
             locked_recovery_execution = None
             if recovery_fence is not None:
-                execution_id = str(values.get("execution_id") or "")
                 if not execution_id:
                     raise ExecutionConflictError(
                         "RECOVERY_ACTIVE_LEASE_FENCE_LOST: "
@@ -3008,6 +3080,10 @@ class DurableAgentStore:
                     locked_recovery_execution,
                     recovery_fence,
                 )
+            elif fresh_lease is not None:
+                await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
+            elif execution_id:
+                await self._lock_ordinary_execution_in_uow(uow, execution_id)
             record = await uow.agents.update_iteration(iteration_id, values)
             await uow.commit()
             return record
@@ -3033,11 +3109,17 @@ class DurableAgentStore:
                 "Conflicting durable tool-call arguments for reused tool_call_id."
             )
 
-    async def save_tool_call(self, values: Dict[str, Any]):
+    async def save_tool_call(self, values: Dict[str, Any], *, fresh_lease: Mapping[str, Any] | None = None):
         values = _normalize_json_fields(
             values, _TOOL_CALL_JSON_FIELDS, path="agent_tool_calls"
         )
         async with self.uow_factory() as uow:
+            if fresh_lease is not None:
+                execution = await self._lock_fresh_lease_in_uow(uow, str(values["execution_id"]), fresh_lease)
+                await self._validate_tool_parent(uow, values, required=True)
+            else:
+                execution = await self._lock_ordinary_execution_in_uow(uow, str(values["execution_id"]))
+                await self._validate_tool_parent(uow, values)
             existing = await uow.agents.get_tool_call(
                 values["execution_id"], values["tool_call_id"]
             )
@@ -3059,15 +3141,40 @@ class DurableAgentStore:
                         "Fresh AgentToolCall invocation_id is already bound "
                         "to an existing CapabilityInvocation."
                     )
+                if fresh_lease is not None:
+                    self._require_fresh_lease_now(execution)
                 record = await uow.agents.save_tool_call(values)
             await uow.commit()
             return record
 
-    async def update_tool_call(self, tool_call_id: str, values: Dict[str, Any]):
+    @staticmethod
+    async def _validate_tool_parent(uow, values, *, required=False):
+        reader = getattr(uow.agents, "get_iteration", None)
+        iteration = await reader(values["iteration_id"]) if callable(reader) else None
+        if (iteration is None and required) or (
+            iteration is not None and iteration.execution_id != values["execution_id"]
+        ):
+            raise ExecutionConflictError("Tool projection iteration does not belong to execution.")
+
+    async def update_tool_call(self, tool_call_id: str, values: Dict[str, Any], *,
+                               fresh_lease: Mapping[str, Any] | None = None):
         values = _normalize_json_fields(
             values, _TOOL_CALL_JSON_FIELDS, path="agent_tool_calls"
         )
         async with self.uow_factory() as uow:
+            existing = await uow.agents.get_tool_call_by_id(tool_call_id)
+            if existing is None:
+                if fresh_lease is not None:
+                    raise ExecutionConflictError("Fresh ToolCall does not exist.")
+                return None
+            if fresh_lease is not None:
+                await self._lock_fresh_lease_in_uow(uow, existing.execution_id, fresh_lease)
+            else:
+                await self._lock_ordinary_execution_in_uow(uow, existing.execution_id)
+            immutable = ("id", "execution_id", "iteration_id", "invocation_id", "tool_call_id",
+                         "capability_id", "arguments")
+            if any(key in values and values[key] != getattr(existing, key) for key in immutable):
+                raise ExecutionConflictError("ToolCall identity is immutable.")
             record = await uow.agents.update_tool_call(tool_call_id, values)
             await uow.commit()
             return record
@@ -3201,6 +3308,9 @@ class DurableAgentStore:
         """Lock and prove exact R12 authority in the projection transaction."""
 
         execution = await uow.agents.get_execution_for_update(execution_id)
+        # Fresh renewable authority cannot masquerade as R12 exact expiry.
+        # Recovery activation for fresh rows remains a separate B5 obligation.
+        self._reject_unfenced_fresh_row(execution)
         self._require_recovery_projection_fence_now(
             execution,
             recovery_fence,
@@ -3212,6 +3322,7 @@ class DurableAgentStore:
         values: Dict[str, Any],
         *,
         recovery_fence: Mapping[str, Any] | None = None,
+        fresh_lease: Mapping[str, Any] | None = None,
     ):
         """Persist one projection without treating transport ambiguity as truth.
 
@@ -3222,6 +3333,9 @@ class DurableAgentStore:
             values, _TOOL_RESULT_JSON_FIELDS, path="agent_tool_results"
         )
         async with self.uow_factory() as uow:
+            if fresh_lease is not None and recovery_fence is not None:
+                raise ValueError("Mixed execution lease fences.")
+            locked_fresh = None
             locked_recovery_execution = None
             if recovery_fence is not None:
                 locked_recovery_execution = (
@@ -3231,6 +3345,17 @@ class DurableAgentStore:
                         recovery_fence,
                     )
                 )
+            elif fresh_lease is not None:
+                locked_fresh = await self._lock_fresh_lease_in_uow(
+                    uow, str(values["execution_id"]), fresh_lease)
+                await self._validate_tool_parent(uow, values, required=True)
+                call = await uow.agents.get_tool_call(values["execution_id"], values["tool_call_id"])
+                if call is None:
+                    raise ExecutionConflictError("Fresh result has no durable ToolCall.")
+                self._validate_existing_tool_result_identity(call, values)
+            else:
+                await self._lock_ordinary_execution_in_uow(uow, str(values["execution_id"]))
+                await self._validate_tool_parent(uow, values)
             existing = await uow.agents.get_tool_result(
                 values["execution_id"], values["tool_call_id"]
             )
@@ -3264,6 +3389,8 @@ class DurableAgentStore:
                 else:
                     values["commit_state"] = "PROVISIONAL"
 
+            if locked_fresh is not None:
+                self._require_fresh_lease_now(locked_fresh)
             if existing is None:
                 if recovery_fence is not None:
                     self._require_recovery_projection_fence_now(
@@ -3304,6 +3431,7 @@ class DurableAgentStore:
         tool_call_id: str,
         *,
         recovery_fence: Mapping[str, Any] | None = None,
+        fresh_lease: Mapping[str, Any] | None = None,
     ):
         """Return only model-consumable result projections.
 
@@ -3312,6 +3440,9 @@ class DurableAgentStore:
         terminal output/error rather than the stale transport projection.
         """
         async with self.uow_factory() as uow:
+            if fresh_lease is not None and recovery_fence is not None:
+                raise ValueError("Mixed execution lease fences.")
+            locked_fresh = None
             locked_recovery_execution = None
             if recovery_fence is not None:
                 locked_recovery_execution = (
@@ -3321,6 +3452,8 @@ class DurableAgentStore:
                         recovery_fence,
                     )
                 )
+            elif fresh_lease is not None:
+                locked_fresh = await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
             record = await uow.agents.get_tool_result(execution_id, tool_call_id)
             if record is None:
                 await uow.commit()
@@ -3329,6 +3462,13 @@ class DurableAgentStore:
                 await uow.commit()
                 return record
 
+            if fresh_lease is None and recovery_fence is None:
+                await self._lock_ordinary_execution_in_uow(uow, execution_id)
+                # Another writer may have promoted the result while we waited.
+                record = await uow.agents.get_tool_result(execution_id, tool_call_id)
+                if record is None or record.commit_state == "COMMITTED":
+                    await uow.commit()
+                    return record
             invocation_repo = getattr(uow, "capability_invocations", None)
             if invocation_repo is None:
                 await uow.commit()
@@ -3367,6 +3507,8 @@ class DurableAgentStore:
                     locked_recovery_execution,
                     recovery_fence,
                 )
+            if locked_fresh is not None:
+                self._require_fresh_lease_now(locked_fresh)
             record = await uow.agents.update_tool_result(
                 execution_id,
                 tool_call_id,
@@ -3909,10 +4051,12 @@ class DurableAgentStore:
             return bootstrap
 
     async def update_execution(self, execution_id: str, values: Dict[str, Any]):
+        self._reject_fresh_provenance_input(values)
         values = _normalize_json_fields(
             values, _EXECUTION_JSON_FIELDS, path="agent_executions"
         )
         async with self.uow_factory() as uow:
+            await self._lock_ordinary_execution_in_uow(uow, execution_id)
             record = await uow.agents.update_execution(execution_id, values)
             await uow.commit()
             return record

@@ -200,6 +200,9 @@ _TASK_TERMINAL_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
 def _normalize_execution_store_values(
     values: dict[str, Any],
 ) -> dict[str, Any]:
+    state = values.get("context_state")
+    if isinstance(state, Mapping) and "_uar_fresh_lease" in state:
+        raise TaskBudgetConflictError("Fresh taskless lease provenance is reserved.")
     normalized = dict(values)
     for field in _EXECUTION_JSON_FIELDS:
         if field in normalized:
@@ -5833,6 +5836,16 @@ class TaskBudgetService:
                                 recovery_fence=recovery_fence,
                             )
                         )
+                    else:
+                        lock = getattr(uow.agents, "lock_execution_mutation", None)
+                        locked_execution = (await lock(execution_id) if callable(lock)
+                                            else await uow.agents.get_execution(execution_id))
+                        if locked_execution is not None and (
+                            getattr(locked_execution, "owner_instance_id", None) is not None
+                            or getattr(locked_execution, "lease_expires_at", None) is not None
+                        ):
+                            raise TaskBudgetConflictError(
+                                "Task execution lease requires exact recovery authority.")
                     budget_record = await uow.agents.get_task_budget(task_id)
                     if budget_record is None:
                         if await uow.agents.has_execution_for_task(task_id):
@@ -5873,9 +5886,7 @@ class TaskBudgetService:
                             )
                             execution = locked_recovery_execution
                         else:
-                            execution = await uow.agents.get_execution(
-                                execution_id
-                            )
+                            execution = locked_execution
                         if (
                             execution is None
                             or execution.task_id != task_id
@@ -5899,7 +5910,7 @@ class TaskBudgetService:
                     execution = (
                         locked_recovery_execution
                         if recovery_fence is not None
-                        else await uow.agents.get_execution(execution_id)
+                        else locked_execution
                     )
                     if execution is None or execution.task_id != task_id:
                         raise TaskBudgetConflictError(

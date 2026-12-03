@@ -1132,6 +1132,21 @@ class AgentRepository(BaseRepository):
         )
         return result.scalar_one_or_none()
 
+    async def lock_execution_mutation(self, execution_id: str):
+        """Lock execution before checking provenance in a mutation transaction."""
+        model = AgentExecutionRecord
+        result = await self.session.execute(
+            update(model).where(model.id == execution_id)
+            .values(lease_generation=model.lease_generation, updated_at=model.updated_at)
+        )
+        if result.rowcount != 1:
+            return None
+        row = await self.session.execute(
+            select(model).where(model.id == execution_id)
+            .execution_options(populate_existing=True)
+        )
+        return row.scalar_one_or_none()
+
     async def lock_fresh_taskless_execution_lease(
         self, execution_id: str, *, owner_instance_id: str, lease_generation: int,
     ):
@@ -1888,8 +1903,11 @@ class AgentRepository(BaseRepository):
         await self.session.flush()
         return record
 
+    async def get_tool_call_by_id(self, tool_call_id: str):
+        return await self.session.get(AgentToolCallRecord, tool_call_id)
+
     async def update_tool_call(self, tool_call_id: str, values: Dict[str, Any]):
-        record = await self.get_tool_call(tool_call_id)
+        record = await self.get_tool_call_by_id(tool_call_id)
         if record is None:
             return None
         for key, value in values.items():
