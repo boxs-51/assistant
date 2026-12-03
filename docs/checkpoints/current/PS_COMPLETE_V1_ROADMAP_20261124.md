@@ -68,6 +68,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Dispatcher and Memory readback](PS_COMPLETE_V1_DISPATCH_MEMORY_READ_20261125.md): 19692409 shared cleanup 31 PASS; 180bc9bc explicit Owner Session Memory list/detail 70 PASS. PS-03 active; no automatic model visibility or new mutation authority. R02/R03/R06 partial.
 
+[Memory lifecycle and Client management](PS_COMPLETE_V1_MEMORY_LIFECYCLE_CLIENT_20261203.md): 292da838 additive 33e correction/revocation, 14/34/1 scoped PASS; 356730af Client panel 27 PASS. R06 partial; explicit Memory selection/model visibility and physical acceptance remain.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
