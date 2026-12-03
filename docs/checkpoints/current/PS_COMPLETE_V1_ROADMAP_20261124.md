@@ -74,6 +74,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Client Memory selection and signed HTTP acceptance](PS_COMPLETE_V1_CLIENT_MEMORY_SELECTION_20261203.md): 64ab6163 Client one-turn selection 56 PASS; 85abcbaf signed HTTP/SQLite composed selected turn 1 PASS. R06 partial, scoped development proof; next PS-04. Physical and external acceptance remain unverified.
 
+[MCP tool result status](PS_COMPLETE_V1_MCP_RESULT_STATUS_20261203.md): 1e625fb2 correct error outcome on both adapters, 26 PASS incl real stdio. R04 partial; registration/lifecycle and HITL/replay remain.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 

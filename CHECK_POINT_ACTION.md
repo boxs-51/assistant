@@ -4,8 +4,8 @@ Current track: Personal AI Server / PS-COMPLETE-V1.
 Updated: 2026-12-03 (+07).
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 Branch: feature/mod01-s2-server-default-red-first.
-Verified baseline: 85abcbaf30dda0b5f3b8bc5b821d1da4ee908f51 (source and test committed before this update; only checkpoint doc pending).
-Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02 R02 PARTIAL (offline provider and dispatcher scoped PASS); PS-03 R06 PARTIAL (Client selection and signed HTTP scoped PASS); PS-04 next; RELEASE HOLD; ENFORCED OFF constraint.
+Verified baseline: 1e625fb2a4642319f9883ae96d878fd3ad90d542 (source/test commit clean before checkpoint doc).
+Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02 R02 PARTIAL (offline provider and dispatcher scoped PASS); PS-03 R06 PARTIAL (Client selection and signed HTTP scoped PASS); PS-04 R04 active; RELEASE HOLD; ENFORCED OFF constraint.
 
 ## Current action — read this first
 Owner request: "ban thuc hien cac chuoi cong viec tu kiem tra sua loi, va phat trien di dung tu dung lai tai moi buoc nua" (continuous local development, testing and fixing).
@@ -13,14 +13,14 @@ Goal: functional single-Owner personal server, not multi-user expansion or relea
 
 | Priority | Action | State / acceptance |
 |---|---|---|
-| 1 | PS-04 Capability/Tool/MCP/HITL | NEXT: functional audit and RED-first fixes, reuse existing capability lifecycle/authority; prioritize working personal-server flows |
+| 1 | PS-04 Capability/Tool/MCP/HITL | IN_PROGRESS: MCP result status 26 PASS incl real stdio; next registration/disable/reconnect and HITL persistence/replay |
 | 2 | PS-02 Provider Runtime | PARTIAL: shared Model/File/Embedding dispatcher cleanup 31 PASS; actual provider, publication deadline/work cancellation and direct error gaps remain |
 | 3 | PS-01 Recovery | PARTIAL: cold start/cancel, H1-A expired lease scoped PASS; fresh execution lease/heartbeat and uncertain invocation recovery open |
 | 4 | Session/Execution persistence | SCOPED PASS: fdaa43d8, d7c9f9dc; taskless provenance and history bounds open |
 | 5 | PS-03 Context/Memory | PARTIAL: Client selection 56 PASS; signed HTTP canonical turn 1 PASS; physical WebView/Provider and expanded bounds/races deferred to composed acceptance |
 | 6 | PS-05 through PS-07 | Storage, Client, composed acceptance |
 
-Latest verified slices: 64ab6163 Client one-turn Memory selection 56 PASS; 85abcbaf signed HTTP/SQLite canonical selected turn 1 PASS. Prior a14b5ffb DIRECT selection 42 PASS retained. Separate proof layers, counts overlap. No physical WebView, actual Provider or live migration. No pending jobs.
+Latest verified slices: 1e625fb2 MCP protocol failure status 26 PASS incl actual local stdio child and server invocation lifecycle. Prior 64ab6163 Client Memory selection 56 PASS and 85abcbaf signed HTTP 1 PASS retained. Counts overlap. No active jobs, physical WebView, actual Provider or live migration.
 Next action does not authorize live DB migration, push, merge, deploy, external Provider request or ENFORCED change. Preserve historical evidence and source; local commit per slice.
 
 ## Current entry points
@@ -70,6 +70,8 @@ Next action does not authorize live DB migration, push, merge, deploy, external 
 - [DIRECT Memory selection](docs/checkpoints/current/PS_COMPLETE_V1_MEMORY_SELECTION_20261203.md)
 
 - [Client Memory selection and signed HTTP acceptance](docs/checkpoints/current/PS_COMPLETE_V1_CLIENT_MEMORY_SELECTION_20261203.md)
+
+- [MCP tool result status](docs/checkpoints/current/PS_COMPLETE_V1_MCP_RESULT_STATUS_20261203.md)
 
 ## Current handoff
 PS-00: source custody committed; documentation reconciliation and final Git readback.
