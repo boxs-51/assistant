@@ -54,7 +54,8 @@ from .contracts.resume import (
     ResumePlan,
     resume_plan_fingerprint,
 )
-from .persistence import ExecutionConflictError
+from .persistence import ExecutionConflictError, LeaseAuthorityConflictError
+from .lease_heartbeat import FreshExecutionLeaseHeartbeat
 from .resume_claim import ResumeActivationError
 from .state_machine import AgentExecutionStateMachine
 from .selection import ensure_selected_tool_calls
@@ -152,6 +153,9 @@ class AgentRuntime:
         task_budget_service=None,
         f7t_canonicalizer=None,
         sandbox_manager: SandboxManager | None = None,
+        fresh_lease_owner_instance_id: str | None = None,
+        fresh_lease_seconds: float = 30.0,
+        fresh_lease_interval_seconds: float = 10.0,
     ) -> None:
         self._context_builder = context_builder
         self._inference = inference
@@ -166,6 +170,11 @@ class AgentRuntime:
         )
         self._f7t_canonicalizer = f7t_canonicalizer
         self._sandbox_manager = sandbox_manager
+        # Internal development injection only. Main must not activate this
+        # before complete projection/dispatch fencing (UAR-01B3/B4).
+        self._fresh_lease_owner_instance_id = fresh_lease_owner_instance_id
+        self._fresh_lease_seconds = fresh_lease_seconds
+        self._fresh_lease_interval_seconds = fresh_lease_interval_seconds
         self._f7t_publication_tasks: set[asyncio.Task] = set()
         self._f7t_publication_accepting = f7t_canonicalizer is not None
 
@@ -357,8 +366,26 @@ class AgentRuntime:
         checkpoint_values: dict[str, Any] | None = None,
         pending_invocations: Sequence[dict[str, Any]] = (),
         recovery_fence: Mapping[str, Any] | None = None,
+        fresh_lease: Mapping[str, Any] | None = None,
         expected_task_budget_incarnation_generation: int | None = None,
     ) -> int:
+        if fresh_lease is not None:
+            if (recovery_fence is not None or context.task_id is not None
+                    or checkpoint_values is not None or pending_invocations):
+                raise ExecutionConflictError("FRESH_LEASE_TRANSITION_UNSUPPORTED")
+            # Once a terminal transaction starts, cancellation must drain its
+            # original winner, not abandon it or issue a second transition.
+            write = asyncio.create_task(
+                self._durable_store.compare_and_set_execution(
+                    context.execution_id, revision, values, fresh_lease=fresh_lease),
+                name=f"agent-lease-terminal:{context.execution_id}",
+            )
+            try:
+                await asyncio.shield(write)
+            except asyncio.CancelledError:
+                await self._drain_fresh_owned_task(write)
+                raise
+            return revision + 1
         if self._uses_task_budget(context):
             assert context.task_id is not None
             target_revision = await (
@@ -517,6 +544,7 @@ class AgentRuntime:
         inference_request: InferenceRequest | None = None,
         inference_response=None,
         recovery_fence: Mapping[str, Any] | None = None,
+        fresh_lease: Mapping[str, Any] | None = None,
     ) -> None:
         if self._durable_store is None:
             return
@@ -558,7 +586,12 @@ class AgentRuntime:
                 "model": inference_response.model,
                 "metadata": inference_response.metadata,
             }
-        if recovery_fence is None:
+        if fresh_lease is not None:
+            if recovery_fence is not None:
+                raise ExecutionConflictError("MIXED_EXECUTION_LEASE_FENCES")
+            await self._durable_store.update_checkpoint(
+                context.execution_id, values, fresh_lease=fresh_lease)
+        elif recovery_fence is None:
             await self._durable_store.update_checkpoint(
                 context.execution_id,
                 values,
@@ -1314,12 +1347,18 @@ class AgentRuntime:
     async def _begin_durable_execution(
         self,
         context: AgentExecutionContext,
+        *,
+        fresh_lease: Mapping[str, Any] | None = None,
     ) -> int | None:
         """Create a new execution or CAS-claim one durable WAITING execution."""
         if not self._has_execution_lifecycle_store():
+            if fresh_lease is not None:
+                raise ExecutionConflictError("FRESH_LEASE_STORE_UNAVAILABLE")
             return None
 
         record = await self._durable_store.load_execution(context.execution_id)
+        if fresh_lease is not None and record is not None:
+            raise ExecutionConflictError("FRESH_LEASE_EXECUTION_ALREADY_EXISTS")
         resume_remaining: float | None = None
         if record is None:
             new_values = {
@@ -1352,6 +1391,16 @@ class AgentRuntime:
                     "limits": context.limits.model_dump(mode="json"),
                 },
             }
+            if fresh_lease is not None:
+                # B1 owns the single INSERT of RUNNING + lease. Reuse the
+                # normal admission payload, not caller-supplied lease metadata.
+                keys = ("id", "session_id", "agent_id", "correlation_id",
+                        "request", "context_state", "remaining_active_budget_seconds")
+                row = await self._durable_store.create_leased_taskless_execution(
+                    {key: new_values[key] for key in keys},
+                    owner_instance_id=fresh_lease["owner_instance_id"],
+                    lease_seconds=self._fresh_lease_seconds)
+                return row.revision
             if self._uses_task_budget(context):
                 assert context.task_id is not None
                 delegation = (
@@ -1600,6 +1649,7 @@ class AgentRuntime:
         revision: int | None,
         *,
         error_message: str,
+        fresh_lease: Mapping[str, Any] | None = None,
     ) -> None:
         if revision is None or not self._has_execution_lifecycle_store():
             return
@@ -1613,6 +1663,7 @@ class AgentRuntime:
                 "error": error_message,
                 "completed_at": context.clock.now_utc(),
             },
+            **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}),
         )
 
     async def cancel_claimed_execution(
@@ -1677,31 +1728,51 @@ class AgentRuntime:
             error_message=error_message,
         )
 
+    @staticmethod
+    async def _drain_fresh_owned_task(task: asyncio.Task):
+        """Retain ownership of an already-started SQL write across cancellation."""
+        outcome = asyncio.gather(task, return_exceptions=True)
+        while not outcome.done():
+            try:
+                await asyncio.shield(outcome)
+            except asyncio.CancelledError:
+                # Concurrent Supervisor cancellation must not cancel the write.
+                continue
+        return outcome.result()[0]
+
     async def _begin_durable_execution_owned(
         self,
         context: AgentExecutionContext,
+        *,
+        fresh_lease: Mapping[str, Any] | None = None,
     ) -> int | None:
         """Own the durable begin Task across outer coroutine cancellation."""
         begin_task = asyncio.create_task(
-            self._begin_durable_execution(context),
+            self._begin_durable_execution(
+                context, **({"fresh_lease": fresh_lease} if fresh_lease is not None else {})),
             name=f"agent-begin:{context.execution_id}",
         )
         try:
             return await asyncio.shield(begin_task)
         except asyncio.CancelledError:
-            outcome = await asyncio.gather(
-                begin_task,
-                return_exceptions=True,
-            )
-            revision = outcome[0]
+            if fresh_lease is not None:
+                context.cancellation_event.set()
+                revision = await self._drain_fresh_owned_task(begin_task)
+            else:
+                outcome = await asyncio.gather(begin_task, return_exceptions=True)
+                revision = outcome[0]
             if isinstance(revision, int) and not isinstance(revision, bool):
-                await self._cancel_durable_revision(
-                    context,
-                    revision,
-                    error_message=(
-                        "Agent execution cancelled during durable begin."
-                    ),
-                )
+                try:
+                    await self._cancel_durable_revision(
+                        context, revision,
+                        error_message="Agent execution cancelled during durable begin.",
+                        **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}),
+                    )
+                except LeaseAuthorityConflictError:
+                    if fresh_lease is None:
+                        raise
+                    # Do not terminalize a row no longer owned by this attempt.
+                    context.cancellation_event.set()
             raise
 
     async def claim_resume(self, context: AgentExecutionContext) -> int:
@@ -1720,9 +1791,13 @@ class AgentRuntime:
         expected_revision: int | None,
         *,
         recovery_fence: Mapping[str, Any] | None = None,
+        fresh_lease: Mapping[str, Any] | None = None,
         expected_task_budget_incarnation_generation: int | None = None,
     ) -> AgentExecutionResult:
         waiting_attempt = result.state is AgentLoopState.WAITING
+        if fresh_lease is not None and waiting_attempt:
+            # R7 normalized WAITING release belongs to B3; never fall back.
+            raise ExecutionConflictError("FRESH_LEASE_WAITING_UNSUPPORTED")
         if waiting_attempt:
             target = AgentExecutionState.WAITING
             reason = result.wait_reason
@@ -1832,6 +1907,7 @@ class AgentRuntime:
             checkpoint_values=checkpoint_values,
             pending_invocations=pending_invocations,
             recovery_fence=recovery_fence,
+            **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}),
             expected_task_budget_incarnation_generation=(
                 expected_task_budget_incarnation_generation
             ),
@@ -2205,25 +2281,65 @@ class AgentRuntime:
         initial_tool_results: Sequence[ToolExecutionResult] = (),
     ) -> AgentExecutionResult:
         """Run exactly one durable AgentExecution lifecycle."""
+        fresh_lease = None
+        heartbeat = None
+        if self._fresh_lease_owner_instance_id is not None and context.task_id is None:
+            if (durable_revision is not None or initial_tool_results
+                    or context.resume_revision is not None
+                    or any(value is not None for value in (
+                        context.branch_id, context.parent_execution_id,
+                        context.retry_of_execution_id, context.base_execution_id,
+                        context.base_checkpoint_id))
+                    or context.resume_pending_tool_calls or context.resume_transcript
+                    or context.branch_base_transcript is not None):
+                raise ExecutionConflictError("FRESH_LEASE_REQUIRES_NEW_ROOT_EXECUTION")
+            if not all(callable(getattr(self._durable_store, method, None)) for method in (
+                "create_leased_taskless_execution", "renew_fresh_execution_lease",
+                "has_active_fresh_execution_lease", "compare_and_set_execution",
+            )):
+                raise ExecutionConflictError("FRESH_LEASE_STORE_UNAVAILABLE")
+            fresh_lease = {"owner_instance_id": self._fresh_lease_owner_instance_id,
+                           "lease_generation": 1}
+            heartbeat = FreshExecutionLeaseHeartbeat(
+                self._durable_store, context.execution_id, **fresh_lease,
+                lease_seconds=self._fresh_lease_seconds,
+                interval_seconds=self._fresh_lease_interval_seconds)
+        lease_kwargs = {"fresh_lease": fresh_lease} if fresh_lease is not None else {}
+        acquired = False
         try:
             revision = (
                 durable_revision
                 if durable_revision is not None
-                else await self._begin_durable_execution_owned(context)
+                else await self._begin_durable_execution_owned(context, **lease_kwargs)
             )
+            acquired = True
             try:
-                result = await self._execute_loop(
-                    context,
-                    initial_tool_results=initial_tool_results,
-                )
+                if heartbeat is None:
+                    result = await self._execute_loop(
+                        context, initial_tool_results=initial_tool_results)
+                else:
+                    result = await heartbeat.run(
+                        lambda: self._execute_loop(
+                            context, initial_tool_results=initial_tool_results,
+                            fresh_lease=fresh_lease),
+                        cancellation_event=context.cancellation_event)
             except asyncio.CancelledError:
-                await self._cancel_durable_revision(
-                    context,
-                    revision,
-                    error_message="Agent execution cancelled.",
-                )
+                if fresh_lease is not None:
+                    context.cancellation_event.set()
+                try:
+                    await self._cancel_durable_revision(
+                        context, revision, error_message="Agent execution cancelled.",
+                        **lease_kwargs)
+                except LeaseAuthorityConflictError:
+                    if fresh_lease is None:
+                        raise
                 raise
             except Exception as exc:
+                if fresh_lease is not None and isinstance(exc, LeaseAuthorityConflictError):
+                    # Authority loss is not ordinary failure; leave the current
+                    # durable owner untouched. Preserve LEGACY failure semantics.
+                    context.cancellation_event.set()
+                    raise
                 if revision is not None:
                     await self._transition_running_durable(
                         context,
@@ -2235,16 +2351,18 @@ class AgentRuntime:
                             "error": str(exc),
                             "completed_at": datetime.now(timezone.utc),
                         },
+                        **lease_kwargs,
                     )
                 raise
             result = await self._finish_durable_execution(
-                context,
-                result,
-                revision,
-            )
+                context, result, revision, **lease_kwargs)
             return result
+        except LeaseAuthorityConflictError:
+            if fresh_lease is not None:
+                context.cancellation_event.set()
+            raise
         finally:
-            if self._sandbox_manager is not None:
+            if self._sandbox_manager is not None and (fresh_lease is None or acquired):
                 owner_user_id = str(
                     getattr(context.identity, "user_id", "") or ""
                 )
@@ -2265,11 +2383,13 @@ class AgentRuntime:
         context: AgentExecutionContext,
         *,
         initial_tool_results: Sequence[ToolExecutionResult] = (),
+        fresh_lease: Mapping[str, Any] | None = None,
     ) -> AgentExecutionResult:
         """Execute one agent until a final answer or terminal failure."""
         # The runtime should persist each iteration and tool checkpoint before
         # continuing the loop, then resume from the last durable checkpoint.
         iterations: list[AgentIteration] = []
+        lease_kwargs = {"fresh_lease": fresh_lease} if fresh_lease is not None else {}
         context.validate_context_seed()
         if context.branch_base_transcript is not None:
             transcript = [
@@ -2304,8 +2424,7 @@ class AgentRuntime:
                 )
                 context.resume_pending_tool_calls = []
                 await self._persist_execution_checkpoint(
-                    context,
-                    transcript,
+                    context, transcript, **lease_kwargs,
                 )
             finally:
                 context.clear_iteration_budget()
@@ -2546,6 +2665,7 @@ class AgentRuntime:
                         metadata=dict(snapshot.metadata),
                     ),
                     inference_response=response,
+                    **lease_kwargs,
                 )
 
                 if not response.message.tool_calls:
@@ -2573,6 +2693,11 @@ class AgentRuntime:
                         last_tool_results=latest_tool_results,
                         usage=context.usage,
                     )
+
+                if fresh_lease is not None:
+                    # B2 is a development-only, no-tool integration. B4 must
+                    # install the final dispatch fence before this is removed.
+                    raise ExecutionConflictError("FRESH_LEASE_TOOL_DISPATCH_UNSUPPORTED")
 
                 # Canonical assembler snapshots always carry capability_ids,
                 # including [] for the DCS zero-tool fast path. Legacy synthetic
@@ -2937,10 +3062,14 @@ class AgentRuntime:
                                 f"Task time remaining: {context.remaining_seconds:.1f} seconds."
                             ),
                         ))
-                await self._persist_execution_checkpoint(context, transcript)
+                await self._persist_execution_checkpoint(context, transcript, **lease_kwargs)
                 context.clear_iteration_budget()
 
             except asyncio.CancelledError:
+                if fresh_lease is not None:
+                    # B3 must fence iteration cleanup atomically. Until then,
+                    # the fresh terminal authority handles cancellation only.
+                    raise
                 record = iterations[-1] if iterations else None
                 if record is not None and record.state not in {
                     AgentLoopState.COMPLETED,
@@ -3045,7 +3174,7 @@ class AgentRuntime:
                             "error_code": timeout_code,
                         },
                     )
-                    await self._persist_execution_checkpoint(context, transcript)
+                    await self._persist_execution_checkpoint(context, transcript, **lease_kwargs)
                     context.clear_iteration_budget()
                     continue
                 record = iterations[-1] if iterations else None
@@ -3080,6 +3209,8 @@ class AgentRuntime:
                     last_tool_results=latest_tool_results,
                 )
             except Exception as exc:
+                if fresh_lease is not None and isinstance(exc, LeaseAuthorityConflictError):
+                    raise
                 error_code = (
                     getattr(exc, "code", None)
                     or getattr(exc, "error_code", None)
