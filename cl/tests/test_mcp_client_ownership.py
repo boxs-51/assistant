@@ -177,3 +177,19 @@ def test_failed_real_stdio_startup_is_rolled_back_and_shutdown_is_clean():
         manager.shutdown()
 
     assert not manager.is_running
+
+def test_real_stdio_tool_failure_is_not_success_and_session_stays_usable():
+    manager = MCPManager(startup_timeout_seconds=15.0, shutdown_timeout_seconds=10.0)
+    child_pid = None
+    try:
+        tools = manager.load_mcp_servers({"ownership": _server_config()})
+        echo = tools["mcp__ownership__echo"]["func"]
+        fail = tools["mcp__ownership__fail_tool"]["func"]
+        child_pid = int(echo(value="before").split(":", 1)[0])
+        with pytest.raises(RuntimeError, match="MCP tool reported failure") as err:
+            fail()
+        assert "synthetic-private-mcp-error" not in str(err.value)
+        assert echo(value="after") == f"{child_pid}:after"
+    finally:
+        manager.shutdown()
+    assert child_pid is not None and not psutil.pid_exists(child_pid)

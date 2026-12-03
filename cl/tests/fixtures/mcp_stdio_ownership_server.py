@@ -22,5 +22,11 @@ async def wait_for_cancel(marker_path: str) -> str:
     return "completed"
 
 
+@mcp.tool()
+def fail_tool() -> str:
+    """Synthetic protocol-level tool failure."""
+    raise ValueError("synthetic-private-mcp-error")
+
+
 if __name__ == "__main__":
     mcp.run()

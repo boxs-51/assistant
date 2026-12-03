@@ -5,6 +5,7 @@ from typing import Any, Dict, Mapping, Protocol
 from ....domain.schemas.identity import Identity
 from ..contracts.context import CapabilityExecutionContext
 from ..contracts.definition import CapabilityDefinition
+from ..contracts.error import CapabilityError
 from .base import BaseCapabilityDriver
 
 class McpSessionProvider(Protocol):
@@ -86,6 +87,17 @@ class McpCapabilityDriver(BaseCapabilityDriver):
             remote_name,
             arguments=extended_arguments,
         )
+
+        if getattr(result, "is_error", False) or getattr(result, "isError", False):
+            raise CapabilityError(
+                code="MCP_TOOL_FAILED",
+                message="MCP tool reported failure.",
+                category="EXECUTION",
+                retryable=False,
+                safe_for_client=True,
+                capability_id=self.definition.capability_id,
+                invocation_id=context.invocation_id,
+            )
 
         text_parts = [
             item.text

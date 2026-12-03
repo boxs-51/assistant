@@ -208,6 +208,11 @@ class MCPClientAdapter:
         finally:
             self._inflight.discard(task)
 
+        # SDK 2.x uses is_error; legacy SDK results use isError.
+        # Never forward remote failure text as successful tool output.
+        if getattr(result, "is_error", False) or getattr(result, "isError", False):
+            raise RuntimeError("MCP tool reported failure.")
+
         output_texts = [
             content.text
             for content in result.content
