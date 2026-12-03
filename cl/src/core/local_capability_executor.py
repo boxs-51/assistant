@@ -51,15 +51,17 @@ class LocalCapabilityExecutor:
             "trace_id": envelope.get("trace_id"),
             **((envelope.get("payload") or {}).get("context") or {}),
         }
-        if not self.hitl.request_approval(
+        approved = self.hitl.request_approval(
             capability_id,
             json.dumps(arguments, ensure_ascii=False, default=str),
             risk_level,
             f"{reason} | provenance={provenance}",
-        ):
-            raise LocalExecutionDenied(f"Local user denied capability '{capability_id}'.")
+            cancellation_event=cancellation_event,
+        )
         if cancellation_event.is_set():
             raise LocalExecutionCancelled()
+        if not approved:
+            raise LocalExecutionDenied(f"Local user denied capability '{capability_id}'.")
         if before_target_call is not None:
             before_target_call()
         result = self._call(target, arguments, envelope, cancellation_event)

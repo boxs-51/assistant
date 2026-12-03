@@ -1,6 +1,7 @@
 import json
 import logging
 import threading
+import time
 import uuid
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,9 @@ class HitlManager:
 
         with self._approval_lock:
             pending = self._pending_approvals.get(selected_id)
-            if not pending or pending["resolved"]:
+            if (not pending or pending["resolved"]
+                    or (pending.get("cancellation_event") is not None
+                        and pending["cancellation_event"].is_set())):
                 return False
 
             pending["resolved"] = True
@@ -42,7 +45,7 @@ class HitlManager:
             pending["event"].set()
             return True
 
-    def show_dialog(self, req_data: dict) -> bool:
+    def show_dialog(self, req_data: dict, *, cancellation_event=None) -> bool:
         request = (
             dict(req_data)
             if isinstance(req_data, dict)
@@ -55,39 +58,62 @@ class HitlManager:
         if execution_id:
             request["execution_id"] = execution_id
 
-        with self._approval_ui_lock:
+        # Waiting for the single UI surface is cancellable as well as
+        # waiting for the currently displayed approval.
+        if cancellation_event is None:
+            self._approval_ui_lock.acquire()
+        else:
+            while not cancellation_event.is_set():
+                if self._approval_ui_lock.acquire(timeout=0.05):
+                    break
+            else:
+                return False
+        try:
+            if cancellation_event is not None and cancellation_event.is_set():
+                return False
             event = threading.Event()
             pending = {
                 "event": event,
                 "response": None,
                 "resolved": False,
                 "execution_id": execution_id,
+                "cancellation_event": cancellation_event,
             }
-
             with self._approval_lock:
                 self._pending_approvals[approval_id] = pending
 
-            displayed_id = self._eval_js(
-                "window.showApprovalBar && window.showApprovalBar("
-                + json.dumps(request, ensure_ascii=False)
-                + ")"
-            )
-            if displayed_id != approval_id:
+            try:
+                displayed_id = self._eval_js(
+                    "window.showApprovalBar && window.showApprovalBar("
+                    + json.dumps(request, ensure_ascii=False)
+                    + ")"
+                )
+                if displayed_id != approval_id:
+                    logger.warning(
+                        "HITL approval UI display acknowledgement mismatch; "
+                        "failing closed: expected=%s actual=%r",
+                        approval_id,
+                        displayed_id,
+                    )
+                    return False
+
+                if cancellation_event is None:
+                    completed = event.wait(timeout=self._timeout)
+                else:
+                    deadline = time.monotonic() + self._timeout
+                    completed = False
+                    while not cancellation_event.is_set():
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        if event.wait(timeout=min(remaining, 0.05)):
+                            completed = True
+                            break
+                with self._approval_lock:
+                    response = pending.get("response") if completed else False
+            finally:
                 with self._approval_lock:
                     self._pending_approvals.pop(approval_id, None)
-                logger.warning(
-                    "HITL approval UI display acknowledgement mismatch; "
-                    "failing closed: expected=%s actual=%r",
-                    approval_id,
-                    displayed_id,
-                )
-                return False
-
-            completed = event.wait(timeout=self._timeout)
-
-            with self._approval_lock:
-                response = pending.get("response") if completed else False
-                self._pending_approvals.pop(approval_id, None)
 
             hidden = self._eval_js(
                 "window.hideApprovalBar && window.hideApprovalBar("
@@ -99,5 +125,8 @@ class HitlManager:
                     "HITL approval UI hide dispatch failed: %s",
                     approval_id,
                 )
-
-            return bool(response)
+            return bool(response) and (
+                cancellation_event is None or not cancellation_event.is_set()
+            )
+        finally:
+            self._approval_ui_lock.release()

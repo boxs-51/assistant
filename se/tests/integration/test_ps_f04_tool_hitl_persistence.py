@@ -111,6 +111,13 @@ async def _real_tool_task_scenario(tmp_path: Path, *, approved: bool):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
+    # Durable Task readback now requires a current SQL Owner, not just
+    # the synthetic authenticated principal used by this transport fixture.
+    from se.src.infrastructure.storage.models.sql.user_data.user import User
+    async with sessions() as db_session:
+        db_session.add(User(id=OWNER_ID,email="psf04-owner@qa.invalid",
+                            password_hash="disabled",status="active"))
+        await db_session.commit()
     store = DurableAgentStore(lambda: _SqliteUow(sessions))
 
     app, catalog, connection_runtime, identity = _build_gateway_app()
