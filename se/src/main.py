@@ -1551,6 +1551,8 @@ async def lifespan(app: FastAPI):
             from .application.personal_agents import hydrate_owner_agents
             await hydrate_owner_agents(container)
             container.personal_agent_durability = True
+            from .infrastructure.storage.services.personal_memory_read import PersonalMemorySelection
+            container.direct_chat_runtime.personal_memory_selection = PersonalMemorySelection(container.uow_factory)
             container.multi_agent_coordinator.personal_agent_admission = True
             container.multi_agent_coordinator.personal_agent_catalog = container.capability_runtime.catalog
             container.agent_runtime.personal_agent_catalog = container.capability_runtime.catalog

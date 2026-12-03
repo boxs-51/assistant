@@ -1,5 +1,5 @@
 from typing import Any, Dict, List, Optional
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 from .base import GatewayBaseModel
 from .attachment import GatewayAttachment
 from .message import GatewayMessage
@@ -30,6 +30,12 @@ class RequestMetadata(GatewayBaseModel):
     routing: Dict[str, Any] = Field(default_factory=dict)
     cache: Dict[str, Any] = Field(default_factory=dict)
 
+class MemorySelectionRef(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    memory_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expected_revision: StrictInt = Field(ge=0, le=2147483647)
+
+
 class GatewayChatRequest(GatewayBaseModel):
     """DTO chuẩn hóa cho mọi request chat, để Adapter chỉ nhận một object duy nhất."""
 
@@ -48,6 +54,17 @@ class GatewayChatRequest(GatewayBaseModel):
     # Gom cụm các cấu hình và metadata
     config: RequestConfig = Field(default_factory=RequestConfig, description="Cấu hình tham số của request")
     metadata: RequestMetadata = Field(default_factory=RequestMetadata, description="Thông tin tracking và định tuyến")
+
+    memory_selection: Optional[List[MemorySelectionRef]] = Field(default=None, max_length=4)
+
+    @model_validator(mode="after")
+    def validate_memory_selection(self):
+        if self.memory_selection:
+            if self.agent_enabled or not self.session_id:
+                raise ValueError("Memory selection requires an existing DIRECT Session.")
+            if len({item.memory_id for item in self.memory_selection}) != len(self.memory_selection):
+                raise ValueError("Duplicate Memory selection.")
+        return self
 
     @property
     def execution_mode(self) -> ChatExecutionMode:

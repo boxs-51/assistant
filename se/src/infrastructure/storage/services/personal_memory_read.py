@@ -164,3 +164,38 @@ async def update_session_memory(db, *, owner_user_id, session_id, memory_id,
         result = {"memory_id": memory_id, "revision": state.revision, "state": state.state,
                   "updated_at": state.updated_at}
     return result
+
+
+class PersonalMemorySelection:
+    """One explicit turn's revision-pinned reference data, never a search."""
+    def __init__(self, uow_factory):
+        self._uow_factory = uow_factory
+
+    async def resolve(self, identity, session_id, refs):
+        from se.src.domain.schemas.request import MemorySelectionRef
+        if identity.auth_type != "jwt" or not identity.user_id or not session_id:
+            raise PermissionError("Memory selection denied.")
+        if not isinstance(refs, (list, tuple)) or not 1 <= len(refs) <= 4:
+            raise PermissionError("Memory selection denied.")
+        refs = [MemorySelectionRef.model_validate(ref) for ref in refs]
+        if len({ref.memory_id for ref in refs}) != len(refs):
+            raise PermissionError("Memory selection denied.")
+        async with self._uow_factory() as uow:
+            db = uow.session
+            if db.get_bind().dialect.name != "sqlite" or db.in_transaction():
+                raise RuntimeError("Memory selection unavailable.")
+            await db.execute(text("BEGIN"))
+            selected = []
+            for ref in refs:
+                rows = await _read_snapshot(db, owner_user_id=identity.user_id,
+                    session_id=session_id, limit=1, memory_id=ref.memory_id)
+                if not rows or rows[0]["revision"] != ref.expected_revision:
+                    raise PermissionError("Memory selection changed or unavailable.")
+                row = rows[0]
+                selected.append({key: row[key] for key in (
+                    "memory_id", "revision", "state", "content_digest",
+                    "source_ref", "content")})
+            # Entire rendered reference envelope counts towards the bound.
+            if len(canonical_memory_bytes(selected)) > 16384:
+                raise PermissionError("Memory selection exceeds the reference limit.")
+            return selected

@@ -253,6 +253,15 @@ class WorkflowRuntime(BaseRuntime):
             payload=payload,
         ))
 
+    async def _publish_memory_selection_failure(self, event, status_code):
+        await self.event_bus.publish(BaseEvent(
+            event_name="provider.failed", session_id=event.session_id, turn_id=event.turn_id,
+            payload={**server_attempt_failure_fields(event.payload),
+                "error": "Selected Memory is unavailable.",
+                "error_code": "MEMORY_SELECTION_UNAVAILABLE",
+                "failure_domain": "CONTEXT", "retryable": False, "status_code": status_code},
+        ))
+
     async def _on_chat_request_received(self, event: BaseEvent) -> None:
         """Only ingress owner: authorize before publishing any Session write."""
         ticket = None
@@ -264,6 +273,24 @@ class WorkflowRuntime(BaseRuntime):
                 raise AgentSelectionError(source="REQUEST", field="request_body")
             policy = self._selection_policy()
             mode = body.get("_chat_execution_mode", "DIRECT")
+            if body.get("memory_selection"):
+                if (mode != "DIRECT"
+                        or getattr(self.container, "personal_agent_durability", False) is not True
+                        or getattr(getattr(self.container, "direct_chat_runtime", None),
+                                   "personal_memory_selection", None) is None):
+                    await self._publish_memory_selection_failure(event, 403)
+                    return
+                raw = event.payload["identity"]
+                owner = raw if isinstance(raw, Identity) else Identity.model_validate(raw)
+                try:
+                    await self.container.direct_chat_runtime.personal_memory_selection.resolve(
+                        owner, event.session_id, body["memory_selection"])
+                except PermissionError:
+                    await self._publish_memory_selection_failure(event, 403)
+                    return
+                except Exception:
+                    await self._publish_memory_selection_failure(event, 503)
+                    return
             selected_agent = None
             selected_source = None
             enforced = bool(
@@ -429,6 +456,13 @@ class WorkflowRuntime(BaseRuntime):
         body = dict(event.payload.get("request_body", {}))
         mode = body.pop("_chat_execution_mode", "DIRECT")
         event.payload["request_body"] = body
+        if body.get("memory_selection") and (
+            mode != "DIRECT" or getattr(self.container, "personal_agent_durability", False) is not True
+            or getattr(getattr(self.container, "direct_chat_runtime", None),
+                       "personal_memory_selection", None) is None
+        ):
+            await self._publish_memory_selection_failure(event, 403)
+            return
         approved_route = event.payload.get("_server_route")
         if (
             isinstance(approved_route, dict)
@@ -520,6 +554,17 @@ class WorkflowRuntime(BaseRuntime):
         fallback_notice: dict | None = None,
     ) -> None:
         try:
+            if body.get("memory_selection"):
+                messages = body.get("messages") or []
+                latest = messages[-1] if messages else None
+                if (fallback_notice is not None or not event.turn_id
+                        or not isinstance(latest, dict)
+                        or latest.get("role") != "user"
+                        or latest.get("turn_id") != event.turn_id):
+                    # A concurrent canonical turn must never receive the
+                    # reference selection belonging to a different question.
+                    await self._publish_memory_selection_failure(event, 409)
+                    return
             identity_data = event.payload.get("identity")
             identity = identity_data if isinstance(identity_data, Identity) else Identity.model_validate(identity_data)
             metadata = body.get("metadata", {})
@@ -532,6 +577,7 @@ class WorkflowRuntime(BaseRuntime):
                 model=body.get("model", ""),
                 timezone_name=user_metadata.get("timezone"),
                 metadata=metadata,
+                **({"memory_selection": body["memory_selection"]} if body.get("memory_selection") else {}),
             )
             payload = self._response_payload(
                 response,
@@ -601,6 +647,9 @@ class WorkflowRuntime(BaseRuntime):
                 },
             ))
         except Exception as exc:
+            if body.get("memory_selection"):
+                await self._publish_memory_selection_failure(event, 403 if isinstance(exc, PermissionError) else 503)
+                return
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=event.session_id,
