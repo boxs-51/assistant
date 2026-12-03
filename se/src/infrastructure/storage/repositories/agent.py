@@ -1132,6 +1132,37 @@ class AgentRepository(BaseRepository):
         )
         return result.scalar_one_or_none()
 
+    async def lock_fresh_taskless_execution_lease(
+        self, execution_id: str, *, owner_instance_id: str, lease_generation: int,
+    ):
+        """Serialize renewable taskless mutations on both SQLite and PostgreSQL.
+
+        A no-op UPDATE takes the actual writer lock even on SQLite, where
+        SELECT FOR UPDATE is ineffective. The caller checks expiry AFTER lock.
+        """
+        owner_instance_id = _require_lease_owner(owner_instance_id)
+        lease_generation = _require_lease_generation(lease_generation)
+        model = AgentExecutionRecord
+        result = await self.session.execute(
+            update(model).where(
+                model.id == execution_id,
+                model.state == "RUNNING",
+                model.task_id.is_(None),
+                model.branch_id.is_(None),
+                model.parent_execution_id.is_(None),
+                model.owner_instance_id == owner_instance_id,
+                model.lease_generation == lease_generation,
+                model.lease_expires_at.is_not(None),
+            ).values(lease_generation=model.lease_generation, updated_at=model.updated_at)
+        )
+        if result.rowcount != 1:
+            return None
+        row = await self.session.execute(
+            select(model).where(model.id == execution_id)
+            .execution_options(populate_existing=True)
+        )
+        return row.scalar_one_or_none()
+
     async def acquire_execution_lease(
         self,
         execution_id: str,

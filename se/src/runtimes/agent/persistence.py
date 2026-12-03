@@ -2012,13 +2012,99 @@ class DurableAgentStore:
             await uow.commit()
             return record
 
+    @staticmethod
+    def _validate_fresh_lease_duration(lease_seconds):
+        if (isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float))
+                or not math.isfinite(lease_seconds) or lease_seconds <= 0):
+            raise ValueError("lease_seconds must be finite and positive")
+
+    async def create_leased_taskless_execution(
+        self, values: Dict[str, Any], *, owner_instance_id: str, lease_seconds: float,
+    ):
+        """Insert a fresh root taskless RUNNING execution and lease atomically."""
+        allowed = {"id", "session_id", "agent_id", "correlation_id", "request",
+                   "context_state", "remaining_active_budget_seconds"}
+        if set(values) - allowed:
+            raise ValueError("Fresh taskless execution contains unsupported fields.")
+        if not isinstance(owner_instance_id, str) or not owner_instance_id.strip():
+            raise ValueError("owner_instance_id must be a non-empty string")
+        self._validate_fresh_lease_duration(lease_seconds)
+        for key in ("id", "session_id", "agent_id", "correlation_id"):
+            if not isinstance(values.get(key), str) or not values[key].strip():
+                raise ValueError(f"{key} must be a non-empty string")
+        context_state = values.get("context_state")
+        if context_state is None:
+            context_state = {}
+        if not isinstance(context_state, Mapping) or "_uar_fresh_lease" in context_state:
+            raise ValueError("Fresh lease provenance is server-owned.")
+        now = _utc_now()
+        try:
+            return await self.save_execution({
+                **values, "state": "RUNNING", "revision": 1,
+                "context_state": {**context_state, "_uar_fresh_lease": {
+                    "owner_instance_id": owner_instance_id, "lease_generation": 1}},
+                "owner_instance_id": owner_instance_id, "lease_generation": 1,
+                "lease_expires_at": now + timedelta(seconds=lease_seconds),
+                "started_at": now,
+            })
+        except IntegrityError:
+            if await self.load_execution(values["id"]) is not None:
+                raise LeaseAuthorityConflictError(
+                    "LEASE_ACQUIRE_REJECTED", "Execution already exists."
+                ) from None
+            raise
+
+    async def _lock_fresh_lease_in_uow(self, uow, execution_id, fresh_lease):
+        if set(fresh_lease) != {"owner_instance_id", "lease_generation"}:
+            raise ValueError("Fresh lease requires exact owner and generation.")
+        row = await uow.agents.lock_fresh_taskless_execution_lease(
+            execution_id, **fresh_lease)
+        self._require_fresh_lease_now(row)
+        return row
+
+    @staticmethod
+    def _require_fresh_lease_now(row):
+        expiry = _utc_datetime(getattr(row, "lease_expires_at", None))
+        provenance = getattr(row, "context_state", None)
+        marker = provenance.get("_uar_fresh_lease") if isinstance(provenance, Mapping) else None
+        if (row is None or row.state != "RUNNING" or row.task_id is not None
+                or row.branch_id is not None or row.parent_execution_id is not None
+                or not row.owner_instance_id or row.lease_generation != 1
+                or marker != {"owner_instance_id": row.owner_instance_id, "lease_generation": 1}
+                or expiry is None or expiry <= _utc_now()):
+            raise LeaseAuthorityConflictError(
+                "LEASE_FENCE_LOST", "Fresh taskless execution lease is no longer active.")
+
+    async def has_active_fresh_execution_lease(
+        self, execution_id: str, *, owner_instance_id: str, lease_generation: int,
+    ) -> bool:
+        """Read-only current provenance/fence check; not a dispatch transaction."""
+        row = await self.load_execution(execution_id)
+        try:
+            self._require_fresh_lease_now(row)
+        except LeaseAuthorityConflictError:
+            return False
+        return (row.owner_instance_id == owner_instance_id
+                and type(lease_generation) is int and row.lease_generation == lease_generation)
+
     async def update_checkpoint(
         self,
         execution_id: str,
         values: Dict[str, Any],
         *,
         recovery_fence: Mapping[str, Any] | None = None,
+        fresh_lease: Mapping[str, Any] | None = None,
     ):
+        if fresh_lease is not None:
+            if recovery_fence is not None or set(values) - {
+                "context_state", "transcript", "inference_request", "inference_response"
+            }:
+                raise ValueError("Invalid fresh lease checkpoint fields or mixed fences.")
+            incoming = values.get("context_state")
+            if incoming is not None and (
+                not isinstance(incoming, Mapping) or "_uar_fresh_lease" in incoming
+            ):
+                raise ValueError("Fresh lease provenance is server-owned.")
         values = _normalize_json_fields(
             values, _EXECUTION_JSON_FIELDS, path="agent_executions"
         )
@@ -2033,6 +2119,8 @@ class DurableAgentStore:
                     )
                 )
                 execution = locked_recovery_execution
+            elif fresh_lease is not None:
+                execution = await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
             else:
                 execution = await uow.agents.get_execution(execution_id)
             if execution is None:
@@ -2059,6 +2147,8 @@ class DurableAgentStore:
                     locked_recovery_execution,
                     recovery_fence,
                 )
+            if fresh_lease is not None:
+                self._require_fresh_lease_now(execution)
             record = await uow.agents.update_execution(execution_id, values)
             await uow.commit()
             return record
@@ -2159,7 +2249,19 @@ class DurableAgentStore:
         values: Dict[str, Any],
         *,
         recovery_fence: Mapping[str, Any] | None = None,
+        fresh_lease: Mapping[str, Any] | None = None,
     ):
+        if fresh_lease is not None:
+            if (recovery_fence is not None
+                or values.get("state") not in {"COMPLETED", "FAILED", "CANCELLED", "TIMEOUT"}
+                or set(values) - {"state", "wait_reason", "wait_expires_at",
+                                  "result", "error", "completed_at",
+                                  "remaining_active_budget_seconds"}
+                or values.get("wait_reason") is not None
+                or values.get("wait_expires_at") is not None):
+                raise ValueError("Fresh lease CAS only permits terminal transitions.")
+            values = {**values, "owner_instance_id": None, "lease_expires_at": None,
+                      "wait_reason": None, "wait_expires_at": None}
         values = _normalize_json_fields(
             values, _EXECUTION_JSON_FIELDS, path="agent_executions"
         )
@@ -2184,6 +2286,9 @@ class DurableAgentStore:
                     locked_recovery_execution,
                     recovery_fence,
                 )
+            if fresh_lease is not None:
+                row = await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
+                self._require_fresh_lease_now(row)
             record = await uow.agents.compare_and_set_execution(
                 execution_id,
                 expected_revision,
@@ -2218,6 +2323,29 @@ class DurableAgentStore:
                     "LEASE_ACQUIRE_REJECTED",
                     "Execution is not an unowned RUNNING lease candidate.",
                 )
+            await uow.commit()
+            return record
+
+    async def renew_fresh_execution_lease(
+        self, execution_id: str, *, owner_instance_id: str,
+        lease_generation: int, lease_seconds: float,
+    ):
+        """Renew fresh authority after acquiring the actual SQL writer lock."""
+        self._validate_fresh_lease_duration(lease_seconds)
+        fence = {"owner_instance_id": owner_instance_id,
+                 "lease_generation": lease_generation}
+        async with self.uow_factory() as uow:
+            row = await self._lock_fresh_lease_in_uow(uow, execution_id, fence)
+            now = _utc_now()
+            if _utc_datetime(row.lease_expires_at) <= now:
+                raise LeaseAuthorityConflictError(
+                    "LEASE_FENCE_LOST", "Fresh execution lease expired before renewal.")
+            record = await uow.agents.renew_execution_lease(
+                execution_id, **fence, now_utc=now,
+                new_lease_expires_at=now + timedelta(seconds=lease_seconds))
+            if record is None:
+                raise LeaseAuthorityConflictError(
+                    "LEASE_RENEW_REJECTED", "Fresh lease renewal predicate did not match.")
             await uow.commit()
             return record
 
