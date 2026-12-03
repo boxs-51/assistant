@@ -94,32 +94,33 @@ class ConnectionRuntime(BaseRuntime):
         envelope = RealtimeEnvelope.model_validate(data)
         return await self.realtime.handle_inbound(connection_id, envelope)
 
-    async def disconnect_connection(self, connection_id: str) -> int:
-        """Close lifecycle state and fail pending invocations deterministically."""
-        snapshot = self.registry.disconnect(connection_id)
-        del snapshot
-        failed = await self.realtime.disconnect(connection_id)
+    def _retire_connection(self, connection_id: str) -> None:
+        """Retire local routing authority before awaiting transport cleanup."""
+        self.registry.disconnect(connection_id)
         if self.registration_service is not None:
             self.registration_service.unregister_connection(connection_id)
-        return failed
 
-    def evict_stale_connections(self):
-        """Synchronously evict stale transport connections.
+    async def disconnect_connection(self, connection_id: str) -> int:
+        """Close lifecycle state and fail pending invocations deterministically."""
+        self._retire_connection(connection_id)
+        return await self.realtime.disconnect(connection_id)
 
-        Remote invocation is intentionally not implemented here.
-        """
+    async def evict_stale_connections(self):
+        """Retire expired sockets and drain both pending correlation domains."""
         stale = self.registry.evict_stale()
-        if self.registration_service is not None:
-            for connection in stale:
-                self.registration_service.unregister_connection(
-                    connection.connection_id
-                )
+        # Fence all expired connections before the first await. A stale
+        # transport whose socket has been removed cannot be revived by a
+        # heartbeat; it must reconnect with a fresh connection ID.
+        for connection in stale:
+            self._retire_connection(connection.connection_id)
+        for connection in stale:
+            await self.realtime.disconnect(connection.connection_id)
         return stale
 
     async def _monitor_heartbeats(self):
         while self._is_running:
             await asyncio.sleep(30)
-            stale = self.evict_stale_connections()
+            stale = await self.evict_stale_connections()
             if stale:
                 logger.info(
                     "Stale connections evicted",

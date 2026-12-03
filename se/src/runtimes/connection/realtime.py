@@ -341,6 +341,9 @@ class RealtimeMultiplexer:
                 "Realtime envelope connection_id does not match transport connection"
             )
 
+        if envelope.type in correlated_types and not self.registry.is_active(connection_id):
+            return False
+
         if envelope.type == "capability.result":
             return await self.multiplexer.resolve(
                 envelope.invocation_id or "",
