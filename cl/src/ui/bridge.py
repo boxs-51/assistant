@@ -12,7 +12,7 @@ from .session import SessionManager
 from .hitl import HitlManager
 from .encoder import FileEncoder
 from ..schemas.message import GatewayMessage
-from ..schemas.request import GatewayChatRequest, RequestConfig
+from ..schemas.request import GatewayChatRequest, RequestConfig, MemorySelectionRef
 from ..schemas.agent_execution import AgentExecutionLimits
 
 logger = logging.getLogger(__name__)
@@ -831,7 +831,7 @@ class UIBridge:
         except Exception:
             return {"success": False, "error": "Canonical asset content read failed."}
 
-    def submit_prompt(self, text: str, files: list = None, conversation_id: str = None):
+    def submit_prompt(self, text: str, files: list = None, conversation_id: str = None, *, memory_selection=None):
         requested_cid = str(conversation_id).strip() if conversation_id else None
 
         if not self._client_runtime.ready:
@@ -842,9 +842,38 @@ class UIBridge:
             )
             return {"success": False, "error": "Gateway client is not ready."}
 
+        selected_refs = None
+        selected_scope = None
+        selected_preferences = None
         with self._state_lock:
             auth_generation = self._auth_generation
             session_manager = self.sessions
+            if memory_selection is not None:
+                try:
+                    if (not isinstance(memory_selection, dict)
+                            or set(memory_selection) != {"session_id", "auth_generation", "refs"}
+                            or not requested_cid or memory_selection["session_id"] != requested_cid
+                            or type(memory_selection["auth_generation"]) is not int
+                            or getattr(self._client_runtime, "principal_type", None) != "user"
+                            or not isinstance(text, str) or not text.strip()
+                            or text.lstrip().startswith("/") or files):
+                        raise ValueError("Invalid selected Memory turn.")
+                    refs = memory_selection["refs"]
+                    if not isinstance(refs, list) or not 1 <= len(refs) <= 4:
+                        raise ValueError("Invalid selected Memory count.")
+                    selected_refs = [MemorySelectionRef.model_validate(ref) for ref in refs]
+                    if len({ref.memory_id for ref in selected_refs}) != len(selected_refs):
+                        raise ValueError("Duplicate selected Memory.")
+                    selected_preferences = dict(self._chat_preferences)
+                    if (selected_preferences.get("execution_mode") != "ONLINE_AGENT"
+                            or selected_preferences.get("agent_enabled")):
+                        raise PermissionError("Selected Memory requires DIRECT mode.")
+                    selected_scope = self._asset_scope(memory_selection["auth_generation"])
+                    if not isinstance(selected_scope[1], GatewayLLMClient):
+                        raise PermissionError("Selected Memory requires authenticated Gateway.")
+                except Exception:
+                    return {"success": False, "error_code": "MEMORY_SELECTION_NOT_ACCEPTED",
+                            "error": "Memory selection unavailable. Select again for a text-only DIRECT turn."}
         cid, session, lock = session_manager.get_or_create(conversation_id)
         execution_id = uuid.uuid4().hex
 
@@ -890,6 +919,11 @@ class UIBridge:
 
                 with self._state_lock:
                     preferences = dict(self._chat_preferences)
+                    if selected_scope is not None and (
+                        not self._asset_scope_current(selected_scope)
+                        or preferences != selected_preferences
+                    ):
+                        raise PermissionError("Selected Memory identity or preferences changed.")
                 if preferences.get("execution_mode") == "LOCAL_OFFLINE":
                     self._engine.run_agent_session(
                         session=session,
@@ -902,8 +936,12 @@ class UIBridge:
                     )
                 else:
                     message_content = self._online_message_content(text, files)
-                    response = self._client_runtime.chat(
+                    # Selected turns have no tool/realtime authority. Pin
+                    # Gateway headers through delayed SSE iteration.
+                    send_chat = selected_scope[2].send_request if selected_scope is not None else self._client_runtime.chat
+                    response = send_chat(
                         GatewayChatRequest(
+                            memory_selection=selected_refs,
                             model=preferences["model"],
                             messages=[GatewayMessage(role="user", content=message_content)],
                             session_id=cid,

@@ -25,6 +25,9 @@ import {
   createNewConversation,
   getActiveConversationId,
   getAuthGeneration,
+  getMemorySelection,
+  consumeMemorySelection,
+  clearMemorySelection,
   getConversationDraftText,
   restoreConversationDraftAfterSubmitFailure,
   getActiveExecutionState,
@@ -202,6 +205,16 @@ function handleConversationIdentityChanged(payload = {}) {
   }, 0);
 }
 
+function syncMemorySelectionNotice() {
+  const notice = document.getElementById('next-memory-notice');
+  const label = document.getElementById('next-memory-label');
+  const selection = getMemorySelection();
+  if (notice) notice.hidden = !selection;
+  if (label) label.textContent = selection
+    ? `${selection.refs.length} Memory selected for next DIRECT chat; sent to model, tools disabled.`
+    : '';
+}
+
 function setupApp() {
   window.onConversationBlock = handleConversationBlock;
   window.onConversationExecutionState = handleConversationExecutionState;
@@ -219,6 +232,9 @@ function setupApp() {
   initGatewayPanel();
 
   window.addEventListener('clui:conversation-active-changed', syncActiveConversationExecutionUi);
+  window.addEventListener('clui:memory-selection-changed', syncMemorySelectionNotice);
+  document.getElementById('next-memory-clear')?.addEventListener('click', clearMemorySelection);
+  syncMemorySelectionNotice();
 
   initInputFrame(async (text, files) => {
     if (!window.pywebview?.api?.submit_prompt) {
@@ -232,11 +248,19 @@ function setupApp() {
       notifyActiveConversationChanged();
     }
     setConversationDraftText(conversationId, text);
+    const generation = getAuthGeneration();
+    // Consume once even if submit fails; explicit re-selection is required.
+    const selected = consumeMemorySelection(conversationId);
     try {
-      const result = await window.pywebview.api.submit_prompt(text, files, conversationId);
+      const result = selected
+        ? await window.pywebview.api.submit_prompt(text, files, conversationId, selected)
+        : await window.pywebview.api.submit_prompt(text, files, conversationId);
+      if (result?.success === false) throw new Error('Chat submission not accepted.');
+      if (generation !== getAuthGeneration()) return result;
       setConversationDraftText(conversationId, '');
       return result;
     } catch (error) {
+      if (generation !== getAuthGeneration()) throw error;
       const restoreVisibleText = restoreConversationDraftAfterSubmitFailure(
         conversationId,
         text,

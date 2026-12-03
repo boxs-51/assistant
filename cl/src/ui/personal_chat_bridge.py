@@ -17,11 +17,11 @@ class PersonalChatBridge(UIBridge):
         self._personal_attempts: dict[str, dict[str, Any]] = {}
         self._personal_reconciling: set[str] = set()
 
-    def submit_prompt(self, text: str, files: list = None, conversation_id: str = None):
+    def submit_prompt(self, text: str, files: list = None, conversation_id: str = None, memory_selection=None):
         # Reserve BEFORE spawning the worker, not after BUSY arrives on JS.
         with self._state_lock:
             if not self._client_runtime.ready:
-                return super().submit_prompt(text, files, conversation_id)
+                return super().submit_prompt(text, files, conversation_id, **({"memory_selection": memory_selection} if memory_selection is not None else {}))
             cid, _, _ = self.sessions.get_or_create(conversation_id)
             current = self._personal_attempts.get(cid)
             if current and current["state"] in ("QUEUED", "BUSY", "INDETERMINATE"):
@@ -44,7 +44,7 @@ class PersonalChatBridge(UIBridge):
                 "server_turn_id": None, "turn_id_conflict": False,
             }
             try:
-                result = super().submit_prompt(text, files, cid)
+                result = super().submit_prompt(text, files, cid, **({"memory_selection": memory_selection} if memory_selection is not None else {}))
             except BaseException:
                 self._personal_attempts.pop(cid, None)
                 raise
@@ -265,12 +265,14 @@ class PersonalChatBridge(UIBridge):
 class PersonalChatJSFacade(UIBridgeJSFacade):
     """Small opt-in facade; preserves existing privileged method allowlist."""
 
-    def submit_prompt(self, text: str, files: list = None, conversation_id: str = None):
-        result = self._bridge.submit_prompt(text, files, conversation_id)
+    def submit_prompt(self, text: str, files: list = None, conversation_id: str = None, memory_selection=None):
+        result = self._bridge.submit_prompt(text, files, conversation_id, **({"memory_selection": memory_selection} if memory_selection is not None else {}))
         # The existing frontend restores the draft/attachment queue in its
         # catch branch. A bare success:false silently discards the input.
         if isinstance(result, dict) and result.get("success") is False:
             code = result.get("error_code")
+            if memory_selection is not None:
+                raise RuntimeError("MEMORY_SELECTION_NOT_ACCEPTED")
             if code in {
                 "TURN_OUTCOME_UNKNOWN",
                 "TURN_ALREADY_IN_PROGRESS",

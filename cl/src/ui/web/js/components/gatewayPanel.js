@@ -1,5 +1,5 @@
 import { safeEnum } from '../utils/security.js';
-import { getAuthGeneration, getActiveConversationId } from '../state/conversationStore.js';
+import { getAuthGeneration, getActiveConversationId, getMemorySelectionContext, stageMemorySelection, clearMemorySelection } from '../state/conversationStore.js';
 
 const state = {
   snapshot: null,
@@ -574,6 +574,9 @@ function renderMemory(panel) {
     <label>Memory record</label><select id="memory-record"></select>
     <div class="studio-inline"><button id="memory-read" class="gateway-button secondary">Read</button><button id="memory-next" class="gateway-button secondary">Next page</button></div>
     <pre id="memory-content" class="gateway-result"></pre>
+    <button id="memory-select" class="gateway-button secondary">Add to next DIRECT chat</button>
+    <p>Selected content will be sent to the configured model for one text-only turn. Tools are disabled. Revocation cannot retract data already sent.</p>
+    <button id="memory-clear-selection" class="gateway-button secondary">Clear next-chat selection</button>
     <label>Owner correction</label><textarea id="memory-correction" maxlength="262144" rows="4"></textarea>
     <button id="memory-correct" class="gateway-button primary">Save correction</button>
     <label class="studio-toggle"><input type="checkbox" id="memory-confirm-revoke">Confirm permanent revocation</label>
@@ -582,11 +585,12 @@ function renderMemory(panel) {
     </div>`;
   if (!eligible) return;
   const el = id => view.querySelector('#memory-' + id);
-  let items = [], loadedSession = null, detail = null, busy = false, serial = 0;
+  let items = [], loadedSession = null, detail = null, detailContext = null, busy = false, serial = 0;
   const current = () => epoch === memoryViewEpoch && generation === getAuthGeneration();
   const status = message => { if (current()) el('status').textContent = message; };
   function clearDetail() {
     detail = null;
+    detailContext = null;
     el('content').textContent = '';
     el('correction').value = '';
     el('confirm-revoke').checked = false;
@@ -627,12 +631,24 @@ function renderMemory(panel) {
     if (!sid || sid !== el('session').value.trim() || !items.some(item => item.memory_id === id)) return;
     clearDetail();
     const request = ++serial;
+    const context = getMemorySelectionContext();
     const row = await callBridge('read_session_memory', sid, id, generation);
     if (!current() || request !== serial || sid !== el('session').value.trim() || id !== el('record').value) return;
     detail = row;
+    detailContext = context;
     el('content').textContent = resultText(row.content);
     status(`Revision ${row.revision} · ${row.state}`);
   }));
+  el('select').addEventListener('click', () => run(async () => {
+    if (!detail || loadedSession !== el('session').value.trim() ||
+        detail.memory_id !== el('record').value) { status('Read the record first.'); return; }
+    if (!stageMemorySelection(loadedSession, {memory_id: detail.memory_id,
+        expected_revision: detail.revision}, detailContext)) {
+      status('Open the conversation and read again, or clear the four-record selection.'); return;
+    }
+    status('Selected for next DIRECT chat only.');
+  }));
+  el('clear-selection').addEventListener('click', () => { clearMemorySelection(); status('Selection cleared.'); });
   async function update(action) {
     if (!detail || loadedSession !== el('session').value.trim() || detail.memory_id !== el('record').value) return;
     if (action === 'revoke' && !el('confirm-revoke').checked) { status('Confirm revocation first.'); return; }
@@ -640,6 +656,7 @@ function renderMemory(panel) {
     if (action === 'correct' && !value.trim()) { status('Enter a correction.'); return; }
     const sid = loadedSession, id = detail.memory_id, revision = detail.revision;
     const request = ++serial;
+    clearMemorySelection();
     clearDetail();
     await callBridge('update_session_memory', sid, id, revision, action, value, generation);
     if (!current() || request !== serial || sid !== el('session').value.trim()) return;

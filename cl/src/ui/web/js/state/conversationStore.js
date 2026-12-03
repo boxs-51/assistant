@@ -51,6 +51,7 @@ function newConversationId() {
 }
 
 export function beginConversationSelection(conversationId) {
+  clearMemorySelection();
   const id = normalizeId(conversationId);
   selectionGeneration += 1;
   activeConversationId = id;
@@ -62,6 +63,7 @@ export function beginConversationSelection(conversationId) {
 }
 
 export function createNewConversation() {
+  clearMemorySelection();
   const id = newConversationId();
   selectionGeneration += 1;
   activeConversationId = id;
@@ -216,6 +218,7 @@ export function shouldAcceptConversationEvent(payload) {
 }
 
 export function resetConversationState(nextAuthGeneration = null) {
+  clearMemorySelection();
   conversations.clear();
   activeConversationId = null;
   selectionGeneration += 1;
@@ -230,4 +233,52 @@ export function resetConversationState(nextAuthGeneration = null) {
 
 export function getAuthGeneration() {
   return authGeneration;
+}
+
+// Only explicit per-turn reference pins live here; never Memory content.
+let pendingMemory = null;
+
+function notifyMemorySelectionChanged() {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event('clui:memory-selection-changed'));
+  }
+}
+
+export function clearMemorySelection() {
+  pendingMemory = null;
+  notifyMemorySelectionChanged();
+}
+
+export function getMemorySelectionContext() {
+  return { conversationId: activeConversationId, generation: selectionGeneration,
+    authGeneration };
+}
+
+export function stageMemorySelection(sessionId, ref, context) {
+  if (!context || context.authGeneration !== authGeneration
+      || !isCurrentSelection(sessionId, context.generation)
+      || context.conversationId !== sessionId
+      || conversations.get(sessionId)?.selectionState !== 'ACTIVE_READY'
+      || typeof ref?.memory_id !== 'string' || !/^[0-9a-f]{64}$/.test(ref.memory_id)
+      || !Number.isInteger(ref.expected_revision) || ref.expected_revision < 0
+      || ref.expected_revision > 2147483647) return false;
+  const refs = (pendingMemory?.refs || []).filter(item => item.memory_id !== ref.memory_id);
+  if (refs.length >= 4) return false;
+  refs.push({ memory_id: ref.memory_id, expected_revision: ref.expected_revision });
+  pendingMemory = { session_id: sessionId, auth_generation: authGeneration, refs };
+  notifyMemorySelectionChanged();
+  return true;
+}
+
+export function getMemorySelection() {
+  if (!pendingMemory || pendingMemory.session_id !== activeConversationId
+      || pendingMemory.auth_generation !== authGeneration) return null;
+  return { ...pendingMemory, refs: pendingMemory.refs.map(ref => ({ ...ref })) };
+}
+
+export function consumeMemorySelection(sessionId) {
+  const selection = getMemorySelection();
+  if (!selection || selection.session_id !== sessionId) return null;
+  clearMemorySelection();
+  return selection;
 }
