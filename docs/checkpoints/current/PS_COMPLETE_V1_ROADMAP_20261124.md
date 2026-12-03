@@ -78,6 +78,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Connection and HITL cleanup](PS_COMPLETE_V1_CONNECTION_HITL_20261203.md): 512809fd expired transport lifecycle 57 PASS; e62c6319 cancellable HITL 28 PASS and TCP/SQLite approve/deny 3 PASS after fixture reconciliation. R04 partial; physical reconnect, Skill, result/replay and composed cancellation remain.
 
+[WS expiry/reconnect and registration ownership](PS_COMPLETE_V1_WS_RECONNECT_20261203.md): e9bc75b0 physical expiry/explicit reconnect 35 PASS; a63b30e2 WS registration ownership and exceptional cleanup 16 PASS. R04 partial; automatic reconnect unverified; next MCP structured result, Skill revoke and durable replay.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 
