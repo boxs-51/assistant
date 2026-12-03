@@ -40,6 +40,14 @@ class UIBridgeJSFacade:
         return self._bridge.deactivate_skill(skill_name, revoke_publication)
     def execute_tool(self, tool_name: str = None, tool_arguments: dict = None):
         return self._bridge.execute_tool(tool_name, tool_arguments)
+    def list_session_memory(self, session_id: str, limit=20, after_id=None, auth_generation=None):
+        return self._bridge.list_session_memory(session_id, limit, after_id, auth_generation)
+    def read_session_memory(self, session_id: str, memory_id: str, auth_generation=None):
+        return self._bridge.read_session_memory(session_id, memory_id, auth_generation)
+    def update_session_memory(self, session_id: str, memory_id: str, expected_revision: int,
+                              action: str, content=None, auth_generation=None):
+        return self._bridge.update_session_memory(session_id, memory_id, expected_revision, action, content, auth_generation)
+
     def get_personal_agent_configuration(self, agent_id: str, auth_generation=None):
         return self._bridge.get_personal_agent_configuration(agent_id, auth_generation)
     def save_agent(self, payload: dict, auth_generation=None):
@@ -387,6 +395,64 @@ class UIBridge:
         except Exception as error:
             self._record_activity("tool.execute", "error", str(error))
             return {"success": False, "error": str(error)}
+
+    @staticmethod
+    def _validate_memory_read(result, session_id, memory_id, limit):
+        items = result if memory_id is None else [result]
+        if not isinstance(items, list) or len(items) > (limit if memory_id is None else 1):
+            raise ValueError("Invalid Memory response.")
+        fields = {"memory_id", "memory_scope", "created_at", "content_digest",
+                  "canonical_bytes", "source_ref", "original_content_digest",
+                  "revision", "state", "updated_at"}
+        for item in items:
+            if (not isinstance(item, dict)
+                    or not isinstance(item.get("source_ref"), dict)
+                    or item["source_ref"].get("session_id") != session_id
+                    or type(item.get("revision")) is not int or item["revision"] < 0
+                    or item.get("state") not in ("ORIGINAL", "CORRECTED")
+                    or set(item) - (fields if memory_id is None else fields | {"content"})
+                    or (memory_id is not None and (item.get("memory_id") != memory_id
+                        or "content" not in item))):
+                raise ValueError("Memory response scope mismatch.")
+            GatewayLLMClient._memory_path(session_id, item["memory_id"])
+
+    def _memory_action(self, session_id, memory_id, auth_generation, *, limit=20, after_id=None, update=None):
+        try:
+            if type(auth_generation) is not int:
+                raise PermissionError("Memory requires an authenticated view generation.")
+            scope = self._asset_scope(auth_generation)
+            gateway = scope[2]
+            if update is not None:
+                revision, action, content = update
+                result = gateway.update_session_memory(session_id, memory_id, revision, action, content)
+            elif memory_id is None:
+                result = gateway.list_session_memory(session_id, limit=limit, after_id=after_id)
+            else:
+                result = gateway.read_session_memory(session_id, memory_id)
+            with self._state_lock:
+                if not self._asset_scope_current(scope):
+                    raise PermissionError("Memory identity changed.")
+                if update is not None:
+                    if (not isinstance(result, dict) or result.get("memory_id") != memory_id
+                            or type(result.get("revision")) is not int or result["revision"] != revision + 1
+                            or result.get("state") != ("CORRECTED" if action == "correct" else "REVOKED")
+                            or set(result) - {"memory_id", "revision", "state", "updated_at"}):
+                        raise ValueError("Memory update response mismatch.")
+                else:
+                    self._validate_memory_read(result, session_id, memory_id, limit)
+                return {"success": True, "data": result, "auth_generation": scope[0]}
+        except Exception:
+            return {"success": False, "error": "Memory state not confirmed. Reload Memory before trying again."}
+
+    def list_session_memory(self, session_id: str, limit=20, after_id=None, auth_generation=None):
+        return self._memory_action(session_id, None, auth_generation, limit=limit, after_id=after_id)
+
+    def read_session_memory(self, session_id: str, memory_id: str, auth_generation=None):
+        return self._memory_action(session_id, memory_id, auth_generation)
+
+    def update_session_memory(self, session_id: str, memory_id: str, expected_revision: int,
+                              action: str, content=None, auth_generation=None):
+        return self._memory_action(session_id, memory_id, auth_generation, update=(expected_revision, action, content))
 
     def get_personal_agent_configuration(self, agent_id: str, auth_generation=None):
         try:

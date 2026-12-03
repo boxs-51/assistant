@@ -524,6 +524,44 @@ class GatewayLLMClient:
             "GET", f"/v1/sessions/{session_id}/messages", params=params
         ).json()
 
+    @staticmethod
+    def _memory_path(session_id: str, memory_id: str | None = None) -> str:
+        import re
+        if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", session_id):
+            raise ValueError("Invalid Memory session identifier.")
+        path = f"/v1/sessions/{session_id}/memory"
+        if memory_id is not None:
+            if not isinstance(memory_id, str) or not re.fullmatch(r"[0-9a-f]{64}", memory_id):
+                raise ValueError("Invalid Memory identifier.")
+            path += "/" + memory_id
+        return path
+
+    def list_session_memory(self, session_id: str, *, limit: int = 20, after_id: str | None = None):
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise ValueError("Invalid Memory limit.")
+        params = {"limit": limit}
+        if after_id is not None:
+            self._memory_path(session_id, after_id)
+            params["after_id"] = after_id
+        return self._request("GET", self._memory_path(session_id), params=params).json()
+
+    def read_session_memory(self, session_id: str, memory_id: str):
+        if memory_id is None:
+            raise ValueError("Memory identifier required.")
+        return self._request("GET", self._memory_path(session_id, memory_id)).json()
+
+    def update_session_memory(self, session_id: str, memory_id: str,
+                              expected_revision: int, action: str, content: str | None = None):
+        if memory_id is None or type(expected_revision) is not int or not 0 <= expected_revision < 2147483647:
+            raise ValueError("Invalid Memory update.")
+        if action == "correct":
+            if not isinstance(content, str) or not content.strip() or len(content.encode("utf-8")) > 262144:
+                raise ValueError("Invalid Memory correction.")
+        elif action != "revoke" or content is not None:
+            raise ValueError("Invalid Memory operation.")
+        return self._request("PATCH", self._memory_path(session_id, memory_id),
+            json={"expected_revision": expected_revision, "action": action, "content": content}).json()
+
     def edit_session_message(self, session_id: str, message_id: str, content: Any) -> Dict[str, Any]:
         return self._request("PATCH", f"/v1/sessions/{session_id}/messages/{message_id}", json={"content": content}).json()
 

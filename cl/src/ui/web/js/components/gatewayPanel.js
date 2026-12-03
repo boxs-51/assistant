@@ -1,5 +1,5 @@
 import { safeEnum } from '../utils/security.js';
-import { getAuthGeneration } from '../state/conversationStore.js';
+import { getAuthGeneration, getActiveConversationId } from '../state/conversationStore.js';
 
 const state = {
   snapshot: null,
@@ -559,8 +559,101 @@ function renderActivity(panel) {
   `;
 }
 
+let memoryViewEpoch = 0;
+
+function renderMemory(panel) {
+  const view = panel.querySelector('[data-view="memory"]');
+  const epoch = ++memoryViewEpoch;
+  const generation = getAuthGeneration();
+  const eligible = state.snapshot?.gateway?.connected && state.snapshot?.gateway?.principal_type === 'user';
+  view.innerHTML = `<div class="studio-card">
+    <span class="studio-kicker">OWNER MEMORY</span><h3>Memory</h3>
+    <p>Review stored Memory for a conversation. Corrections do not overwrite the source. Revocation hides the record; it is not physical deletion.</p>
+    ${eligible ? `<label>Session ID</label><input id="memory-session" value="${escapeHtml(getActiveConversationId() || '')}" maxlength="256">
+    <button id="memory-load" class="gateway-button secondary">Load Memory</button>
+    <label>Memory record</label><select id="memory-record"></select>
+    <div class="studio-inline"><button id="memory-read" class="gateway-button secondary">Read</button><button id="memory-next" class="gateway-button secondary">Next page</button></div>
+    <pre id="memory-content" class="gateway-result"></pre>
+    <label>Owner correction</label><textarea id="memory-correction" maxlength="262144" rows="4"></textarea>
+    <button id="memory-correct" class="gateway-button primary">Save correction</button>
+    <label class="studio-toggle"><input type="checkbox" id="memory-confirm-revoke">Confirm permanent revocation</label>
+    <button id="memory-revoke" class="gateway-button secondary">Revoke Memory</button>
+    <p id="memory-status" role="status"></p>` : '<p>Sign in as Owner to manage Memory.</p>'}
+    </div>`;
+  if (!eligible) return;
+  const el = id => view.querySelector('#memory-' + id);
+  let items = [], loadedSession = null, detail = null, busy = false, serial = 0;
+  const current = () => epoch === memoryViewEpoch && generation === getAuthGeneration();
+  const status = message => { if (current()) el('status').textContent = message; };
+  function clearDetail() {
+    detail = null;
+    el('content').textContent = '';
+    el('correction').value = '';
+    el('confirm-revoke').checked = false;
+  }
+  function clearList() {
+    items = []; loadedSession = null;
+    el('record').innerHTML = '';
+    clearDetail();
+  }
+  clearList();
+  el('session').addEventListener('input', () => { ++serial; clearList(); });
+  el('record').addEventListener('change', () => { ++serial; clearDetail(); });
+  async function load(after = null) {
+    const sid = el('session').value.trim();
+    const request = ++serial;
+    clearList();
+    const rows = await callBridge('list_session_memory', sid, 20, after, generation);
+    if (!current() || request !== serial || sid !== el('session').value.trim()) return;
+    items = rows;
+    loadedSession = sid;
+    el('record').innerHTML = rows.map(item => `<option value="${escapeHtml(item.memory_id)}">${escapeHtml(item.memory_id.slice(0, 12))} · ${escapeHtml(item.state)} · r${escapeHtml(item.revision)}</option>`).join('');
+    status(rows.length ? `${rows.length} records. Select Read to view content.` : 'No Memory found.');
+  }
+  async function run(fn) {
+    if (!current() || busy) return;
+    busy = true;
+    try { await fn(); }
+    catch { if (current()) { clearDetail(); status('Memory state not confirmed. Reload before retrying.'); } }
+    finally { busy = false; }
+  }
+  el('load').addEventListener('click', () => run(() => load()));
+  el('next').addEventListener('click', () => run(async () => {
+    if (items.length === 20 && loadedSession === el('session').value.trim()) await load(items.at(-1).memory_id);
+  }));
+  el('read').addEventListener('click', () => run(async () => {
+    const id = el('record').value;
+    const sid = loadedSession;
+    if (!sid || sid !== el('session').value.trim() || !items.some(item => item.memory_id === id)) return;
+    clearDetail();
+    const request = ++serial;
+    const row = await callBridge('read_session_memory', sid, id, generation);
+    if (!current() || request !== serial || sid !== el('session').value.trim() || id !== el('record').value) return;
+    detail = row;
+    el('content').textContent = resultText(row.content);
+    status(`Revision ${row.revision} · ${row.state}`);
+  }));
+  async function update(action) {
+    if (!detail || loadedSession !== el('session').value.trim() || detail.memory_id !== el('record').value) return;
+    if (action === 'revoke' && !el('confirm-revoke').checked) { status('Confirm revocation first.'); return; }
+    const value = action === 'correct' ? el('correction').value : null;
+    if (action === 'correct' && !value.trim()) { status('Enter a correction.'); return; }
+    const sid = loadedSession, id = detail.memory_id, revision = detail.revision;
+    const request = ++serial;
+    clearDetail();
+    await callBridge('update_session_memory', sid, id, revision, action, value, generation);
+    if (!current() || request !== serial || sid !== el('session').value.trim()) return;
+    await load();
+    if (!current() || sid !== el('session').value.trim()) return;
+    status(action === 'correct' ? 'Correction saved. Read again to verify.' : 'Memory revoked.');
+  }
+  el('correct').addEventListener('click', () => run(() => update('correct')));
+  el('revoke').addEventListener('click', () => run(() => update('revoke')));
+}
+
 function showTab(panel, tab) {
   state.activeTab = tab;
+  renderMemory(panel);
   panel.querySelectorAll('[data-tab]').forEach(button => button.classList.toggle('active', button.dataset.tab === tab));
   panel.querySelectorAll('[data-view]').forEach(view => view.classList.toggle('active', view.dataset.view === tab));
 }
@@ -678,10 +771,10 @@ export function initGatewayPanel() {
       </form>
     </section>
     <nav class="studio-tabs">
-      ${['overview', 'skills', 'tools', 'agents', 'activity'].map(tab => `<button data-tab="${tab}">${tab}</button>`).join('')}
+      ${['overview', 'skills', 'tools', 'agents', 'memory', 'activity'].map(tab => `<button data-tab="${tab}">${tab}</button>`).join('')}
     </nav>
     <div class="studio-views">
-      ${['overview', 'skills', 'tools', 'agents', 'activity'].map(tab => `<section class="studio-view" data-view="${tab}"></section>`).join('')}
+      ${['overview', 'skills', 'tools', 'agents', 'memory', 'activity'].map(tab => `<section class="studio-view" data-view="${tab}"></section>`).join('')}
     </div>
     <div class="studio-output-wrap"><span class="studio-kicker">RESULT</span><pre id="studio-output" class="gateway-result">Ready.</pre></div>
   `;

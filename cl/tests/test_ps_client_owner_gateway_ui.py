@@ -290,3 +290,49 @@ if(reads!==1)throw Error('stale read');
     proc=subprocess.run([NODE,"--input-type=module","-e","const OWNER=true;const CONNECTED=true;\n"+source+assertions],
                         cwd=ui_modules,capture_output=True,text=True,timeout=12)
     assert proc.returncode==0,proc.stderr
+
+
+def test_memory_panel_explicit_read_edit_revoke_and_identity_fence(ui_modules):
+    run_ui(ui_modules, True, r"""
+const store=await import('./js/state/conversationStore.js');
+store.beginConversationSelection('qa-session');
+const mid='a'.repeat(64);
+const api=window.pywebview.api;
+let calls=[], resolveRead;
+api.list_session_memory=async(sid,limit,after,generation)=>{
+  calls.push(['list',sid,limit,after,generation]);
+  return {success:true,data:[{memory_id:mid,state:'ORIGINAL',revision:0}]};
+};
+api.read_session_memory=async(sid,id,generation)=>{
+  calls.push(['read',sid,id,generation]);
+  return {success:true,data:{memory_id:mid,revision:0,state:'ORIGINAL',content:'<img src=x onerror=evil()>'}};
+};
+api.update_session_memory=async(...args)=>{
+  calls.push(['update',...args]);return {success:true,data:{revision:1,state:'CORRECTED'}};
+};
+if(!get('[data-view="memory"]').innerHTML.includes('Memory'))throw Error('missing Memory view');
+get('#memory-session').value='qa-session';
+await get('#memory-load').listeners.click();
+if(calls.length!==1||calls[0][1]!=='qa-session')throw Error('list not scoped');
+get('#memory-record').value=mid;
+await get('#memory-read').listeners.click();
+if(get('#memory-content').textContent!=='<img src=x onerror=evil()>')throw Error('content not inert text');
+get('#memory-correction').value='corrected';
+await get('#memory-correct').listeners.click();
+if(!calls.some(c=>c[0]==='update'&&c[3]===0&&c[4]==='correct'&&c[5]==='corrected'))throw Error('correction not revision scoped');
+get('#memory-record').value=mid;
+await get('#memory-read').listeners.click();
+const before=calls.length;
+await get('#memory-revoke').listeners.click();
+if(calls.length!==before)throw Error('unconfirmed revoke');
+get('#memory-confirm-revoke').checked=true;
+await get('#memory-revoke').listeners.click();
+if(!calls.some(c=>c[0]==='update'&&c[4]==='revoke'))throw Error('revoke not sent');
+get('#memory-record').value=mid;
+api.read_session_memory=async()=>new Promise(resolve=>{resolveRead=resolve;});
+const pending=get('#memory-read').listeners.click();
+store.resetConversationState(1);ui.resetGatewayPanelIdentity();
+resolveRead({success:true,data:{memory_id:mid,revision:0,content:'OLD_OWNER_MEMORY'}});
+await pending;
+if(get('#memory-content').textContent.includes('OLD_OWNER_MEMORY'))throw Error('old owner content shown');
+""",connected=True)
