@@ -70,6 +70,8 @@ Trace all Task callers, reuse history predicates, distinguish raw internal looku
 
 [Memory lifecycle and Client management](PS_COMPLETE_V1_MEMORY_LIFECYCLE_CLIENT_20261203.md): 292da838 additive 33e correction/revocation, 14/34/1 scoped PASS; 356730af Client panel 27 PASS. R06 partial; explicit Memory selection/model visibility and physical acceptance remain.
 
+[DIRECT Memory selection](PS_COMPLETE_V1_MEMORY_SELECTION_20261203.md): a14b5ffb explicit revision-pinned reference selection 42 PASS. R06 partial; Client submit integration and signed composed proof remain. No automatic retrieval, Agent/tools on selected turns or actual Provider acceptance.
+
 ## Per-slice protocol
 Inspect HEAD/index/status and current authority; trace root cause, scope and rollback; test before/after. Record changed paths, exact SHA, commands, results, limitations and next action. Update ledger/checkpoint and commit explicit paths locally. Verify clean status. Label unresolved custody WIP/HOLD, never weaken tests. No push/merge/deploy, real migration, paid egress or ENFORCED activation without separate authority.
 

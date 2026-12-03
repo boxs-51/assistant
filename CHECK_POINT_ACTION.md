@@ -4,7 +4,7 @@ Current track: Personal AI Server / PS-COMPLETE-V1.
 Updated: 2026-12-03 (+07).
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 Branch: feature/mod01-s2-server-default-red-first.
-Verified baseline: 356730af4a78a8ef5811ed91ed7e98e53d666275 (clean before this update).
+Verified baseline: a14b5ffb3d09ca26b9b5d99fee69ba7b8517a8c0 (clean before this update).
 Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02 R02 PARTIAL (offline provider and dispatcher scoped PASS); PS-03 R06 active (Owner Memory lifecycle and Client scoped PASS); RELEASE HOLD; ENFORCED OFF constraint.
 
 ## Current action — read this first
@@ -13,13 +13,13 @@ Goal: functional single-Owner personal server, not multi-user expansion or relea
 
 | Priority | Action | State / acceptance |
 |---|---|---|
-| 1 | PS-03 Context/Memory | IN_PROGRESS: Owner readback/correction/revoke and Client panel scoped PASS; next explicit revision-pinned Memory selection, no automatic model visibility |
+| 1 | PS-03 Context/Memory | IN_PROGRESS: Owner Memory lifecycle and Client management scoped PASS; DIRECT revision-pinned selection 42 PASS; next Client one-turn selection and composed acceptance |
 | 2 | PS-02 Provider Runtime | PARTIAL: shared Model/File/Embedding dispatcher cleanup 31 PASS; actual provider, publication deadline/work cancellation and direct error gaps remain |
 | 3 | PS-01 Recovery | PARTIAL: cold start/cancel, H1-A expired lease scoped PASS; fresh execution lease/heartbeat and uncertain invocation recovery open |
 | 4 | Session/Execution persistence | SCOPED PASS: fdaa43d8, d7c9f9dc; taskless provenance and history bounds open |
 | 5 | PS-04 through PS-07 | Capability/Tool/MCP/HITL, Storage, Client, composed acceptance |
 
-Latest verified slices: 292da838 Memory lifecycle 14 PASS + migration/architecture 34 PASS + extended SQLite 1 PASS; 356730af Client Memory 27 PASS. Earlier wide Client run timed out (21 dots, no complete verdict). Counts overlap; all current jobs exited. No physical WebView, actual Provider or live migration.
+Latest verified slices: a14b5ffb DIRECT revision-pinned Memory selection 42 PASS (final turn-bound candidate); prior 292da838 Memory lifecycle and 356730af Client management evidence retained. Counts overlap. No actual provider, signed HTTP, physical WebView or live migration. No pending jobs.
 Next action does not authorize live DB migration, push, merge, deploy, external Provider request or ENFORCED change. Preserve historical evidence and source; local commit per slice.
 
 ## Current entry points
@@ -65,6 +65,8 @@ Next action does not authorize live DB migration, push, merge, deploy, external 
 - [Dispatcher and Memory readback](docs/checkpoints/current/PS_COMPLETE_V1_DISPATCH_MEMORY_READ_20261125.md)
 
 - [Memory lifecycle and Client management](docs/checkpoints/current/PS_COMPLETE_V1_MEMORY_LIFECYCLE_CLIENT_20261203.md)
+
+- [DIRECT Memory selection](docs/checkpoints/current/PS_COMPLETE_V1_MEMORY_SELECTION_20261203.md)
 
 ## Current handoff
 PS-00: source custody committed; documentation reconciliation and final Git readback.
