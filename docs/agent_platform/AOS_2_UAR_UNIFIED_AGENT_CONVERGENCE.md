@@ -3,6 +3,8 @@ ID: AOS-2-UAR-ADR-003 | v1.0 | 2026-12-03 (+07)
 Baseline: 2508b6f02a1f545dcd597cb3a9fea8d0b2ba9230
 Status: OWNER-APPROVED DIRECTION / detailed design PROPOSED / UAR-00 DOCS ONLY / RELEASE HOLD / ENFORCED OFF.
 
+**2026-12-03 approved extension:** [ADR-004: Session Goal, Risk Scanner and HITL V2](AOS_2_GOAL_RISK_HITL_V2.md) adds Goal-driven context, advisory scanning and Owner-controlled consent. It extends, not replaces, the convergence invariants. UAR-02A/B and UAR-03A/B/C are required child slices; GA01-GA14 augment U01-U15. No runtime behavior changed.
+
 ## Decision and scope
 Owner decided to remove independent DIRECT chat and converge online chat on existing AgentRuntime, then explicitly approved UAR-00 documentation and roadmap integration. This does not freeze all AOS-2 proposals. [ADR-001](AOS_2_SINGLE_SERVER_OWNED_AGENT_ARCHITECTURE_PROPOSED.md) and [ADR-002](AOS_2_AUTH_AGENT_CORE_BOUNDARY_AND_TEST_PLAN_PROPOSED.md) retain historical evidence. Preserve current Agent definitions/versioning, Task APIs, offline Client and stored data. Exact default Agent ID, policy representation and definition cardinality remain proposed. One runtime implementation does not mean one global session or execution. No new framework, store, container or microservice. [Development authority](../checkpoints/current/PS_COMPLETE_V1_DEVELOPMENT_AUTHORITY_20261125.md) applies; no push/merge/deploy/live migration/external provider calls/ENFORCED activation.
 
@@ -59,6 +61,8 @@ Gateway owns trusted Identity and transport; Application/Workflow owns admission
 | UAR-01 | Default selection, admission, taskless lifecycle, lease/renewal/release | U01-U04,U10-U11; PS-01 R03 |
 | UAR-02 | Temporal/history/Memory/Skill/assets via Agent adapters | U06-U07,U14; PS-03 R06 |
 | UAR-03 | Capability policy, typed result, invocation/replay/HITL | U05,U08; PS-04 R04 |
+| UAR-02A/B | Goal CRUD/evidence/context; User/Session restrictions | ADR-004 GA01-GA04, GA07 |
+| UAR-03A/B/C | Advisory scanner; three-mode HITL; durable consent/replay | ADR-004 GA05-GA14 |
 | UAR-04 | Receipt/claim/output/SSE with ENFORCED OFF | U09-U11, signed SQL/HTTP; PS-05 R05, PS-02 R02 |
 | UAR-05 | Route online chat only to Agent; no fallback | U01-U05,U09,U12-U14; parity gates 01..04 |
 | UAR-06 | Client wire/UI, offline unchanged | U12; PS-06 R01 |

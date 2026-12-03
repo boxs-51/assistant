@@ -12,6 +12,8 @@
 | Evidence level | Read-only repository/source and owner-document inspection; no integration E2E or owner signatures |
 | Documentation home | [Subsystem dossiers](systems/README.md), [repository-wide index](../PROJECT_DOCUMENTATION_INDEX.md) |
 
+**2026-12-03 effectivity overlay:** [ADR-003](AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) and [ADR-004](AOS_2_GOAL_RISK_HITL_V2.md) record the Owner-approved online convergence and Goal/Risk/HITL V2 design extensions. GoalService owns durable session objectives, Context projects them; advisory Scanner reports only, HITL owns consent, CapabilityRuntime retains authority. Historic Atlas remains proposed, not frozen; no runtime ownership transfer or release implied.
+
 ## 1. Architecture decision and scope
 
 AOS-2's product objective is **one server-controlled Agent reasoning loop** for conversational and task execution. It is not a proposal to combine all services, use a single global session, introduce a new storage system, or delete existing compatibility APIs. The Auth/Core split is a **logical, independently testable boundary within the server**; the client remains a secure physical tool/UI/HITL host. Capability authorization, AE durable state, Context/Memory, CAS assets, Skill publication, quota and Provider calls remain distinct owners.

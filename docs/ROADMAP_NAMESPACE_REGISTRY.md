@@ -14,7 +14,7 @@ This document prevents phase-name collisions across independent roadmap tracks. 
 
 | Namespace | Canonical track | Reserved identifiers | Primary authority |
 |---|---|---|---|
-| `UAR-*` | AOS-2 online Unified Agent Runtime convergence under PS-COMPLETE-V1 | `UAR-00` through `UAR-08` | [AOS-2-UAR-ADR-003](agent_platform/AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) — direction approved, detailed design proposed; no activation of reserved tracks |
+| `UAR-*` | AOS-2 online Unified Agent Runtime convergence under PS-COMPLETE-V1 | `UAR-00` through `UAR-08`; children `UAR-02A/B`, `UAR-03A/B/C` (see [ADR-004](agent_platform/AOS_2_GOAL_RISK_HITL_V2.md)) | [AOS-2-UAR-ADR-003](agent_platform/AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) — direction approved, detailed design proposed; no activation of reserved tracks |
 | `AE-R*` | Agent Execution / Continuation / Branching | `AE-R0` through `AE-R14+` | `docs/AGENT_EXECUTION_CONTINUATION_BRANCHING_ROADMAP_V2.md` |
 | `TV1-T*` | Tools V1 / Metadata / consumer convergence | `TV1-T0` through current/future `TV1-T*` phases | `tools/v1/**` plans and active Tools checkpoint issues |
 | `CAS-F*` | Central Asset Storage | `CAS-F0` through `CAS-F8+` | Central Asset Storage checkpoint/contracts |

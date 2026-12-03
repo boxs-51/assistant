@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Document ID | DOC-INDEX-001 |
-| Version / snapshot | 1.9 / 2026-12-03 (UAR convergence navigation; historical custody preserved) |
+| Version / snapshot | 1.10 / 2026-12-03 (ADR-004 Goal/Risk/HITL navigation; historical custody preserved) |
 | Status | **Documentation navigation only** — not an authority override |
 | Source | Current personal source custody: 300ce84f875976ffa8c1528858efe01e08159f06; earlier main audit 858004fa is historical, not release evidence. |
 | Scope | Project-wide document routing, status classification and archival decisions |
@@ -13,6 +13,8 @@
 [Roadmap](checkpoints/current/PS_COMPLETE_V1_ROADMAP_20261124.md) | [PS-00 custody](checkpoints/current/PS_COMPLETE_V1_PS00_BASELINE_20261124.md) | [work ledger](../CHECK_POINT_ACTION.md). Prior R14 evidence remains historical.
 
 **Active architecture overlay:** [AOS-2 UAR ADR-003](agent_platform/AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) | [UAR-00 checkpoint](checkpoints/current/AOS2_UAR_ARCHITECTURE_REVIEW_20261203.md). Owner approved eliminating independent online DIRECT runtime; detailed design remains proposed. UAR-01 next; original AOS-2 documents and PS goals retained.
+
+**Approved design extension:** [ADR-004 Goal / Risk / HITL V2](agent_platform/AOS_2_GOAL_RISK_HITL_V2.md) | [checkpoint](checkpoints/current/AOS2_ADR004_GOAL_RISK_HITL_20261203.md). UAR-02A/B and UAR-03A/B/C are child slices; implementation and release pending.
 
 ## How to choose the right document
 
