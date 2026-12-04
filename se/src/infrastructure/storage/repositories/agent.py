@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Mapping
 
 from sqlalchemy import and_, case, func, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
@@ -73,6 +73,14 @@ def _require_lease_generation(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError("lease_generation must be a positive integer")
     return value
+
+
+class LeaseAuthorityConflictError(RuntimeError):
+    """An atomic durable execution lease authority predicate lost a race."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(f"{code}: {message}")
 
 
 class AgentRepository(BaseRepository):
@@ -1102,7 +1110,58 @@ class AgentRepository(BaseRepository):
         )
         return result.scalar_one_or_none() is not None
 
-    async def save_execution(self, values: Dict[str, Any]):
+    @staticmethod
+    def _fresh_marker(state):
+        return isinstance(state, Mapping) and "_uar_fresh_lease" in state
+
+    @staticmethod
+    def _fresh_conflict(message):
+        raise LeaseAuthorityConflictError("FRESH_LEASE_FENCE_REQUIRED", message)
+
+    async def _guard_execution_write(self, execution_id, fresh_lease=None):
+        """Lock the actual durable parent; no ambient or caller-metadata authority."""
+        row = await self.lock_execution_mutation(execution_id)
+        marked = row is not None and self._fresh_marker(row.context_state)
+        if fresh_lease is None:
+            if marked:
+                self._fresh_conflict("Raw writer requires the owning fresh lease.")
+            return row
+        if set(fresh_lease) != {"owner_instance_id", "lease_generation"}:
+            self._fresh_conflict("Invalid fresh fence.")
+        owner = _require_lease_owner(fresh_lease["owner_instance_id"])
+        generation = _require_lease_generation(fresh_lease["lease_generation"])
+        expiry = getattr(row, "lease_expires_at", None)
+        if expiry is not None and expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        if (not marked or row.state != "RUNNING" or row.task_id is not None
+                or row.branch_id is not None or row.parent_execution_id is not None
+                or generation != 1 or row.lease_generation != generation
+                or row.owner_instance_id != owner
+                or row.context_state["_uar_fresh_lease"] != dict(fresh_lease)
+                or expiry is None or expiry <= datetime.now(timezone.utc)):
+            self._fresh_conflict("Raw writer lost fresh lease authority.")
+        return row
+
+    async def save_execution(self, values: Dict[str, Any], *, fresh_lease=None):
+        state = values.get("context_state")
+        if fresh_lease is None:
+            if self._fresh_marker(state):
+                self._fresh_conflict("Fresh provenance is server-owned.")
+        elif (not self._fresh_marker(state) or state["_uar_fresh_lease"] != dict(fresh_lease)
+                or set(fresh_lease) != {"owner_instance_id", "lease_generation"}
+                or not fresh_lease.get("owner_instance_id")
+                or type(fresh_lease.get("lease_generation")) is not int
+                or fresh_lease["lease_generation"] != 1
+                or values.get("owner_instance_id") != fresh_lease["owner_instance_id"]
+                or values.get("lease_generation") != 1
+                or values.get("state") != "RUNNING" or values.get("revision") != 1
+                or any(values.get(k) is not None for k in (
+                    "task_id", "branch_id", "parent_execution_id", "retry_of_execution_id",
+                    "base_execution_id", "base_checkpoint_id", "current_checkpoint_id"))
+                or not isinstance(values.get("lease_expires_at"), datetime)
+                or _require_lease_utc_datetime(values["lease_expires_at"], field="lease_expires_at")
+                    <= datetime.now(timezone.utc)):
+            self._fresh_conflict("Invalid initial fresh execution authority.")
         record = AgentExecutionRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -1613,6 +1672,8 @@ class AgentRepository(BaseRepository):
                 AgentExecutionRecord.id == execution_id,
                 AgentExecutionRecord.revision == 1,
                 AgentExecutionRecord.state == "RUNNING",
+                AgentExecutionRecord.owner_instance_id.is_(None),
+                AgentExecutionRecord.lease_expires_at.is_(None),
                 AgentExecutionRecord.current_checkpoint_id.is_(None),
                 AgentExecutionRecord.task_id == task_id,
                 AgentExecutionRecord.branch_id == branch_id,
@@ -1651,6 +1712,8 @@ class AgentRepository(BaseRepository):
                 AgentExecutionRecord.id == execution_id,
                 AgentExecutionRecord.revision == 1,
                 AgentExecutionRecord.state == "RUNNING",
+                AgentExecutionRecord.owner_instance_id.is_(None),
+                AgentExecutionRecord.lease_expires_at.is_(None),
                 AgentExecutionRecord.current_checkpoint_id.is_(None),
                 AgentExecutionRecord.task_id == task_id,
                 AgentExecutionRecord.branch_id == branch_id,
@@ -1688,6 +1751,8 @@ class AgentRepository(BaseRepository):
                 AgentExecutionRecord.id == execution_id,
                 AgentExecutionRecord.revision == 1,
                 AgentExecutionRecord.state == "RUNNING",
+                AgentExecutionRecord.owner_instance_id.is_(None),
+                AgentExecutionRecord.lease_expires_at.is_(None),
                 AgentExecutionRecord.current_checkpoint_id.is_(None),
                 AgentExecutionRecord.task_id == task_id,
                 AgentExecutionRecord.branch_id == branch_id,
@@ -1725,6 +1790,8 @@ class AgentRepository(BaseRepository):
                 AgentExecutionRecord.id == execution_id,
                 AgentExecutionRecord.revision == 1,
                 AgentExecutionRecord.state == "RUNNING",
+                AgentExecutionRecord.owner_instance_id.is_(None),
+                AgentExecutionRecord.lease_expires_at.is_(None),
                 AgentExecutionRecord.current_checkpoint_id.is_(None),
                 AgentExecutionRecord.task_id == task_id,
                 AgentExecutionRecord.branch_id == branch_id,
@@ -1766,6 +1833,8 @@ class AgentRepository(BaseRepository):
                 AgentExecutionRecord.id == execution_id,
                 AgentExecutionRecord.revision == 1,
                 AgentExecutionRecord.state == "RUNNING",
+                AgentExecutionRecord.owner_instance_id.is_(None),
+                AgentExecutionRecord.lease_expires_at.is_(None),
                 AgentExecutionRecord.current_checkpoint_id.is_(None),
                 AgentExecutionRecord.task_id == task_id,
                 AgentExecutionRecord.branch_id == branch_id,
@@ -1828,7 +1897,8 @@ class AgentRepository(BaseRepository):
         )
         return result.scalar_one_or_none()
 
-    async def save_iteration(self, values: Dict[str, Any]):
+    async def save_iteration(self, values: Dict[str, Any], *, fresh_lease=None):
+        await self._guard_execution_write(values["execution_id"], fresh_lease)
         record = AgentIterationRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -1842,13 +1912,25 @@ class AgentRepository(BaseRepository):
         )
         return list(result.scalars().all())
 
-    async def save_tool_call(self, values: Dict[str, Any]):
+    async def save_tool_call(self, values: Dict[str, Any], *, fresh_lease=None):
+        await self._guard_execution_write(values["execution_id"], fresh_lease)
+        iteration = await self.get_iteration(values["iteration_id"])
+        if (iteration is None and fresh_lease is not None) or (
+            iteration is not None and iteration.execution_id != values["execution_id"]
+        ):
+            self._fresh_conflict("Tool projection parent does not match execution.")
         record = AgentToolCallRecord(**values)
         self.session.add(record)
         await self.session.flush()
         return record
 
-    async def save_tool_result(self, values: Dict[str, Any]):
+    async def save_tool_result(self, values: Dict[str, Any], *, fresh_lease=None):
+        await self._guard_execution_write(values["execution_id"], fresh_lease)
+        iteration = await self.get_iteration(values["iteration_id"])
+        if (iteration is None and fresh_lease is not None) or (
+            iteration is not None and iteration.execution_id != values["execution_id"]
+        ):
+            self._fresh_conflict("Tool projection parent does not match execution.")
         record = AgentToolResultRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -1876,10 +1958,14 @@ class AgentRepository(BaseRepository):
         execution_id: str,
         tool_call_id: str,
         values: Dict[str, Any],
+        *, fresh_lease=None,
     ):
         record = await self.get_tool_result(execution_id, tool_call_id)
         if record is None:
             return None
+        await self._guard_execution_write(record.execution_id, fresh_lease)
+        if any(k in values and values[k] != getattr(record, k) for k in ("id", "execution_id", "iteration_id", "invocation_id", "tool_call_id", "capability_id")):
+            self._fresh_conflict("Projection identity is immutable.")
         for key, value in values.items():
             setattr(record, key, value)
         await self.session.flush()
@@ -1894,10 +1980,13 @@ class AgentRepository(BaseRepository):
         )
         return result.scalar_one_or_none()
 
-    async def update_iteration(self, iteration_id: str, values: Dict[str, Any]):
+    async def update_iteration(self, iteration_id: str, values: Dict[str, Any], *, fresh_lease=None):
         record = await self.get_iteration(iteration_id)
         if record is None:
             return None
+        await self._guard_execution_write(record.execution_id, fresh_lease)
+        if any(k in values and values[k] != getattr(record, k) for k in ("id", "execution_id", "iteration")):
+            self._fresh_conflict("Projection identity is immutable.")
         for key, value in values.items():
             setattr(record, key, value)
         await self.session.flush()
@@ -1906,19 +1995,32 @@ class AgentRepository(BaseRepository):
     async def get_tool_call_by_id(self, tool_call_id: str):
         return await self.session.get(AgentToolCallRecord, tool_call_id)
 
-    async def update_tool_call(self, tool_call_id: str, values: Dict[str, Any]):
+    async def update_tool_call(self, tool_call_id: str, values: Dict[str, Any], *, fresh_lease=None):
         record = await self.get_tool_call_by_id(tool_call_id)
         if record is None:
             return None
+        await self._guard_execution_write(record.execution_id, fresh_lease)
+        if any(k in values and values[k] != getattr(record, k) for k in ("id", "execution_id", "iteration_id", "invocation_id", "tool_call_id", "capability_id")):
+            self._fresh_conflict("Projection identity is immutable.")
         for key, value in values.items():
             setattr(record, key, value)
         await self.session.flush()
         return record
 
-    async def update_execution(self, execution_id: str, values: Dict[str, Any]):
-        record = await self.get_execution(execution_id)
+    async def update_execution(self, execution_id: str, values: Dict[str, Any], *, fresh_lease=None):
+        record = await self._guard_execution_write(execution_id, fresh_lease)
         if record is None:
             return None
+        if fresh_lease is None and self._fresh_marker(values.get("context_state")):
+            self._fresh_conflict("Fresh provenance is server-owned.")
+        if fresh_lease is not None:
+            if set(values) - {"context_state", "transcript", "inference_request", "inference_response"}:
+                self._fresh_conflict("Fresh checkpoint cannot change lifecycle authority.")
+            if "context_state" in values and (
+                not self._fresh_marker(values["context_state"])
+                or values["context_state"]["_uar_fresh_lease"] != dict(fresh_lease)
+            ):
+                self._fresh_conflict("Fresh provenance cannot be replaced.")
         for key, value in values.items():
             setattr(record, key, value)
         await self.session.flush()
@@ -1938,8 +2040,30 @@ class AgentRepository(BaseRepository):
         execution_id: str,
         expected_revision: int,
         values: Dict[str, Any],
+        *, fresh_lease=None,
     ):
         """Atomically mutate one execution when its revision still matches."""
+        row = await self._guard_execution_write(execution_id, fresh_lease)
+        if fresh_lease is None and self._fresh_marker(values.get("context_state")):
+            self._fresh_conflict("Fresh provenance is server-owned.")
+        if fresh_lease is not None:
+            allowed = {"state", "wait_reason", "wait_expires_at", "result", "error",
+                       "completed_at", "remaining_active_budget_seconds", "owner_instance_id",
+                       "lease_expires_at", "current_checkpoint_id", "bound_connection_id", "bound_client_id"}
+            if (set(values) - allowed or values.get("state") not in {
+                "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "WAITING"
+            } or values.get("owner_instance_id") is not None
+                or values.get("lease_expires_at") is not None):
+                self._fresh_conflict("Fresh lifecycle mutation has invalid fields.")
+            if values["state"] == "WAITING":
+                checkpoint = await self.get_execution_checkpoint(values.get("current_checkpoint_id"))
+                if (checkpoint is None or checkpoint.execution_id != execution_id
+                        or checkpoint.execution_revision != expected_revision + 1
+                        or checkpoint.wait_reason != values.get("wait_reason")):
+                    self._fresh_conflict("Fresh WAITING requires staged normalized checkpoint.")
+            elif "current_checkpoint_id" in values or values.get("wait_reason") is not None:
+                self._fresh_conflict("Fresh terminal transition cannot install a wait.")
+            values = {**values, "owner_instance_id": None, "lease_expires_at": None}
         next_values = dict(values)
         next_values["revision"] = expected_revision + 1
         result = await self.session.execute(
@@ -1965,6 +2089,13 @@ class AgentRepository(BaseRepository):
     ):
         """CAS one normalized WAITING execution using the full R7 fence."""
 
+        row = await self.lock_execution_mutation(execution_id)
+        if row is None or self._fresh_marker(row.context_state):
+            # Renewable continuation must use a dedicated claim/handoff;
+            # never silently convert it to an unowned R7 RUNNING attempt.
+            return None
+        if self._fresh_marker(values.get("context_state")):
+            self._fresh_conflict("Fresh provenance is server-owned.")
         next_values = dict(values)
         next_values["revision"] = expected_revision + 1
         result = await self.session.execute(
@@ -2457,7 +2588,8 @@ class AgentRepository(BaseRepository):
         )
         return existing
 
-    async def save_execution_checkpoint(self, values: Dict[str, Any]):
+    async def save_execution_checkpoint(self, values: Dict[str, Any], *, fresh_lease=None):
+        await self._guard_execution_write(values["execution_id"], fresh_lease)
         record = AgentExecutionCheckpointRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -2584,7 +2716,11 @@ class AgentRepository(BaseRepository):
     async def save_checkpoint_pending_invocation(
         self,
         values: Dict[str, Any],
+        *, fresh_lease=None,
     ):
+        checkpoint = await self.get_execution_checkpoint(values["checkpoint_id"])
+        if checkpoint is not None:
+            await self._guard_execution_write(checkpoint.execution_id, fresh_lease)
         record = AgentCheckpointPendingInvocationRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -2593,6 +2729,7 @@ class AgentRepository(BaseRepository):
     async def save_checkpoint_pending_invocations(
         self,
         values: List[Dict[str, Any]],
+        *, fresh_lease=None,
     ) -> None:
         """Persist one checkpoint's frozen pending rows as one DB batch.
 
@@ -2603,6 +2740,10 @@ class AgentRepository(BaseRepository):
         """
         if not values:
             return
+        for checkpoint_id in {item["checkpoint_id"] for item in values}:
+            checkpoint = await self.get_execution_checkpoint(checkpoint_id)
+            if checkpoint is not None:
+                await self._guard_execution_write(checkpoint.execution_id, fresh_lease)
         await self.session.execute(
             insert(AgentCheckpointPendingInvocationRecord),
             [dict(item) for item in values],

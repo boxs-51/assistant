@@ -1,5 +1,5 @@
 # PS-COMPLETE-V1: Personal AI Server roadmap
-Version 1.7 | 2026-12-03 (+07) | DEVELOPMENT / SINGLE DEVELOPER / RELEASE HOLD
+Version 1.8 | 2026-12-04 (+07) | DEVELOPMENT / SINGLE DEVELOPER / RELEASE HOLD
 Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
 [Owner goal](PROJECT_PERSONAL_SERVER_FIRST_20261119.md) | [PS-00 baseline](PS_COMPLETE_V1_PS00_BASELINE_20261124.md)
 
@@ -13,7 +13,7 @@ Owner approved eliminating independent online DIRECT runtime. [UAR ADR-003](../.
 | UAR-01A selection / admission | PS-01 R03 | 9 RED→GREEN; 114 confirmed PASS across completed runs; opt-in default OFF |
 | UAR-01B durable execution lease / heartbeat | PS-01 R03 | PARTIAL; [01B1 scoped PASS](AOS2_UAR01B1_FRESH_LEASE_FOUNDATION_20261203.md); runtime activation HOLD |
 | UAR-01B2 runtime integration | PS-01 R03 | [Scoped PASS](AOS2_UAR01B2_RUNTIME_LEASE_INTEGRATION_20261203.md); 14 new + 54 core regression PASS; activation HOLD |
-| UAR-01B3 persistence / WAITING / Task | PS-01 R03 | [PARTIAL; scoped verified](AOS2_UAR01B3_PERSISTENCE_FENCING_20261203.md); 19 new + 68 core regression PASS; raw writers / continuation / renewable Task parity NEXT |
+| UAR-01B3 persistence / WAITING / Task | PS-01 R03 | [PARTIAL; scoped verified](AOS2_UAR01B3_PERSISTENCE_FENCING_20261203.md); 19 new + 68 core regression PASS at B3 base; [raw writer slice](AOS2_UAR01B3_RAW_WRITER_AUTHORITY_20261204.md) 11 RED→GREEN; positive continuation / renewable Task / expanded regression NEXT |
 | UAR-01B4-B5 dispatch and recovery | PS-01 R03 | Pending B3 parity; activation HOLD |
 | UAR-02 Context / Memory | PS-03 R06 | Pending |
 | UAR-02A Goal System | PS-03 R06, PS-05 R05 | Pending; durable CRUD/evidence/context |

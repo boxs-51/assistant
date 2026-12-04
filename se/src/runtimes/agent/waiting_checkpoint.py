@@ -162,6 +162,7 @@ async def stage_waiting_checkpoint(
     transition_values: dict[str, Any],
     checkpoint_values: dict[str, Any],
     pending_invocations: Sequence[dict[str, Any]],
+    fresh_lease: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Stage checkpoint + R6 snapshots before the AgentExecution CAS.
 
@@ -351,8 +352,9 @@ async def stage_waiting_checkpoint(
             "Checkpoint origin_client_id differs from pending invocation owner."
         )
 
-    await uow.agents.save_execution_checkpoint(checkpoint)
-    await uow.agents.save_checkpoint_pending_invocations(frozen_rows)
+    lease_kwargs = {"fresh_lease": fresh_lease} if fresh_lease is not None else {}
+    await uow.agents.save_execution_checkpoint(checkpoint, **lease_kwargs)
+    await uow.agents.save_checkpoint_pending_invocations(frozen_rows, **lease_kwargs)
 
     execution_values = dict(transition_values)
     execution_values["current_checkpoint_id"] = checkpoint_id
