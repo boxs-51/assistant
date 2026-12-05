@@ -217,7 +217,11 @@ def _utc_now() -> datetime:
 async def _retry_source_context_state_in_uow(uow, execution) -> dict[str, Any]:
     state = getattr(execution, "context_state", None)
     if isinstance(state, Mapping):
-        return dict(state)
+        seed = dict(state)
+        if "_uar_fresh_lease" in seed:
+            await uow.agents.require_released_task_source(execution)
+            seed.pop("_uar_fresh_lease")
+        return seed
     receipt = await uow.agents.get_task_fork_admission_by_execution(
         execution.id
     )
@@ -321,6 +325,20 @@ async def _load_aggregate_source_executions_in_uow(
                 "AGGREGATE_PROVENANCE_CHANGED",
                 "Aggregate source execution/result differs from immutable "
                 "admission provenance.",
+            )
+        state = getattr(execution, "context_state", None)
+        proof = execution_snapshot.get("source_context_fingerprint")
+        if isinstance(state, Mapping) and "_uar_fresh_lease" in state:
+            await uow.agents.require_released_task_source(execution)
+            if proof != aggregate_fingerprint(dict(state)):
+                raise AggregateControlError(
+                    "AGGREGATE_PROVENANCE_CHANGED",
+                    "Marked aggregate source context differs from admission provenance.",
+                )
+        elif proof is not None:
+            raise AggregateControlError(
+                "AGGREGATE_PROVENANCE_CHANGED",
+                "Marked aggregate source context is missing.",
             )
         ordered.append(execution)
     return tuple(ordered)
@@ -1672,6 +1690,13 @@ class DurableAgentStore:
                     "RETRY_ACTIVATION_CONTEXT_CONFLICT",
                     "Retry Execution/context no longer matches committed admission.",
                 )
+            if "_uar_fresh_lease" in (source.context_state or {}):
+                expected_seed = await _retry_source_context_state_in_uow(uow, source)
+                if retry_value_fingerprint(dict(execution.context_state or {})) != retry_value_fingerprint(expected_seed):
+                    raise RetryControlError(
+                        "RETRY_ACTIVATION_CONTEXT_CONFLICT",
+                        "Marked retry source seed changed before activation.",
+                    )
             activated = await uow.agents.compare_and_set_retry_activation(
                 bootstrap.execution_id,
                 task_id=bootstrap.task_id,

@@ -248,6 +248,7 @@ async def _seed_source(
     fork_request_id="fork-request-1",
     task_waiting=False,
     delegated_source=False,
+    renewable_source=False,
 ):
     session_id = f"session-{task_id}"
     source_execution_id = f"exec-{task_id}"
@@ -292,6 +293,7 @@ async def _seed_source(
             "context_state": _runtime_context_state(task_id),
             "started_at": datetime.now(timezone.utc),
         },
+        **({"lease_owner_instance_id": "source-worker", "lease_seconds": 120} if renewable_source else {}),
     )
 
     if delegated_source:
@@ -349,6 +351,7 @@ async def _seed_source(
             "metadata_json": {"phase": "r8-d"},
         },
         pending_invocations=(),
+        **({"renewable_lease": root.lease} if renewable_source else {}),
     ) == 2
 
     if delegated_source:

@@ -1383,6 +1383,43 @@ class AgentRepository(BaseRepository):
         return {**lease.fence(), "lease_expires_at": now + timedelta(seconds=lease_seconds),
                 "context_state": {**(row.context_state or {}), "_uar_fresh_lease": lease.marker()}}
 
+    async def require_released_task_source(self, row):
+        """Validate durable source authority before deriving a new admission seed.
+
+        Caller owns existing admission transaction and source lineage checks.
+        Source may no longer be branch head; never acquire or transfer its lease.
+        """
+        if not self._marked_task_lease(row):
+            self._fresh_conflict("Marked Task source required.")
+        marker = row.context_state["_uar_fresh_lease"]
+        try:
+            lease = RenewableTaskLease(**marker)
+        except (TypeError, ValueError):
+            self._fresh_conflict("Invalid released Task source marker.")
+        if (marker != lease.marker() or not lease.matches_execution(row)
+                or row.task_id != lease.task_id or row.branch_id != lease.branch_id
+                or row.lease_generation != lease.lease_generation
+                or row.state not in {"WAITING", "COMPLETED", "FAILED", "TIMEOUT", "CANCELLED"}
+                or row.owner_instance_id is not None or row.lease_expires_at is not None):
+            self._fresh_conflict("Released Task source provenance changed.")
+        task = await self.get_task(lease.task_id)
+        budget = await self.get_task_budget(lease.task_id)
+        branch = await self.get_task_branch(lease.branch_id)
+        if (task is None or task.session_id != row.session_id
+                or (not lease.delegated and task.assigned_agent_id != row.agent_id)
+                or budget is None or budget.incarnation_generation != lease.task_budget_incarnation_generation
+                or branch is None or branch.task_id != lease.task_id
+                or branch.parent_branch_id != lease.parent_branch_id):
+            self._fresh_conflict("Released Task source scope changed.")
+        for kind, key in (("NEW_EXECUTION", row.id), ("BRANCH", lease.branch_id),
+                          ("RELEASE_EXECUTION", f"{row.id}:{row.revision}")):
+            if await self.get_task_budget_reservation(lease.task_id, kind, key,
+                    expected_incarnation_generation=lease.task_budget_incarnation_generation) is None:
+                self._fresh_conflict("Released Task source reservation missing.")
+        if lease.activation_kind != "ROOT":
+            await self._require_descendant_lease_admission(row, lease, task, branch)
+        return lease
+
     async def lock_renewable_task_execution_lease(self, execution_id, *, owner_instance_id, lease_generation):
         """Task -> budget -> branch -> execution lock order; recheck scope after lock."""
         row = await self.get_execution(execution_id)

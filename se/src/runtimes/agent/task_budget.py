@@ -2269,9 +2269,16 @@ class TaskBudgetService:
                             source_executions, result_fingerprints
                         )
                     ]
+                    for source, proof in zip(source_executions, execution_snapshots):
+                        if "_uar_fresh_lease" in (source.context_state or {}):
+                            await uow.agents.require_released_task_source(source)
+                            proof["source_context_fingerprint"] = aggregate_fingerprint(
+                                dict(source.context_state))
                     target_context_state = dict(
                         target_execution.context_state or {}
                     )
+                    # Only the validated durable source is copied, never caller authority.
+                    target_context_state.pop("_uar_fresh_lease", None)
                     if "limits" not in target_context_state:
                         fork_receipt = (
                             await uow.agents
@@ -2664,6 +2671,10 @@ class TaskBudgetService:
 
                     source = snapshot.execution
                     delegated = snapshot.delegated
+                    retry_context_state = dict(snapshot.runtime_context_state)
+                    if "_uar_fresh_lease" in (source.context_state or {}):
+                        await uow.agents.require_released_task_source(source)
+                        retry_context_state.pop("_uar_fresh_lease")
                     retry_base_checkpoint_id = (
                         plan.source_checkpoint_id
                         if plan.source_checkpoint_id is not None
@@ -2701,9 +2712,7 @@ class TaskBudgetService:
                                 # committed admission outputs.  Copy the
                                 # terminal source seed instead of consulting
                                 # process memory after commit/restart.
-                                "context_state": dict(
-                                    snapshot.runtime_context_state
-                                ),
+                                "context_state": retry_context_state,
                                 "transcript": (
                                     [
                                         item.model_dump(mode="json")
@@ -3050,6 +3059,8 @@ class TaskBudgetService:
 
                     source = snapshot.execution
                     delegated = snapshot.delegated
+                    if "_uar_fresh_lease" in (source.context_state or {}):
+                        await uow.agents.require_released_task_source(source)
 
                     normalized_execution_values = (
                         _normalize_execution_store_values(

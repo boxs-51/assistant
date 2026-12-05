@@ -73,6 +73,7 @@ async def _seed_failed_source(
     provisional_tool_call_id: str | None = None,
     pending_checkpoint_invocation: bool = False,
     remote_outcome_state: str = "TERMINAL_COMMITTED",
+    renewable_source=False,
 ):
     session_id = f"session-{task_id}"
     execution_id = f"exec-{task_id}"
@@ -108,6 +109,7 @@ async def _seed_failed_source(
             "context_state": _runtime_context_state(task_id),
             "started_at": datetime.now(timezone.utc),
         },
+        **({"lease_owner_instance_id": "source-worker", "lease_seconds": 120} if renewable_source else {}),
     )
     assert await service.finish_task_scoped_execution(
         task_id,
@@ -120,6 +122,7 @@ async def _seed_failed_source(
             "completed_at": datetime.now(timezone.utc),
         },
         delegated=False,
+        **({"renewable_lease": root.lease} if renewable_source else {}),
     ) == 2
     if source_checkpoint_id is not None:
         checkpoint_transcript = [
