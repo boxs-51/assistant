@@ -45,8 +45,6 @@ class RenewableTaskLease:
                     or (self.activation_kind == "FORK"
                         and (not self.base_checkpoint_id or not self.parent_branch_id))):
                 raise ValueError("Invalid fork/aggregate lease lineage.")
-            if self.lease_generation != 1:
-                raise ValueError("Descendant lease generation must be one.")
         else:
             raise ValueError("Unknown Task lease activation kind.")
 

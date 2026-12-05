@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import math
 from typing import Any, Dict, List, Optional, Mapping
@@ -1426,7 +1427,7 @@ class AgentRepository(BaseRepository):
         if row.state == "RUNNING":
             if row.owner_instance_id != lease.owner_instance_id or row.lease_expires_at is None:
                 self._fresh_conflict("Retry replay owner identity changed.")
-        elif row.state in {"COMPLETED", "FAILED", "TIMEOUT", "CANCELLED"}:
+        elif row.state in {"WAITING", "COMPLETED", "FAILED", "TIMEOUT", "CANCELLED"}:
             await self.require_released_task_source(row)
         else:
             self._fresh_conflict("Invalid marked Retry replay lifecycle.")
@@ -1514,12 +1515,13 @@ class AgentRepository(BaseRepository):
         })
         return updated
 
-    async def resume_renewable_root_execution(self, execution_id, source_revision, checkpoint_id,
+    async def resume_renewable_task_execution(self, execution_id, source_revision, checkpoint_id,
                                               values, *, previous, lease, lease_seconds,
                                               claim_id, claim_revision):
         """R7 transaction primitive after claim validation and capacity staging."""
         row, budget = await self.lock_renewable_task_finish(execution_id, previous)
-        if (previous.activation_kind != "ROOT" or lease.activation_kind != "ROOT"
+        if (lease != replace(previous, owner_instance_id=lease.owner_instance_id,
+                             lease_generation=previous.lease_generation + 1)
                 or row.state != "WAITING" or row.revision != source_revision
                 or row.current_checkpoint_id != checkpoint_id or row.wait_reason != "CONNECTION"
                 or row.owner_instance_id is not None or row.lease_expires_at is not None
@@ -1527,6 +1529,7 @@ class AgentRepository(BaseRepository):
                 or lease.task_budget_incarnation_generation != previous.task_budget_incarnation_generation
                 or lease.lease_generation != previous.lease_generation + 1
                 or budget.state != "OPEN" or budget.active_executions <= 0
+                or (lease.delegated and budget.active_parallel_agents <= 0)
                 or isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float))
                 or not math.isfinite(lease_seconds) or lease_seconds <= 0):
             self._fresh_conflict("Renewable resume source or capacity changed.")
@@ -1545,10 +1548,10 @@ class AgentRepository(BaseRepository):
         checkpoint = await self.get_execution_checkpoint(checkpoint_id)
         if (task is None or task.status not in {"RUNNING", "WAITING"}
                 or task.created_by != claim.user_id or task.session_id != row.session_id
-                or task.assigned_agent_id != row.agent_id
+                or (not lease.delegated and task.assigned_agent_id != row.agent_id)
                 or branch is None or branch.task_id != lease.task_id
                 or branch.current_execution_id != row.id or branch.resolution_state != "OPEN"
-                or branch.parent_branch_id is not None
+                or branch.parent_branch_id != lease.parent_branch_id
                 or checkpoint is None or checkpoint.execution_id != row.id
                 or checkpoint.execution_revision != source_revision
                 or checkpoint.task_id != row.task_id or checkpoint.branch_id != row.branch_id
@@ -1563,6 +1566,7 @@ class AgentRepository(BaseRepository):
                 expiry = expiry.replace(tzinfo=timezone.utc)
             if expiry <= now:
                 self._fresh_conflict("Renewable resume WAIT expired.")
+        await self.require_released_task_source(row)
         for kind in ("RELEASE_EXECUTION", "RESUME_EXECUTION"):
             if await self.get_task_budget_reservation(lease.task_id, kind,
                     f"{execution_id}:{source_revision}",

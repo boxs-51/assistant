@@ -425,7 +425,8 @@ async def prepare_resume_capacity_in_uow(
         "delegated": delegated,
     }
     if renewable_lease is not None:
-        if (delegated or renewable_lease.task_id != task_id
+        if (delegated != renewable_lease.delegated or renewable_lease.task_id != task_id
+                or (renewable_lease.execution_id is not None and renewable_lease.execution_id != execution_id)
                 or renewable_lease.task_budget_incarnation_generation != expected_generation
                 or not resume_claim_id):
             raise TaskBudgetConflictError("Renewable resume capacity scope changed.")
