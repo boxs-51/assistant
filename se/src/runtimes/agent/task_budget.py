@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import json
 import time
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from uuid import uuid4
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from ...domain.schemas.agent_execution import AgentExecutionLimits
+from ...domain.schemas.renewable_task_lease import RenewableTaskLease
 from ...domain.schemas.task_budget import (
     TaskBudget,
     TaskBudgetLimits,
@@ -183,6 +185,8 @@ class RootExecutionAdmission:
     branch_revision: int
     execution_id: str
     execution_revision: int
+    lease: RenewableTaskLease | None = None
+    already_admitted: bool = False
 
 
 _EXECUTION_JSON_FIELDS = frozenset({
@@ -3266,6 +3270,8 @@ class TaskBudgetService:
         execution_values: dict[str, Any],
         owner_user_id: str | None = None,
         admitted_agent: tuple[str, str, bool] | None = None,
+        lease_owner_instance_id: str | None = None,
+        lease_seconds: float | None = None,
     ) -> RootExecutionAdmission:
         """Atomically admit the one first root Branch + RUNNING execution.
 
@@ -3273,6 +3279,17 @@ class TaskBudgetService:
         It is valid only for a pristine Task that won the R5-E RUNNING Task
         transition and has no prior TaskBranch or execution history.
         """
+        renewable = lease_owner_instance_id is not None or lease_seconds is not None
+        if renewable and (
+            not isinstance(lease_owner_instance_id, str) or not lease_owner_instance_id.strip()
+            or isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float))
+            or not math.isfinite(lease_seconds) or lease_seconds <= 0
+        ):
+            raise ValueError("Renewable root admission requires a trusted owner and positive duration.")
+        if (execution_values.get("owner_instance_id") is not None
+                or execution_values.get("lease_expires_at") is not None
+                or execution_values.get("lease_generation", 0) != 0):
+            raise TaskBudgetConflictError("Execution admission cannot supply lease authority.")
         if execution_values.get("id") != execution_id:
             raise ValueError("execution_values.id must match execution_id")
         if execution_values.get("task_id") != task_id:
@@ -3317,6 +3334,10 @@ class TaskBudgetService:
             "delegated": False,
             "delegation_depth": 0,
         }
+        if renewable:
+            execution_payload["renewable_lease"] = {
+                "owner_instance_id": lease_owner_instance_id, "lease_seconds": float(lease_seconds),
+            }
         execution_fingerprint = _reservation_fingerprint(
             TaskBudgetReservationKind.NEW_EXECUTION,
             execution_id,
@@ -3332,8 +3353,9 @@ class TaskBudgetService:
         for _ in range(self._max_conflict_retries):
             try:
                 async with self._uow_factory() as uow:
-                    if owner_user_id is not None:
+                    if renewable or owner_user_id is not None:
                         await uow.agents.lock_task_gc_serialization_fence(task_id)
+                    if owner_user_id is not None:
                         task = await uow.agents.get_owned_task_for_update(task_id, owner_user_id)
                         if not owner_user_id or task is None:
                             raise PermissionError("Agent task access denied.")
@@ -3445,6 +3467,12 @@ class TaskBudgetService:
                                 "Root AgentExecution does not match the "
                                 "durable root admission."
                             )
+                        if renewable:
+                            expected_lease = RenewableTaskLease(
+                                lease_owner_instance_id, 1, task_id, branch_id, expected_generation)
+                            state = existing_execution.context_state or {}
+                            if state.get("_uar_fresh_lease") != expected_lease.marker():
+                                raise TaskBudgetConflictError("Root lease admission provenance changed.")
                         await uow.commit()
                         return RootExecutionAdmission(
                             task_id=task_id,
@@ -3454,6 +3482,7 @@ class TaskBudgetService:
                             execution_revision=int(
                                 existing_execution.revision
                             ),
+                            already_admitted=renewable,
                         )
 
                     task = await uow.agents.get_task(task_id)
@@ -3525,9 +3554,36 @@ class TaskBudgetService:
                         await uow.rollback()
                         continue
 
-                    await uow.agents.save_execution(
-                        normalized_execution_values
+                    await uow.agents.save_task_budget_reservation(
+                        {
+                            "task_id": task_id,
+                            "kind": TaskBudgetReservationKind.BRANCH.value,
+                            "reservation_key": branch_id,
+                            "payload_fingerprint": branch_fingerprint,
+                            "task_budget_incarnation_generation": expected_generation,
+                        }
                     )
+                    await uow.agents.save_task_budget_reservation(
+                        {
+                            "task_id": task_id,
+                            "kind":
+                                TaskBudgetReservationKind.NEW_EXECUTION.value,
+                            "reservation_key": execution_id,
+                            "payload_fingerprint": execution_fingerprint,
+                            "task_budget_incarnation_generation": expected_generation,
+                        }
+                    )
+                    lease = None
+                    if renewable:
+                        if (task.session_id != normalized_execution_values["session_id"]
+                                or task.assigned_agent_id != normalized_execution_values["agent_id"]):
+                            raise TaskBudgetConflictError("Task lease assignment changed.")
+                        lease = RenewableTaskLease(
+                            lease_owner_instance_id, 1, task_id, branch_id, expected_generation)
+                        await uow.agents.save_renewable_root_execution(
+                            normalized_execution_values, lease=lease, lease_seconds=lease_seconds)
+                    else:
+                        await uow.agents.save_execution(normalized_execution_values)
                     branch = await uow.agents.save_task_branch(
                         {
                             "branch_id": branch_id,
@@ -3549,25 +3605,9 @@ class TaskBudgetService:
                             "overlay_messages": [],
                         }
                     )
-                    await uow.agents.save_task_budget_reservation(
-                        {
-                            "task_id": task_id,
-                            "kind": TaskBudgetReservationKind.BRANCH.value,
-                            "reservation_key": branch_id,
-                            "payload_fingerprint": branch_fingerprint,
-                            "task_budget_incarnation_generation": expected_generation,
-                        }
-                    )
-                    await uow.agents.save_task_budget_reservation(
-                        {
-                            "task_id": task_id,
-                            "kind":
-                                TaskBudgetReservationKind.NEW_EXECUTION.value,
-                            "reservation_key": execution_id,
-                            "payload_fingerprint": execution_fingerprint,
-                            "task_budget_incarnation_generation": expected_generation,
-                        }
-                    )
+                    if lease is not None:
+                        await uow.agents.lock_renewable_task_execution_lease(
+                            execution_id, **lease.fence())
                     await uow.commit()
                     return RootExecutionAdmission(
                         task_id=task_id,
@@ -3575,6 +3615,7 @@ class TaskBudgetService:
                         branch_revision=int(branch.revision),
                         execution_id=execution_id,
                         execution_revision=1,
+                        lease=lease,
                     )
             except IntegrityError:
                 # Reservation/branch uniqueness is the durable race fence.

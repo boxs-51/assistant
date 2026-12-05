@@ -2100,6 +2100,16 @@ class DurableAgentStore:
     ) -> bool:
         """Read-only current provenance/fence check; not a dispatch transaction."""
         row = await self.load_execution(execution_id)
+        if row is not None and row.task_id is not None:
+            state = row.context_state
+            if not isinstance(state, Mapping) or "_uar_fresh_lease" not in state:
+                return False
+            async with self.uow_factory() as uow:
+                active = await uow.agents.has_active_renewable_task_execution_lease(
+                    execution_id, owner_instance_id=owner_instance_id,
+                    lease_generation=lease_generation)
+                await uow.commit()
+                return active
         try:
             self._require_fresh_lease_now(row)
         except LeaseAuthorityConflictError:
@@ -2360,6 +2370,15 @@ class DurableAgentStore:
         fence = {"owner_instance_id": owner_instance_id,
                  "lease_generation": lease_generation}
         async with self.uow_factory() as uow:
+            candidate = await uow.agents.get_execution(execution_id)
+            if candidate is not None and candidate.task_id is not None:
+                record = await uow.agents.renew_renewable_task_execution_lease(
+                    execution_id, **fence, lease_seconds=lease_seconds)
+                if record is None:
+                    raise LeaseAuthorityConflictError(
+                        "LEASE_RENEW_REJECTED", "Task lease renewal predicate did not match.")
+                await uow.commit()
+                return record
             row = await self._lock_fresh_lease_in_uow(uow, execution_id, fence)
             now = _utc_now()
             if _utc_datetime(row.lease_expires_at) <= now:

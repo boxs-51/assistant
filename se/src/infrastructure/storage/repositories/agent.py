@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import math
 from typing import Any, Dict, List, Optional, Mapping
 
 from sqlalchemy import and_, case, func, insert, or_, select, update
@@ -6,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 
+from ....domain.schemas.renewable_task_lease import RenewableTaskLease
 from ..interfaces.repository import BaseRepository
 from ..transcript_representation import (
     HARD_MAX_DELTA_DEPTH,
@@ -1162,10 +1164,51 @@ class AgentRepository(BaseRepository):
                 or _require_lease_utc_datetime(values["lease_expires_at"], field="lease_expires_at")
                     <= datetime.now(timezone.utc)):
             self._fresh_conflict("Invalid initial fresh execution authority.")
+        return await self._insert_execution(values)
+
+    async def _insert_execution(self, values):
         record = AgentExecutionRecord(**values)
         self.session.add(record)
         await self.session.flush()
         return record
+
+    @classmethod
+    def _marked_task_lease(cls, row):
+        return row is not None and row.task_id is not None and cls._fresh_marker(row.context_state)
+
+    async def save_renewable_root_execution(self, values, *, lease: RenewableTaskLease, lease_seconds: float):
+        """Internal R8 admission insert, after capacity and reservations are staged."""
+        if (not isinstance(lease, RenewableTaskLease) or lease.lease_generation != 1
+                or values.get("task_id") != lease.task_id or values.get("branch_id") != lease.branch_id
+                or values.get("state") != "RUNNING" or values.get("revision") != 1
+                or any(values.get(k) is not None for k in (
+                    "owner_instance_id", "lease_expires_at", "parent_execution_id",
+                    "retry_of_execution_id", "base_execution_id", "base_checkpoint_id",
+                    "current_checkpoint_id"))
+                or values.get("lease_generation", 0) != 0
+                or self._fresh_marker(values.get("context_state"))
+                or isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float))
+                or not math.isfinite(lease_seconds) or lease_seconds <= 0):
+            self._fresh_conflict("Invalid renewable root admission.")
+        task = await self.lock_task_gc_serialization_fence(lease.task_id)
+        budget = await self.get_task_budget_for_update(lease.task_id)
+        if (task is None or task.status != "RUNNING" or task.session_id != values.get("session_id")
+                or task.assigned_agent_id != values.get("agent_id")
+                or budget is None or budget.state != "OPEN"
+                or budget.incarnation_generation != lease.task_budget_incarnation_generation
+                or budget.active_executions <= 0 or budget.active_branches <= 0):
+            self._fresh_conflict("Root admission capacity or assignment lost.")
+        for kind, key in (("NEW_EXECUTION", values["id"]), ("BRANCH", lease.branch_id)):
+            if await self.get_task_budget_reservation(lease.task_id, kind, key,
+                    expected_incarnation_generation=lease.task_budget_incarnation_generation) is None:
+                self._fresh_conflict("Root admission reservation missing.")
+        if await self.has_execution_for_task(lease.task_id) or await self.list_task_branches(lease.task_id):
+            self._fresh_conflict("Renewable root admission requires pristine lineage.")
+        now = datetime.now(timezone.utc)
+        return await self._insert_execution({
+            **values, **lease.fence(), "lease_expires_at": now + timedelta(seconds=lease_seconds),
+            "context_state": {**(values.get("context_state") or {}), "_uar_fresh_lease": lease.marker()},
+        })
 
     async def get_execution(self, execution_id: str):
         result = await self.session.execute(
@@ -1237,6 +1280,79 @@ class AgentRepository(BaseRepository):
         )
         return row.scalar_one_or_none()
 
+    def _require_task_lease_row(self, row, owner, generation):
+        if not self._marked_task_lease(row):
+            self._fresh_conflict("Renewable Task lease is missing.")
+        marker = row.context_state["_uar_fresh_lease"]
+        try:
+            lease = RenewableTaskLease(**marker)
+        except (TypeError, ValueError):
+            self._fresh_conflict("Invalid Task lease provenance.")
+        if (lease.owner_instance_id != owner or lease.lease_generation != generation
+                or type(generation) is not int or generation != 1
+                or row.owner_instance_id != owner or row.lease_generation != generation
+                or row.task_id != lease.task_id or row.branch_id != lease.branch_id
+                or row.state != "RUNNING" or row.parent_execution_id is not None
+                or row.retry_of_execution_id is not None or row.base_execution_id is not None
+                or row.base_checkpoint_id is not None or row.lease_expires_at is None
+                or row.lease_expires_at <= datetime.now(timezone.utc)):
+            self._fresh_conflict("Renewable Task lease fence lost.")
+        return lease
+
+    async def _require_task_lease_scope(self, row, lease, task, budget, branch):
+        if (task is None or task.status != "RUNNING" or task.session_id != row.session_id
+                or task.assigned_agent_id != row.agent_id
+                or budget is None or budget.state != "OPEN"
+                or budget.incarnation_generation != lease.task_budget_incarnation_generation
+                or budget.active_executions <= 0 or budget.active_branches <= 0
+                or branch is None or branch.task_id != lease.task_id
+                or branch.resolution_state != "OPEN" or branch.current_execution_id != row.id
+                or branch.parent_branch_id is not None):
+            self._fresh_conflict("Task lease scope or capacity lost.")
+        for kind, key in (("NEW_EXECUTION", row.id), ("BRANCH", lease.branch_id)):
+            if await self.get_task_budget_reservation(lease.task_id, kind, key,
+                    expected_incarnation_generation=lease.task_budget_incarnation_generation) is None:
+                self._fresh_conflict("Task lease reservation missing.")
+
+    async def lock_renewable_task_execution_lease(self, execution_id, *, owner_instance_id, lease_generation):
+        """Task -> budget -> branch -> execution lock order; recheck scope after lock."""
+        row = await self.get_execution(execution_id)
+        lease = self._require_task_lease_row(row, owner_instance_id, lease_generation)
+        task = await self.lock_task_gc_serialization_fence(lease.task_id)
+        budget = await self.get_task_budget_for_update(lease.task_id)
+        branch = await self.get_task_branch_for_update(lease.branch_id)
+        row = await self.lock_execution_mutation(execution_id)
+        if self._require_task_lease_row(row, owner_instance_id, lease_generation) != lease:
+            self._fresh_conflict("Task lease scope changed during locking.")
+        await self._require_task_lease_scope(row, lease, task, budget, branch)
+        self._require_task_lease_row(row, owner_instance_id, lease_generation)
+        return row
+
+    async def has_active_renewable_task_execution_lease(self, execution_id, *, owner_instance_id, lease_generation):
+        """Read-only advisory check, never a dispatch transaction."""
+        try:
+            row = await self.get_execution(execution_id)
+            lease = self._require_task_lease_row(row, owner_instance_id, lease_generation)
+            await self._require_task_lease_scope(
+                row, lease, await self.get_task(lease.task_id),
+                await self.get_task_budget(lease.task_id), await self.get_task_branch(lease.branch_id))
+            self._require_task_lease_row(row, owner_instance_id, lease_generation)
+        except LeaseAuthorityConflictError:
+            return False
+        return True
+
+    async def renew_renewable_task_execution_lease(self, execution_id, *, owner_instance_id,
+                                                   lease_generation, lease_seconds):
+        if (isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float))
+                or not math.isfinite(lease_seconds) or lease_seconds <= 0):
+            raise ValueError("Task lease duration must be positive and finite.")
+        await self.lock_renewable_task_execution_lease(execution_id,
+            owner_instance_id=owner_instance_id, lease_generation=lease_generation)
+        now = datetime.now(timezone.utc)
+        return await self._renew_execution_lease(
+            execution_id, owner_instance_id=owner_instance_id, lease_generation=lease_generation,
+            now_utc=now, new_lease_expires_at=now + timedelta(seconds=lease_seconds))
+
     async def acquire_execution_lease(
         self,
         execution_id: str,
@@ -1261,6 +1377,9 @@ class AgentRepository(BaseRepository):
         if lease_expires_at <= now_utc:
             raise ValueError("lease_expires_at must be later than now_utc")
 
+        row = await self.lock_execution_mutation(execution_id)
+        if row is None or self._marked_task_lease(row):
+            return None
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
@@ -1289,8 +1408,17 @@ class AgentRepository(BaseRepository):
         now_utc: datetime,
         new_lease_expires_at: datetime,
     ):
-        """Extend an active exact-owner lease without changing its generation."""
+        """Extend a legacy lease; scoped renewable Task leases use the trusted path."""
+        row = await self.lock_execution_mutation(execution_id)
+        if row is None or self._marked_task_lease(row):
+            return None
+        return await self._renew_execution_lease(
+            execution_id, owner_instance_id=owner_instance_id, lease_generation=lease_generation,
+            now_utc=now_utc, new_lease_expires_at=new_lease_expires_at)
 
+    async def _renew_execution_lease(self, execution_id, *, owner_instance_id,
+                                     lease_generation, now_utc, new_lease_expires_at):
+        """Shared exact-owner SQL renewal primitive, after caller authority checks."""
         owner_instance_id = _require_lease_owner(owner_instance_id)
         lease_generation = _require_lease_generation(lease_generation)
         now_utc = _require_lease_utc_datetime(now_utc, field="now_utc")
@@ -1333,6 +1461,9 @@ class AgentRepository(BaseRepository):
         owner_instance_id = _require_lease_owner(owner_instance_id)
         lease_generation = _require_lease_generation(lease_generation)
 
+        row = await self.lock_execution_mutation(execution_id)
+        if row is None or self._marked_task_lease(row):
+            return None
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
@@ -1430,6 +1561,9 @@ class AgentRepository(BaseRepository):
                 "lease_generation": observed_lease_generation + 1,
             }
         )
+        row = await self.lock_execution_mutation(execution_id)
+        if row is None or self._marked_task_lease(row):
+            return None
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
@@ -1508,6 +1642,9 @@ class AgentRepository(BaseRepository):
         if terminal_context_state is not None:
             next_values["context_state"] = dict(terminal_context_state)
 
+        row = await self.lock_execution_mutation(execution_id)
+        if row is None or self._marked_task_lease(row):
+            return None
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
