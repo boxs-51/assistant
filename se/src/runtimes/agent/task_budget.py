@@ -4538,7 +4538,6 @@ class TaskBudgetService:
             if (not isinstance(renewable_lease, RenewableTaskLease)
                     or renewable_lease.task_id != task_id
                     or delegated != renewable_lease.delegated
-                    or (renewable_lease.activation_kind != "ROOT" and target_state == "WAITING")
                     or recovery_fence is not None
                     or expected_incarnation_generation not in (
                         None, renewable_lease.task_budget_incarnation_generation)
@@ -4606,7 +4605,7 @@ class TaskBudgetService:
 
     async def _finish_renewable_task(self, execution_id, source_revision, values, lease,
                                      checkpoint_values, pending_invocations):
-        """Exact release receipt, scoped root lease, one SQL transaction."""
+        """Exact release receipt, scoped Task lease, one SQL transaction."""
         normalized = _normalize_execution_store_values(values)
         key = f"{execution_id}:{source_revision + 1}"
         fingerprint = _reservation_fingerprint(

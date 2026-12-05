@@ -1481,8 +1481,6 @@ class AgentRepository(BaseRepository):
         }:
             self._fresh_conflict("Invalid renewable Task finish fields.")
         if values["state"] == "WAITING":
-            if lease.activation_kind != "ROOT":
-                self._fresh_conflict("Descendant WAITING is not enabled.")
             checkpoint = await self.get_execution_checkpoint(values.get("current_checkpoint_id"))
             if (checkpoint is None or checkpoint.execution_id != row.id
                     or checkpoint.task_id != row.task_id or checkpoint.branch_id != row.branch_id
