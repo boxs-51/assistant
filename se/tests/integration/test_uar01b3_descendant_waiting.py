@@ -7,9 +7,9 @@ from se.tests.integration.test_uar01b3_lineage_activation import graph, prepare
 from se.tests.integration.test_uar01b3_projection_fence import waiting_values
 from se.tests.integration.test_r7_f_resume_claim_atomicity import CLIENT, K1
 
-async def active_descendant(graph, kind, delegated=False):
+async def active_descendant(graph, kind, delegated=False, task_id="task-lineage"):
     _, svc, store = graph
-    task, eid, boot, identity = await prepare(graph, kind, delegated)
+    task, eid, boot, identity = await prepare(graph, kind, delegated, task_id=task_id)
     active = await getattr(store, "activate_"+kind+"_execution")(boot, identity=identity,
         lease_owner_instance_id="worker-a", lease_seconds=120)
     row = await store.load_execution(eid)

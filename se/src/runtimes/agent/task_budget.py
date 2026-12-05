@@ -4621,7 +4621,7 @@ class TaskBudgetService:
                 normalized = await stage_waiting_checkpoint(
                     uow, execution=execution, source_revision=source_revision,
                     transition_values=normalized, checkpoint_values=checkpoint_values,
-                    pending_invocations=pending_invocations, fresh_lease=lease.fence())
+                    pending_invocations=pending_invocations, fresh_lease=lease.projection_fence(execution_id))
             await uow.agents.finish_renewable_task_execution(
                 execution_id, source_revision, normalized, lease=lease, fingerprint=fingerprint)
             await uow.commit()

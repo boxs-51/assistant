@@ -42,9 +42,8 @@ async def graph(tmp_path):
     finally:
         await engine.dispose()
 
-async def prepare(graph, kind, delegated=False):
+async def prepare(graph, kind, delegated=False, task_id="task-lineage"):
     sessions, svc, store = graph
-    task_id = "task-lineage"
     user = "user-r9" if kind == "retry" else "user-r8-d"
     agent_id = "agent-r9" if kind == "retry" else "agent-r8-d"
     identity = Identity(user_id=user, auth_type="api_key", scopes={"*"})

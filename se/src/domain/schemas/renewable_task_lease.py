@@ -63,6 +63,13 @@ class RenewableTaskLease:
         return {"owner_instance_id": self.owner_instance_id,
                 "lease_generation": self.lease_generation}
 
+    def projection_fence(self, execution_id: str) -> dict:
+        """Execution-bound projection authority, not a lifecycle CAS fence."""
+        if (not isinstance(execution_id, str) or not execution_id.strip()
+                or (self.execution_id is not None and self.execution_id != execution_id)):
+            raise ValueError("Task projection execution identity changed.")
+        return {"execution_id": execution_id, "task_lease": self.marker()}
+
     def marker(self) -> dict:
         marker = {**self.fence(), "task_id": self.task_id, "branch_id": self.branch_id,
                   "task_budget_incarnation_generation": self.task_budget_incarnation_generation}

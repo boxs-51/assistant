@@ -2165,6 +2165,29 @@ class DurableAgentStore:
             raise LeaseAuthorityConflictError(
                 "LEASE_FENCE_LOST", "Fresh taskless execution lease is no longer active.")
 
+    async def _lock_projection_lease_in_uow(self, uow, execution_id, fresh_lease):
+        if isinstance(fresh_lease, Mapping) and (
+                "task_lease" in fresh_lease or "execution_id" in fresh_lease):
+            row = await uow.agents.lock_task_projection_lease(execution_id, fresh_lease)
+            self._require_projection_lease_now(row, fresh_lease)
+            return row
+        return await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
+
+    def _require_projection_lease_now(self, row, fresh_lease):
+        if not isinstance(fresh_lease, Mapping) or "task_lease" not in fresh_lease:
+            self._require_fresh_lease_now(row)
+            return
+        expiry = _utc_datetime(getattr(row, "lease_expires_at", None))
+        marker = fresh_lease["task_lease"]
+        if (row is None or row.id != fresh_lease["execution_id"]
+                or row.state != "RUNNING" or row.task_id is None
+                or (row.context_state or {}).get("_uar_fresh_lease") != marker
+                or row.owner_instance_id != marker["owner_instance_id"]
+                or row.lease_generation != marker["lease_generation"]
+                or expiry is None or expiry <= _utc_now()):
+            raise LeaseAuthorityConflictError(
+                "LEASE_FENCE_LOST", "Task projection lease is no longer active.")
+
     async def has_active_fresh_execution_lease(
         self, execution_id: str, *, owner_instance_id: str, lease_generation: int,
     ) -> bool:
@@ -2222,7 +2245,7 @@ class DurableAgentStore:
                 )
                 execution = locked_recovery_execution
             elif fresh_lease is not None:
-                execution = await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
+                execution = await self._lock_projection_lease_in_uow(uow, execution_id, fresh_lease)
             else:
                 execution = await self._lock_ordinary_execution_in_uow(uow, execution_id)
             if execution is None:
@@ -2250,7 +2273,7 @@ class DurableAgentStore:
                     recovery_fence,
                 )
             if fresh_lease is not None:
-                self._require_fresh_lease_now(execution)
+                self._require_projection_lease_now(execution, fresh_lease)
             record = await uow.agents.update_execution(execution_id, values, **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}))
             await uow.commit()
             return record
@@ -3126,7 +3149,7 @@ class DurableAgentStore:
                     recovery_fence,
                 )
             elif fresh_lease is not None:
-                await self._lock_fresh_lease_in_uow(uow, str(values["execution_id"]), fresh_lease)
+                await self._lock_projection_lease_in_uow(uow, str(values["execution_id"]), fresh_lease)
             else:
                 await self._lock_ordinary_execution_in_uow(uow, str(values["execution_id"]))
             record = await uow.agents.save_iteration(values, **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}))
@@ -3179,7 +3202,7 @@ class DurableAgentStore:
                     recovery_fence,
                 )
             elif fresh_lease is not None:
-                await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
+                await self._lock_projection_lease_in_uow(uow, execution_id, fresh_lease)
             elif execution_id:
                 await self._lock_ordinary_execution_in_uow(uow, execution_id)
             record = await uow.agents.update_iteration(iteration_id, values, **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}))
@@ -3213,7 +3236,7 @@ class DurableAgentStore:
         )
         async with self.uow_factory() as uow:
             if fresh_lease is not None:
-                execution = await self._lock_fresh_lease_in_uow(uow, str(values["execution_id"]), fresh_lease)
+                execution = await self._lock_projection_lease_in_uow(uow, str(values["execution_id"]), fresh_lease)
                 await self._validate_tool_parent(uow, values, required=True)
             else:
                 execution = await self._lock_ordinary_execution_in_uow(uow, str(values["execution_id"]))
@@ -3240,7 +3263,7 @@ class DurableAgentStore:
                         "to an existing CapabilityInvocation."
                     )
                 if fresh_lease is not None:
-                    self._require_fresh_lease_now(execution)
+                    self._require_projection_lease_now(execution, fresh_lease)
                 record = await uow.agents.save_tool_call(values, **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}))
             await uow.commit()
             return record
@@ -3266,7 +3289,7 @@ class DurableAgentStore:
                     raise ExecutionConflictError("Fresh ToolCall does not exist.")
                 return None
             if fresh_lease is not None:
-                await self._lock_fresh_lease_in_uow(uow, existing.execution_id, fresh_lease)
+                await self._lock_projection_lease_in_uow(uow, existing.execution_id, fresh_lease)
             else:
                 await self._lock_ordinary_execution_in_uow(uow, existing.execution_id)
             immutable = ("id", "execution_id", "iteration_id", "invocation_id", "tool_call_id",
@@ -3444,7 +3467,7 @@ class DurableAgentStore:
                     )
                 )
             elif fresh_lease is not None:
-                locked_fresh = await self._lock_fresh_lease_in_uow(
+                locked_fresh = await self._lock_projection_lease_in_uow(
                     uow, str(values["execution_id"]), fresh_lease)
                 await self._validate_tool_parent(uow, values, required=True)
                 call = await uow.agents.get_tool_call(values["execution_id"], values["tool_call_id"])
@@ -3488,7 +3511,7 @@ class DurableAgentStore:
                     values["commit_state"] = "PROVISIONAL"
 
             if locked_fresh is not None:
-                self._require_fresh_lease_now(locked_fresh)
+                self._require_projection_lease_now(locked_fresh, fresh_lease)
             if existing is None:
                 if recovery_fence is not None:
                     self._require_recovery_projection_fence_now(
@@ -3550,7 +3573,7 @@ class DurableAgentStore:
                     )
                 )
             elif fresh_lease is not None:
-                locked_fresh = await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
+                locked_fresh = await self._lock_projection_lease_in_uow(uow, execution_id, fresh_lease)
             record = await uow.agents.get_tool_result(execution_id, tool_call_id)
             if record is None:
                 await uow.commit()
@@ -3605,7 +3628,7 @@ class DurableAgentStore:
                     recovery_fence,
                 )
             if locked_fresh is not None:
-                self._require_fresh_lease_now(locked_fresh)
+                self._require_projection_lease_now(locked_fresh, fresh_lease)
             record = await uow.agents.update_tool_result(
                 execution_id,
                 tool_call_id,

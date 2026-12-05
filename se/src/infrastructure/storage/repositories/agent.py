@@ -1146,6 +1146,31 @@ class AgentRepository(BaseRepository):
             self._fresh_conflict("Raw writer lost fresh lease authority.")
         return row
 
+    async def lock_task_projection_lease(self, execution_id, fresh_lease):
+        """Validate full scoped lease before locking Task -> budget -> branch -> execution."""
+        if (not isinstance(fresh_lease, Mapping)
+                or set(fresh_lease) != {"execution_id", "task_lease"}
+                or fresh_lease["execution_id"] != execution_id
+                or not isinstance(fresh_lease["task_lease"], Mapping)):
+            self._fresh_conflict("Invalid Task projection fence.")
+        try:
+            lease = RenewableTaskLease(**fresh_lease["task_lease"])
+            canonical = lease.projection_fence(execution_id)
+        except (TypeError, ValueError):
+            self._fresh_conflict("Invalid Task projection lease identity.")
+        if canonical != dict(fresh_lease):
+            self._fresh_conflict("Task projection marker is not canonical.")
+        row = await self.lock_renewable_task_execution_lease(execution_id, **lease.fence())
+        if self._require_task_lease_identity(row) != lease:
+            self._fresh_conflict("Task projection scope changed.")
+        return row
+
+    async def _guard_projection_write(self, execution_id, fresh_lease=None):
+        if isinstance(fresh_lease, Mapping) and (
+                "task_lease" in fresh_lease or "execution_id" in fresh_lease):
+            return await self.lock_task_projection_lease(execution_id, fresh_lease)
+        return await self._guard_execution_write(execution_id, fresh_lease)
+
     async def save_execution(self, values: Dict[str, Any], *, fresh_lease=None):
         state = values.get("context_state")
         if fresh_lease is None:
@@ -2326,7 +2351,7 @@ class AgentRepository(BaseRepository):
         return result.scalar_one_or_none()
 
     async def save_iteration(self, values: Dict[str, Any], *, fresh_lease=None):
-        await self._guard_execution_write(values["execution_id"], fresh_lease)
+        await self._guard_projection_write(values["execution_id"], fresh_lease)
         record = AgentIterationRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -2341,7 +2366,7 @@ class AgentRepository(BaseRepository):
         return list(result.scalars().all())
 
     async def save_tool_call(self, values: Dict[str, Any], *, fresh_lease=None):
-        await self._guard_execution_write(values["execution_id"], fresh_lease)
+        await self._guard_projection_write(values["execution_id"], fresh_lease)
         iteration = await self.get_iteration(values["iteration_id"])
         if (iteration is None and fresh_lease is not None) or (
             iteration is not None and iteration.execution_id != values["execution_id"]
@@ -2352,13 +2377,21 @@ class AgentRepository(BaseRepository):
         await self.session.flush()
         return record
 
+    async def _require_task_tool_result_parent(self, values):
+        call = await self.get_tool_call(values["execution_id"], values["tool_call_id"])
+        if call is None or any(values.get(k) != getattr(call, k) for k in (
+                "execution_id", "iteration_id", "tool_call_id", "invocation_id", "capability_id")):
+            self._fresh_conflict("Task result does not match its durable ToolCall.")
+
     async def save_tool_result(self, values: Dict[str, Any], *, fresh_lease=None):
-        await self._guard_execution_write(values["execution_id"], fresh_lease)
+        row = await self._guard_projection_write(values["execution_id"], fresh_lease)
         iteration = await self.get_iteration(values["iteration_id"])
         if (iteration is None and fresh_lease is not None) or (
             iteration is not None and iteration.execution_id != values["execution_id"]
         ):
             self._fresh_conflict("Tool projection parent does not match execution.")
+        if self._marked_task_lease(row):
+            await self._require_task_tool_result_parent(values)
         record = AgentToolResultRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -2391,9 +2424,15 @@ class AgentRepository(BaseRepository):
         record = await self.get_tool_result(execution_id, tool_call_id)
         if record is None:
             return None
-        await self._guard_execution_write(record.execution_id, fresh_lease)
+        row = await self._guard_projection_write(record.execution_id, fresh_lease)
         if any(k in values and values[k] != getattr(record, k) for k in ("id", "execution_id", "iteration_id", "invocation_id", "tool_call_id", "capability_id")):
             self._fresh_conflict("Projection identity is immutable.")
+        if self._marked_task_lease(row):
+            await self._require_task_tool_result_parent({k: getattr(record, k) for k in (
+                "execution_id", "iteration_id", "tool_call_id", "invocation_id", "capability_id")})
+            if record.commit_state == "COMMITTED" and any(
+                    value != getattr(record, k, None) for k, value in values.items()):
+                self._fresh_conflict("Committed Task result is immutable.")
         for key, value in values.items():
             setattr(record, key, value)
         await self.session.flush()
@@ -2412,7 +2451,7 @@ class AgentRepository(BaseRepository):
         record = await self.get_iteration(iteration_id)
         if record is None:
             return None
-        await self._guard_execution_write(record.execution_id, fresh_lease)
+        await self._guard_projection_write(record.execution_id, fresh_lease)
         if any(k in values and values[k] != getattr(record, k) for k in ("id", "execution_id", "iteration")):
             self._fresh_conflict("Projection identity is immutable.")
         for key, value in values.items():
@@ -2427,16 +2466,19 @@ class AgentRepository(BaseRepository):
         record = await self.get_tool_call_by_id(tool_call_id)
         if record is None:
             return None
-        await self._guard_execution_write(record.execution_id, fresh_lease)
+        row = await self._guard_projection_write(record.execution_id, fresh_lease)
         if any(k in values and values[k] != getattr(record, k) for k in ("id", "execution_id", "iteration_id", "invocation_id", "tool_call_id", "capability_id")):
             self._fresh_conflict("Projection identity is immutable.")
+        if (self._marked_task_lease(row) and "arguments" in values
+                and values["arguments"] != record.arguments):
+            self._fresh_conflict("Task ToolCall arguments are immutable.")
         for key, value in values.items():
             setattr(record, key, value)
         await self.session.flush()
         return record
 
     async def update_execution(self, execution_id: str, values: Dict[str, Any], *, fresh_lease=None):
-        record = await self._guard_execution_write(execution_id, fresh_lease)
+        record = await self._guard_projection_write(execution_id, fresh_lease)
         if record is None:
             return None
         if fresh_lease is None and self._fresh_marker(values.get("context_state")):
@@ -2446,9 +2488,12 @@ class AgentRepository(BaseRepository):
                 self._fresh_conflict("Fresh checkpoint cannot change lifecycle authority.")
             if "context_state" in values and (
                 not self._fresh_marker(values["context_state"])
-                or values["context_state"]["_uar_fresh_lease"] != dict(fresh_lease)
+                or values["context_state"]["_uar_fresh_lease"] != record.context_state["_uar_fresh_lease"]
             ):
                 self._fresh_conflict("Fresh provenance cannot be replaced.")
+            if ("context_state" in values and self._marked_task_lease(record)
+                    and values["context_state"].get("continuation") != record.context_state.get("continuation")):
+                self._fresh_conflict("Legacy continuation projection is read-only.")
         for key, value in values.items():
             setattr(record, key, value)
         await self.session.flush()
@@ -3025,13 +3070,7 @@ class AgentRepository(BaseRepository):
         return existing
 
     async def _guard_checkpoint_write(self, execution_id, fresh_lease):
-        if fresh_lease is not None:
-            row = await self.get_execution(execution_id)
-            if self._marked_task_lease(row):
-                if set(fresh_lease) != {"owner_instance_id", "lease_generation"}:
-                    self._fresh_conflict("Invalid Task checkpoint fence.")
-                return await self.lock_renewable_task_execution_lease(execution_id, **fresh_lease)
-        return await self._guard_execution_write(execution_id, fresh_lease)
+        return await self._guard_projection_write(execution_id, fresh_lease)
 
     async def save_execution_checkpoint(self, values: Dict[str, Any], *, fresh_lease=None):
         row = await self._guard_checkpoint_write(values["execution_id"], fresh_lease)
