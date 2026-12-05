@@ -4525,7 +4525,9 @@ class TaskBudgetService:
 
         if renewable_lease is not None:
             if (not isinstance(renewable_lease, RenewableTaskLease)
-                    or renewable_lease.task_id != task_id or delegated
+                    or renewable_lease.task_id != task_id
+                    or delegated != renewable_lease.delegated
+                    or (renewable_lease.activation_kind != "ROOT" and target_state == "WAITING")
                     or recovery_fence is not None
                     or expected_incarnation_generation not in (
                         None, renewable_lease.task_budget_incarnation_generation)

@@ -247,10 +247,12 @@ async def _seed_source(
     task_id="task-r8-d",
     fork_request_id="fork-request-1",
     task_waiting=False,
+    delegated_source=False,
 ):
     session_id = f"session-{task_id}"
     source_execution_id = f"exec-{task_id}"
     checkpoint_id = f"cp-{task_id}"
+    root_execution_id = f"{source_execution_id}-root" if delegated_source else source_execution_id
 
     await service.create_task_with_budget(
         {
@@ -272,9 +274,9 @@ async def _seed_source(
     )
     root = await service.start_root_task_scoped_execution(
         task_id,
-        execution_id=source_execution_id,
+        execution_id=root_execution_id,
         execution_values={
-            "id": source_execution_id,
+            "id": root_execution_id,
             "session_id": session_id,
             "agent_id": "agent-r8-d",
             "task_id": task_id,
@@ -292,6 +294,17 @@ async def _seed_source(
         },
     )
 
+    if delegated_source:
+        await service.start_task_scoped_execution(
+            task_id, execution_id=source_execution_id,
+            execution_values={
+                "id": source_execution_id, "session_id": session_id,
+                "agent_id": "agent-r8-d", "task_id": task_id, "branch_id": root.branch_id,
+                "parent_execution_id": root_execution_id, "correlation_id": f"corr-{task_id}",
+                "state": "RUNNING", "revision": 1, "remaining_active_budget_seconds": 30.0,
+                "request": {"prompt": "source"}, "context_state": _runtime_context_state(task_id),
+                "started_at": datetime.now(timezone.utc),
+            }, delegation_depth=1)
     async with _Uow(sessions) as uow:
         uow.session.add(
             AgentIterationRecord(
@@ -315,7 +328,7 @@ async def _seed_source(
             "wait_expires_at": None,
             "completed_at": None,
         },
-        delegated=False,
+        delegated=delegated_source,
         checkpoint_values={
             "checkpoint_id": checkpoint_id,
             "execution_id": source_execution_id,
@@ -337,6 +350,13 @@ async def _seed_source(
         },
         pending_invocations=(),
     ) == 2
+
+    if delegated_source:
+        async with _Uow(sessions) as uow:
+            branch = await uow.agents.get_task_branch(root.branch_id)
+            assert await uow.agents.compare_and_set_task_branch(
+                root.branch_id, branch.revision, {"current_execution_id": source_execution_id})
+            await uow.commit()
 
     if task_waiting:
         await service.transition_task(

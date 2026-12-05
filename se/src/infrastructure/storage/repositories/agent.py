@@ -1292,34 +1292,96 @@ class AgentRepository(BaseRepository):
                 or type(generation) is not int or generation <= 0
                 or row.owner_instance_id != owner or row.lease_generation != generation
                 or row.task_id != lease.task_id or row.branch_id != lease.branch_id
-                or row.state != "RUNNING" or row.parent_execution_id is not None
-                or row.retry_of_execution_id is not None or row.base_execution_id is not None
-                or row.base_checkpoint_id is not None or row.lease_expires_at is None
+                or row.state != "RUNNING" or not lease.matches_execution(row)
+                or marker != lease.marker() or row.lease_expires_at is None
                 or row.lease_expires_at <= datetime.now(timezone.utc)):
             self._fresh_conflict("Renewable Task lease fence lost.")
         return lease
 
     async def _require_task_lease_scope(self, row, lease, task, budget, branch):
         if (task is None or task.status != "RUNNING" or task.session_id != row.session_id
-                or task.assigned_agent_id != row.agent_id
+                or (not lease.delegated and task.assigned_agent_id != row.agent_id)
                 or budget is None or budget.state != "OPEN"
                 or budget.incarnation_generation != lease.task_budget_incarnation_generation
                 or budget.active_executions <= 0 or budget.active_branches <= 0
+                or (lease.delegated and budget.active_parallel_agents <= 0)
                 or branch is None or branch.task_id != lease.task_id
                 or branch.resolution_state != "OPEN" or branch.current_execution_id != row.id
-                or branch.parent_branch_id is not None):
+                or branch.parent_branch_id != lease.parent_branch_id):
             self._fresh_conflict("Task lease scope or capacity lost.")
         for kind, key in (("NEW_EXECUTION", row.id), ("BRANCH", lease.branch_id)):
             if await self.get_task_budget_reservation(lease.task_id, kind, key,
                     expected_incarnation_generation=lease.task_budget_incarnation_generation) is None:
                 self._fresh_conflict("Task lease reservation missing.")
 
+        if lease.activation_kind != "ROOT":
+            await self._require_descendant_lease_admission(row, lease, task, branch)
         if lease.lease_generation > 1:
             receipt = await self.get_task_budget_reservation(
                 lease.task_id, "RESUME_EXECUTION", f"{row.id}:{row.revision - 1}",
                 expected_incarnation_generation=lease.task_budget_incarnation_generation)
             if receipt is None:
                 self._fresh_conflict("Renewable continuation receipt missing.")
+
+    async def _require_descendant_lease_admission(self, row, lease, task, branch):
+        kind = lease.activation_kind
+        receipt = await getattr(self, f"get_task_{kind.lower()}_admission_by_execution")(row.id)
+        if (receipt is None or receipt.execution_id != row.id
+                or receipt.task_id != lease.task_id or receipt.created_by != task.created_by
+                or receipt.plan_fingerprint != lease.admission_fingerprint
+                or getattr(receipt, "target_branch_id", getattr(receipt, "branch_id", None)) != lease.branch_id):
+            self._fresh_conflict("Descendant admission receipt changed.")
+        source_id = lease.retry_of_execution_id if kind == "RETRY" else lease.base_execution_id
+        source = await self.get_execution(source_id)
+        if (source is None or source.task_id != row.task_id or source.session_id != row.session_id
+                or source.agent_id != row.agent_id or source.parent_execution_id != row.parent_execution_id):
+            self._fresh_conflict("Descendant source lineage changed.")
+        if kind == "RETRY":
+            if (receipt.source_execution_id != source_id or source.branch_id != row.branch_id
+                    or source.state not in {"FAILED", "TIMEOUT"}):
+                self._fresh_conflict("Retry source receipt changed.")
+        elif kind == "FORK":
+            if (receipt.source_execution_id != source_id
+                    or receipt.source_checkpoint_id != row.base_checkpoint_id
+                    or receipt.source_branch_id != branch.parent_branch_id
+                    or source.branch_id != branch.parent_branch_id):
+                self._fresh_conflict("Fork source receipt changed.")
+        elif kind == "AGGREGATE":
+            if (source.branch_id != row.branch_id or source.state != "COMPLETED"
+                    or source.current_checkpoint_id != row.base_checkpoint_id):
+                self._fresh_conflict("Aggregate target source changed.")
+
+    async def _descendant_activation_values(self, execution_id, task_id, branch_id,
+                                            kind, owner, lease_seconds):
+        """Build server-owned lease values inside the validated activation UoW."""
+        if owner is None and lease_seconds is None:
+            return {}
+        if (not isinstance(owner, str) or not owner.strip()
+                or isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float))
+                or not math.isfinite(lease_seconds) or lease_seconds <= 0):
+            self._fresh_conflict("Invalid descendant activation lease.")
+        task = await self.lock_task_gc_serialization_fence(task_id)
+        budget = await self.get_task_budget_for_update(task_id)
+        branch = await self.get_task_branch_for_update(branch_id)
+        row = await self.lock_execution_mutation(execution_id)
+        receipt = await getattr(self, f"get_task_{kind.lower()}_admission_by_execution")(execution_id)
+        if (row is None or row.revision != 1 or row.state != "RUNNING"
+                or row.task_id != task_id or row.branch_id != branch_id
+                or row.owner_instance_id is not None or row.lease_expires_at is not None
+                or row.lease_generation != 0 or self._fresh_marker(row.context_state)
+                or budget is None or branch is None or receipt is None):
+            self._fresh_conflict("Descendant activation source changed.")
+        lease = RenewableTaskLease(
+            owner, 1, task_id, branch_id, budget.incarnation_generation,
+            activation_kind=kind, execution_id=execution_id,
+            parent_execution_id=row.parent_execution_id,
+            retry_of_execution_id=row.retry_of_execution_id,
+            base_execution_id=row.base_execution_id, base_checkpoint_id=row.base_checkpoint_id,
+            admission_fingerprint=receipt.plan_fingerprint, parent_branch_id=branch.parent_branch_id)
+        await self._require_task_lease_scope(row, lease, task, budget, branch)
+        now = datetime.now(timezone.utc)
+        return {**lease.fence(), "lease_expires_at": now + timedelta(seconds=lease_seconds),
+                "context_state": {**(row.context_state or {}), "_uar_fresh_lease": lease.marker()}}
 
     async def lock_renewable_task_execution_lease(self, execution_id, *, owner_instance_id, lease_generation):
         """Task -> budget -> branch -> execution lock order; recheck scope after lock."""
@@ -1344,6 +1406,7 @@ class AgentRepository(BaseRepository):
         if (not self._marked_task_lease(row) or row.task_id != lease.task_id
                 or row.branch_id != lease.branch_id
                 or row.context_state["_uar_fresh_lease"] != lease.marker()
+                or not lease.matches_execution(row)
                 or row.lease_generation != lease.lease_generation
                 or budget is None
                 or budget.incarnation_generation != lease.task_budget_incarnation_generation):
@@ -1369,6 +1432,8 @@ class AgentRepository(BaseRepository):
         }:
             self._fresh_conflict("Invalid renewable Task finish fields.")
         if values["state"] == "WAITING":
+            if lease.activation_kind != "ROOT":
+                self._fresh_conflict("Descendant WAITING is not enabled.")
             checkpoint = await self.get_execution_checkpoint(values.get("current_checkpoint_id"))
             if (checkpoint is None or checkpoint.execution_id != row.id
                     or checkpoint.task_id != row.task_id or checkpoint.branch_id != row.branch_id
@@ -1384,7 +1449,9 @@ class AgentRepository(BaseRepository):
                 expected_incarnation_generation=lease.task_budget_incarnation_generation) is not None:
             self._fresh_conflict("Task release receipt already exists before finish.")
         updated_budget = await self.compare_and_set_task_budget(
-            lease.task_id, budget.revision, {"active_executions": budget.active_executions - 1},
+            lease.task_id, budget.revision,
+            {"active_executions": budget.active_executions - 1,
+             "active_parallel_agents": budget.active_parallel_agents - int(lease.delegated)},
             expected_incarnation_generation=lease.task_budget_incarnation_generation)
         if updated_budget is None:
             self._fresh_conflict("Task release budget CAS lost.")
@@ -1405,7 +1472,8 @@ class AgentRepository(BaseRepository):
                                               claim_id, claim_revision):
         """R7 transaction primitive after claim validation and capacity staging."""
         row, budget = await self.lock_renewable_task_finish(execution_id, previous)
-        if (row.state != "WAITING" or row.revision != source_revision
+        if (previous.activation_kind != "ROOT" or lease.activation_kind != "ROOT"
+                or row.state != "WAITING" or row.revision != source_revision
                 or row.current_checkpoint_id != checkpoint_id or row.wait_reason != "CONNECTION"
                 or row.owner_instance_id is not None or row.lease_expires_at is not None
                 or lease.task_id != previous.task_id or lease.branch_id != previous.branch_id
@@ -1937,14 +2005,18 @@ class AgentRepository(BaseRepository):
         base_execution_id: str,
         base_checkpoint_id: str,
         started_at: datetime,
+        lease_owner_instance_id: str | None = None,
+        lease_seconds: float | None = None,
     ):
         """Specialized R8-F RUNNING@1 -> RUNNING@2 activation CAS.
 
-        The mutation surface is intentionally closed: callers can supply only
-        the activation timestamp. State/lineage/budget/affinity cannot be
-        rewritten through this authority primitive.
+        Callers may supply an activation timestamp and internal renewable
+        owner/duration opt-in. Durable lineage, reservations and admission
+        derive the lease; callers cannot rewrite state/lineage/budget/affinity.
         """
 
+        renewable_values = await self._descendant_activation_values(
+            execution_id, task_id, branch_id, "FORK", lease_owner_instance_id, lease_seconds)
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
@@ -1966,6 +2038,7 @@ class AgentRepository(BaseRepository):
                 revision=2,
                 state="RUNNING",
                 started_at=started_at,
+                **renewable_values,
             )
         )
         if result.rowcount != 1:
@@ -1982,9 +2055,13 @@ class AgentRepository(BaseRepository):
         base_execution_id: str,
         base_checkpoint_id: str | None,
         started_at: datetime,
+        lease_owner_instance_id: str | None = None,
+        lease_seconds: float | None = None,
     ):
         """Specialized R9-F RUNNING@1 -> RUNNING@2 aggregate activation CAS."""
 
+        renewable_values = await self._descendant_activation_values(
+            execution_id, task_id, branch_id, "AGGREGATE", lease_owner_instance_id, lease_seconds)
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
@@ -2006,6 +2083,7 @@ class AgentRepository(BaseRepository):
                 revision=2,
                 state="RUNNING",
                 started_at=started_at,
+                **renewable_values,
             )
         )
         if result.rowcount != 1:
@@ -2021,9 +2099,13 @@ class AgentRepository(BaseRepository):
         branch_id: str,
         source_execution_id: str,
         started_at: datetime,
+        lease_owner_instance_id: str | None = None,
+        lease_seconds: float | None = None,
     ):
         """Specialized R9-C RUNNING@1 -> RUNNING@2 retry activation CAS."""
 
+        renewable_values = await self._descendant_activation_values(
+            execution_id, task_id, branch_id, "RETRY", lease_owner_instance_id, lease_seconds)
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
@@ -2044,6 +2126,7 @@ class AgentRepository(BaseRepository):
                 revision=2,
                 state="RUNNING",
                 started_at=started_at,
+                **renewable_values,
             )
         )
         if result.rowcount != 1:

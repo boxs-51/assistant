@@ -9,6 +9,14 @@ class RenewableTaskLease:
     task_id: str
     branch_id: str
     task_budget_incarnation_generation: int
+    activation_kind: str = "ROOT"
+    execution_id: str | None = None
+    parent_execution_id: str | None = None
+    retry_of_execution_id: str | None = None
+    base_execution_id: str | None = None
+    base_checkpoint_id: str | None = None
+    admission_fingerprint: str | None = None
+    parent_branch_id: str | None = None
 
     def __post_init__(self):
         for value in (self.owner_instance_id, self.task_id, self.branch_id):
@@ -18,10 +26,51 @@ class RenewableTaskLease:
             if type(value) is not int or value <= 0:
                 raise ValueError("Task lease generation must be positive.")
 
+        lineage = (self.execution_id, self.parent_execution_id, self.retry_of_execution_id,
+                   self.base_execution_id, self.base_checkpoint_id,
+                   self.admission_fingerprint, self.parent_branch_id)
+        if self.activation_kind == "ROOT":
+            if any(value is not None for value in lineage):
+                raise ValueError("Root Task lease cannot carry descendant lineage.")
+        elif self.activation_kind in {"RETRY", "FORK", "AGGREGATE"}:
+            if any(value is not None and (not isinstance(value, str) or not value.strip())
+                   for value in lineage):
+                raise ValueError("Invalid descendant Task lease lineage.")
+            if not self.execution_id or not self.admission_fingerprint:
+                raise ValueError("Descendant lease must bind execution and admission.")
+            if self.activation_kind == "RETRY":
+                if not self.retry_of_execution_id:
+                    raise ValueError("Retry lease must bind source execution.")
+            elif (self.retry_of_execution_id is not None or not self.base_execution_id
+                    or (self.activation_kind == "FORK"
+                        and (not self.base_checkpoint_id or not self.parent_branch_id))):
+                raise ValueError("Invalid fork/aggregate lease lineage.")
+            if self.lease_generation != 1:
+                raise ValueError("Descendant lease generation must be one.")
+        else:
+            raise ValueError("Unknown Task lease activation kind.")
+
+    @property
+    def delegated(self) -> bool:
+        return self.parent_execution_id is not None
+
+    def matches_execution(self, row) -> bool:
+        if self.activation_kind != "ROOT" and row.id != self.execution_id:
+            return False
+        return all(getattr(row, name) == getattr(self, name) for name in (
+            "parent_execution_id", "retry_of_execution_id", "base_execution_id",
+            "base_checkpoint_id"))
+
     def fence(self) -> dict:
         return {"owner_instance_id": self.owner_instance_id,
                 "lease_generation": self.lease_generation}
 
     def marker(self) -> dict:
-        return {**self.fence(), "task_id": self.task_id, "branch_id": self.branch_id,
-                "task_budget_incarnation_generation": self.task_budget_incarnation_generation}
+        marker = {**self.fence(), "task_id": self.task_id, "branch_id": self.branch_id,
+                  "task_budget_incarnation_generation": self.task_budget_incarnation_generation}
+        if self.activation_kind != "ROOT":
+            marker.update({name: getattr(self, name) for name in (
+                "activation_kind", "execution_id", "parent_execution_id",
+                "retry_of_execution_id", "base_execution_id", "base_checkpoint_id",
+                "admission_fingerprint", "parent_branch_id")})
+        return marker

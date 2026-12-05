@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from ....domain.schemas.renewable_task_lease import RenewableTaskLease
 import hashlib
 import json
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
@@ -92,6 +93,7 @@ class AggregateActivationResult:
     source_execution_revision: int
     activated_execution_revision: int
     remaining_active_budget_seconds: float
+    renewable_lease: RenewableTaskLease | None = None
 
 
 __all__ = [

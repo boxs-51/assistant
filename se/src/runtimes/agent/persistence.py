@@ -930,6 +930,8 @@ class DurableAgentStore:
         identity: Identity,
         require_active_owner: bool = False,
         now_utc: datetime | None = None,
+        lease_owner_instance_id: str | None = None,
+        lease_seconds: float | None = None,
     ) -> AggregateActivationResult:
         """Atomically acquire the single R9-F aggregate activation winner."""
 
@@ -957,11 +959,18 @@ class DurableAgentStore:
                 "Aggregate bootstrap differs from immutable handoff identity.",
             )
 
+        renewable = lease_owner_instance_id is not None or lease_seconds is not None
+        if renewable:
+            if not isinstance(lease_owner_instance_id, str) or not lease_owner_instance_id.strip():
+                raise ValueError("Renewable activation owner must be non-empty.")
+            self._validate_fresh_lease_duration(lease_seconds)
         activated_at = _utc_datetime(now_utc) or datetime.now(timezone.utc)
         async with self.uow_factory() as uow:
             # Frozen R9 order:
             # Task -> TaskBudget -> target Branch -> source Executions(sorted)
             # -> immutable receipt -> aggregate Execution CAS.
+            if renewable and not require_active_owner:
+                await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
             if require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
@@ -1166,6 +1175,8 @@ class DurableAgentStore:
                 base_execution_id=target_source.id,
                 base_checkpoint_id=target_source.current_checkpoint_id,
                 started_at=activated_at,
+                **({"lease_owner_instance_id": lease_owner_instance_id,
+                    "lease_seconds": lease_seconds} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -1174,6 +1185,10 @@ class DurableAgentStore:
                     "Aggregate activation CAS lost.",
                     retryable=True,
                 )
+            lease = None
+            if renewable:
+                lease = RenewableTaskLease(**activated.context_state["_uar_fresh_lease"])
+                await uow.agents.lock_renewable_task_execution_lease(bootstrap.execution_id, **lease.fence())
             result = AggregateActivationResult(
                 task_id=bootstrap.task_id,
                 target_branch_id=bootstrap.target_branch_id,
@@ -1181,6 +1196,7 @@ class DurableAgentStore:
                 source_execution_revision=1,
                 activated_execution_revision=2,
                 remaining_active_budget_seconds=float(remaining),
+                renewable_lease=lease,
             )
             await uow.commit()
             return result
@@ -1540,6 +1556,8 @@ class DurableAgentStore:
         identity: Identity,
         require_active_owner: bool = False,
         now_utc: datetime | None = None,
+        lease_owner_instance_id: str | None = None,
+        lease_seconds: float | None = None,
     ) -> RetryActivationResult:
         """Atomically acquire the single R9-C retry activation winner."""
 
@@ -1565,10 +1583,17 @@ class DurableAgentStore:
                 "RETRY_ACTIVATION_CONTEXT_CONFLICT",
                 "Retry bootstrap context differs from immutable handoff identity.",
             )
+        renewable = lease_owner_instance_id is not None or lease_seconds is not None
+        if renewable:
+            if not isinstance(lease_owner_instance_id, str) or not lease_owner_instance_id.strip():
+                raise ValueError("Renewable activation owner must be non-empty.")
+            self._validate_fresh_lease_duration(lease_seconds)
         activated_at = _utc_datetime(now_utc) or datetime.now(timezone.utc)
         async with self.uow_factory() as uow:
             # R9 lock order: Task -> Budget -> Branch -> source Execution ->
             # immutable receipt -> retry Execution CAS.
+            if renewable and not require_active_owner:
+                await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
             if require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
@@ -1653,6 +1678,8 @@ class DurableAgentStore:
                 branch_id=bootstrap.branch_id,
                 source_execution_id=source.id,
                 started_at=activated_at,
+                **({"lease_owner_instance_id": lease_owner_instance_id,
+                    "lease_seconds": lease_seconds} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -1661,6 +1688,10 @@ class DurableAgentStore:
                     "Retry activation CAS lost.",
                     retryable=True,
                 )
+            lease = None
+            if renewable:
+                lease = RenewableTaskLease(**activated.context_state["_uar_fresh_lease"])
+                await uow.agents.lock_renewable_task_execution_lease(bootstrap.execution_id, **lease.fence())
             result = RetryActivationResult(
                 task_id=bootstrap.task_id,
                 branch_id=bootstrap.branch_id,
@@ -1668,6 +1699,7 @@ class DurableAgentStore:
                 source_execution_revision=1,
                 activated_execution_revision=2,
                 remaining_active_budget_seconds=float(remaining),
+                renewable_lease=lease,
             )
             await uow.commit()
             return result
@@ -1679,6 +1711,8 @@ class DurableAgentStore:
         identity: Identity,
         require_active_owner: bool = False,
         now_utc: datetime | None = None,
+        lease_owner_instance_id: str | None = None,
+        lease_seconds: float | None = None,
     ) -> ForkActivationResult:
         """Atomically acquire R8-F RUNNING@1 -> RUNNING@2 authority."""
 
@@ -1709,11 +1743,18 @@ class DurableAgentStore:
                 "Fork bootstrap context differs from immutable handoff identity.",
             )
 
+        renewable = lease_owner_instance_id is not None or lease_seconds is not None
+        if renewable:
+            if not isinstance(lease_owner_instance_id, str) or not lease_owner_instance_id.strip():
+                raise ValueError("Renewable activation owner must be non-empty.")
+            self._validate_fresh_lease_duration(lease_seconds)
         activated_at = _utc_datetime(now_utc) or datetime.now(timezone.utc)
 
         async with self.uow_factory() as uow:
             # Mandatory lock order frozen by R8-F:
             # Task -> TaskBudget -> Branch -> BranchContext -> immutable receipt -> E2 CAS.
+            if renewable and not require_active_owner:
+                await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
             if require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
@@ -1904,6 +1945,8 @@ class DurableAgentStore:
                 base_execution_id=receipt.source_execution_id,
                 base_checkpoint_id=receipt.source_checkpoint_id,
                 started_at=activated_at,
+                **({"lease_owner_instance_id": lease_owner_instance_id,
+                    "lease_seconds": lease_seconds} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -1913,6 +1956,10 @@ class DurableAgentStore:
                     retryable=True,
                 )
 
+            lease = None
+            if renewable:
+                lease = RenewableTaskLease(**activated.context_state["_uar_fresh_lease"])
+                await uow.agents.lock_renewable_task_execution_lease(bootstrap.execution_id, **lease.fence())
             result = ForkActivationResult(
                 task_id=bootstrap.task_id,
                 branch_id=bootstrap.branch_id,
@@ -1920,6 +1967,7 @@ class DurableAgentStore:
                 source_execution_revision=1,
                 activated_execution_revision=2,
                 remaining_active_budget_seconds=float(remaining),
+                renewable_lease=lease,
             )
             await uow.commit()
             return result
