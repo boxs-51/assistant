@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 from ...domain.schemas.agent_execution import AgentExecutionLimits
 from ...domain.schemas.identity import Identity
+from ...domain.schemas.renewable_task_lease import RenewableTaskLease
 from ...infrastructure.storage.repositories.agent import AgentRepository, LeaseAuthorityConflictError
 from ...infrastructure.storage.repositories.capability_invocations import (
     CapabilityInvocationRepository,
@@ -5274,6 +5275,32 @@ class DurableAgentStore:
                         await uow.commit()
                         return error
 
+            previous_lease = renewed_lease = None
+            state = execution.context_state or {}
+            marked = isinstance(state, Mapping) and "_uar_fresh_lease" in state
+            if marked or spec.lease_owner_instance_id is not None or spec.lease_seconds is not None:
+                if (not marked or plan.task_id is None or plan.branch_id is None
+                        or plan.parent_execution_id is not None
+                        or plan.retry_of_execution_id is not None or plan.base_execution_id is not None
+                        or plan.base_checkpoint_id is not None
+                        or not isinstance(spec.lease_owner_instance_id, str)
+                        or not spec.lease_owner_instance_id.strip()
+                        or isinstance(spec.lease_seconds, bool)
+                        or not isinstance(spec.lease_seconds, (int, float))
+                        or not math.isfinite(spec.lease_seconds) or spec.lease_seconds <= 0):
+                    await uow.rollback()
+                    return ResumeClaimRejected("RESUME_CONFLICT", "Renewable root resume authority required.")
+                try:
+                    previous_lease = RenewableTaskLease(**state["_uar_fresh_lease"])
+                    await uow.agents.lock_renewable_task_finish(plan.execution_id, previous_lease)
+                    if previous_lease.task_id != plan.task_id or previous_lease.branch_id != plan.branch_id:
+                        raise ValueError("Renewable resume scope changed.")
+                    renewed_lease = replace(previous_lease,
+                        owner_instance_id=spec.lease_owner_instance_id,
+                        lease_generation=previous_lease.lease_generation + 1)
+                except (LeaseAuthorityConflictError, TypeError, ValueError):
+                    await uow.rollback()
+                    return ResumeClaimRejected("RESUME_CONFLICT", "Renewable resume scope changed.")
             if plan.task_id is not None:
                 # Task authority was locked before WAIT expiry handling. Keep
                 # that same lock through capacity/execution/activity writes.
@@ -5310,22 +5337,31 @@ class DurableAgentStore:
                     execution_id=plan.execution_id,
                     source_revision=plan.expected_execution_revision,
                     delegated=plan.parent_execution_id is not None,
+                    **({"renewable_lease": renewed_lease, "resume_claim_id": claim.claim_id}
+                       if renewed_lease is not None else {}),
                 )
 
-            updated_execution = await uow.agents.compare_and_set_waiting_execution(
-                plan.execution_id,
-                plan.expected_execution_revision,
-                plan.checkpoint_id,
-                "CONNECTION",
-                {
+            resume_values = {
                     "state": "RUNNING",
                     "wait_reason": None,
                     "wait_expires_at": None,
                     "bound_client_id": plan.target_client_id,
                     "bound_connection_id": plan.target_connection_id,
                     "started_at": now_utc,
-                },
-            )
+            }
+            if renewed_lease is not None:
+                try:
+                    updated_execution, consumed = await uow.agents.resume_renewable_root_execution(
+                        plan.execution_id, plan.expected_execution_revision, plan.checkpoint_id,
+                        resume_values, previous=previous_lease, lease=renewed_lease,
+                        lease_seconds=spec.lease_seconds, claim_id=claim.claim_id, claim_revision=claim.revision)
+                except LeaseAuthorityConflictError:
+                    await uow.rollback()
+                    return ResumeClaimRejected("RESUME_CONFLICT", "Renewable resume fence lost.")
+            else:
+                updated_execution = await uow.agents.compare_and_set_waiting_execution(
+                    plan.execution_id, plan.expected_execution_revision, plan.checkpoint_id,
+                    "CONNECTION", resume_values)
             if updated_execution is None:
                 await uow.rollback()
                 return ResumeClaimRejected(
@@ -5348,16 +5384,17 @@ class DurableAgentStore:
                     )
 
             consumed_revision = plan.expected_execution_revision + 1
-            consumed = await uow.agents.compare_and_set_resume_claim(
-                claim.claim_id,
-                claim.revision,
-                ResumeClaimState.CREATED.value,
-                {
-                    "state": ResumeClaimState.CONSUMED.value,
-                    "consumed_at": now_utc,
-                    "consumed_execution_revision": consumed_revision,
-                },
-            )
+            if renewed_lease is None:
+                consumed = await uow.agents.compare_and_set_resume_claim(
+                    claim.claim_id,
+                    claim.revision,
+                    ResumeClaimState.CREATED.value,
+                    {
+                        "state": ResumeClaimState.CONSUMED.value,
+                        "consumed_at": now_utc,
+                        "consumed_execution_revision": consumed_revision,
+                    },
+                )
             if consumed is None:
                 await uow.rollback()
                 return ResumeClaimRejected(
@@ -5365,6 +5402,13 @@ class DurableAgentStore:
                     "ResumeClaim consumption CAS lost.",
                 )
 
+            if renewed_lease is not None:
+                try:
+                    await uow.agents.lock_renewable_task_execution_lease(
+                        plan.execution_id, **renewed_lease.fence())
+                except LeaseAuthorityConflictError:
+                    await uow.rollback()
+                    return ResumeClaimRejected("RESUME_CONFLICT", "Renewable resume authority lost before commit.")
             result = ResumeClaimConsumeResult(
                 claim_id=claim.claim_id,
                 resume_request_id=claim.resume_request_id,
@@ -5376,6 +5420,7 @@ class DurableAgentStore:
                 bound_client_id=plan.target_client_id,
                 bound_connection_id=plan.target_connection_id,
                 already_consumed=False,
+                renewable_lease=renewed_lease,
             )
             await uow.commit()
             return result

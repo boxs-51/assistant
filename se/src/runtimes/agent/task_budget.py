@@ -384,6 +384,8 @@ async def prepare_resume_capacity_in_uow(
     execution_id: str,
     source_revision: int,
     delegated: bool,
+    renewable_lease: RenewableTaskLease | None = None,
+    resume_claim_id: str | None = None,
 ) -> TaskBudget:
     """Stage R7-F resume capacity inside the caller's transaction.
 
@@ -422,6 +424,12 @@ async def prepare_resume_capacity_in_uow(
         "source_revision": source_revision,
         "delegated": delegated,
     }
+    if renewable_lease is not None:
+        if (delegated or renewable_lease.task_id != task_id
+                or renewable_lease.task_budget_incarnation_generation != expected_generation
+                or not resume_claim_id):
+            raise TaskBudgetConflictError("Renewable resume capacity scope changed.")
+        payload.update(renewable_lease=renewable_lease.marker(), resume_claim_id=resume_claim_id)
     fingerprint = _reservation_fingerprint(
         TaskBudgetReservationKind.RESUME_EXECUTION,
         reservation_key,

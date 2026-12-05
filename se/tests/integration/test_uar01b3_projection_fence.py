@@ -29,6 +29,9 @@ async def store(tmp_path, request):
             models.extend([AgentExecutionCheckpointRecord, AgentCheckpointPendingInvocationRecord,
                            AgentTranscriptChunkRecord, AgentTranscriptPayloadNodeRecord,
                            AgentTranscriptRepresentationRecord])
+        if "resume_claim" in request.node.name:
+            from se.src.infrastructure.storage.models.sql.agent.resume_claim import AgentResumeClaimRecord
+            models.append(AgentResumeClaimRecord)
         if "task_budget" in request.node.name:
             from se.src.infrastructure.storage.models.sql.agent.task import AgentTaskRecord
             from se.src.infrastructure.storage.models.sql.agent.task_branch import AgentTaskBranchRecord, AgentTaskBranchContextRecord

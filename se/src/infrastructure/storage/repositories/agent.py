@@ -1289,7 +1289,7 @@ class AgentRepository(BaseRepository):
         except (TypeError, ValueError):
             self._fresh_conflict("Invalid Task lease provenance.")
         if (lease.owner_instance_id != owner or lease.lease_generation != generation
-                or type(generation) is not int or generation != 1
+                or type(generation) is not int or generation <= 0
                 or row.owner_instance_id != owner or row.lease_generation != generation
                 or row.task_id != lease.task_id or row.branch_id != lease.branch_id
                 or row.state != "RUNNING" or row.parent_execution_id is not None
@@ -1313,6 +1313,13 @@ class AgentRepository(BaseRepository):
             if await self.get_task_budget_reservation(lease.task_id, kind, key,
                     expected_incarnation_generation=lease.task_budget_incarnation_generation) is None:
                 self._fresh_conflict("Task lease reservation missing.")
+
+        if lease.lease_generation > 1:
+            receipt = await self.get_task_budget_reservation(
+                lease.task_id, "RESUME_EXECUTION", f"{row.id}:{row.revision - 1}",
+                expected_incarnation_generation=lease.task_budget_incarnation_generation)
+            if receipt is None:
+                self._fresh_conflict("Renewable continuation receipt missing.")
 
     async def lock_renewable_task_execution_lease(self, execution_id, *, owner_instance_id, lease_generation):
         """Task -> budget -> branch -> execution lock order; recheck scope after lock."""
@@ -1392,6 +1399,76 @@ class AgentRepository(BaseRepository):
             "task_budget_incarnation_generation": lease.task_budget_incarnation_generation,
         })
         return updated
+
+    async def resume_renewable_root_execution(self, execution_id, source_revision, checkpoint_id,
+                                              values, *, previous, lease, lease_seconds,
+                                              claim_id, claim_revision):
+        """R7 transaction primitive after claim validation and capacity staging."""
+        row, budget = await self.lock_renewable_task_finish(execution_id, previous)
+        if (row.state != "WAITING" or row.revision != source_revision
+                or row.current_checkpoint_id != checkpoint_id or row.wait_reason != "CONNECTION"
+                or row.owner_instance_id is not None or row.lease_expires_at is not None
+                or lease.task_id != previous.task_id or lease.branch_id != previous.branch_id
+                or lease.task_budget_incarnation_generation != previous.task_budget_incarnation_generation
+                or lease.lease_generation != previous.lease_generation + 1
+                or budget.state != "OPEN" or budget.active_executions <= 0
+                or isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float))
+                or not math.isfinite(lease_seconds) or lease_seconds <= 0):
+            self._fresh_conflict("Renewable resume source or capacity changed.")
+        claim = await self.get_resume_claim(claim_id)
+        now = datetime.now(timezone.utc)
+        expiry = getattr(claim, "claim_expires_at", None)
+        if expiry is not None and expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        if (claim is None or claim.state != "CREATED" or claim.revision != claim_revision
+                or claim.execution_id != execution_id or claim.checkpoint_id != checkpoint_id
+                or claim.expected_execution_revision != source_revision
+                or expiry is None or expiry <= now):
+            self._fresh_conflict("Renewable resume claim lost.")
+        task = await self.get_task(lease.task_id)
+        branch = await self.get_task_branch(lease.branch_id)
+        checkpoint = await self.get_execution_checkpoint(checkpoint_id)
+        if (task is None or task.status not in {"RUNNING", "WAITING"}
+                or task.created_by != claim.user_id or task.session_id != row.session_id
+                or task.assigned_agent_id != row.agent_id
+                or branch is None or branch.task_id != lease.task_id
+                or branch.current_execution_id != row.id or branch.resolution_state != "OPEN"
+                or branch.parent_branch_id is not None
+                or checkpoint is None or checkpoint.execution_id != row.id
+                or checkpoint.execution_revision != source_revision
+                or checkpoint.task_id != row.task_id or checkpoint.branch_id != row.branch_id
+                or checkpoint.origin_client_id != claim.client_id
+                or values.get("bound_client_id") != claim.client_id
+                or values.get("bound_connection_id") != claim.connection_id
+                or values.get("wait_expires_at") is not None):
+            self._fresh_conflict("Renewable resume claim/branch identity changed.")
+        if row.wait_expires_at is not None:
+            expiry = row.wait_expires_at
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if expiry <= now:
+                self._fresh_conflict("Renewable resume WAIT expired.")
+        for kind in ("RELEASE_EXECUTION", "RESUME_EXECUTION"):
+            if await self.get_task_budget_reservation(lease.task_id, kind,
+                    f"{execution_id}:{source_revision}",
+                    expected_incarnation_generation=lease.task_budget_incarnation_generation) is None:
+                self._fresh_conflict("Renewable resume reservation missing.")
+        allowed = {"state", "wait_reason", "wait_expires_at", "bound_client_id", "bound_connection_id", "started_at"}
+        if set(values) - allowed or values.get("state") != "RUNNING" or values.get("wait_reason") is not None:
+            self._fresh_conflict("Invalid renewable resume transition.")
+        updated = await self._compare_and_set_waiting_execution(
+            execution_id, source_revision, checkpoint_id, "CONNECTION",
+            {**values, **lease.fence(), "lease_expires_at": now + timedelta(seconds=lease_seconds),
+             "context_state": {**row.context_state, "_uar_fresh_lease": lease.marker()}})
+        if updated is None:
+            self._fresh_conflict("Renewable resume execution CAS lost.")
+        consumed = await self.compare_and_set_resume_claim(
+            claim_id, claim_revision, "CREATED",
+            {"state": "CONSUMED", "consumed_at": now,
+             "consumed_execution_revision": source_revision + 1})
+        if consumed is None:
+            self._fresh_conflict("Renewable resume claim CAS lost.")
+        return updated, consumed
 
     async def has_active_renewable_task_execution_lease(self, execution_id, *, owner_instance_id, lease_generation):
         """Read-only advisory check, never a dispatch transaction."""
@@ -2301,6 +2378,11 @@ class AgentRepository(BaseRepository):
             return None
         if self._fresh_marker(values.get("context_state")):
             self._fresh_conflict("Fresh provenance is server-owned.")
+        return await self._compare_and_set_waiting_execution(
+            execution_id, expected_revision, expected_checkpoint_id, expected_wait_reason, values)
+
+    async def _compare_and_set_waiting_execution(self, execution_id, expected_revision,
+                                                expected_checkpoint_id, expected_wait_reason, values):
         next_values = dict(values)
         next_values["revision"] = expected_revision + 1
         result = await self.session.execute(

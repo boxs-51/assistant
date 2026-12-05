@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Mapping
 
+from ....domain.schemas.renewable_task_lease import RenewableTaskLease
 from ...capability.contracts.definition import CapabilityIdempotency
 from ...capability.contracts.invocation import (
     CapabilityInvocationState,
@@ -289,6 +290,8 @@ class ResumeClaimConsumeSpec:
     resume_request_id: str
     expected_claim_revision: int
     now_utc: datetime
+    lease_owner_instance_id: str | None = None
+    lease_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,6 +308,7 @@ class ResumeClaimConsumeResult:
     bound_client_id: str | None
     bound_connection_id: str | None
     already_consumed: bool = False
+    renewable_lease: RenewableTaskLease | None = None
 
 
 __all__ = [
