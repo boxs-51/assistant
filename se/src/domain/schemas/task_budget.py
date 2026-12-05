@@ -164,3 +164,33 @@ __all__ = [
     "normalize_task_budget_cost",
     "task_budget_policy_fingerprint",
 ]
+
+
+def task_budget_reservation_fingerprint(
+    kind: TaskBudgetReservationKind,
+    reservation_key: str,
+    payload: dict[str, Any],
+) -> str:
+    encoded = json.dumps(
+        {
+            "kind": kind.value,
+            "reservation_key": reservation_key,
+            "payload": payload,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+
+def renewable_resume_reservation_fingerprint(execution_id, source_revision, lease, claim_id):
+    """Canonical RESUME_EXECUTION payload shared by staging and fencing."""
+    return task_budget_reservation_fingerprint(
+        TaskBudgetReservationKind.RESUME_EXECUTION,
+        f"{execution_id}:{source_revision}",
+        {"execution_id": execution_id, "source_revision": source_revision,
+         "delegated": lease.delegated, "renewable_lease": lease.marker(),
+         "resume_claim_id": claim_id},
+    )

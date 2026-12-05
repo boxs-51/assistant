@@ -9,6 +9,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 
 from ....domain.schemas.renewable_task_lease import RenewableTaskLease
+from ....domain.schemas.task_budget import renewable_resume_reservation_fingerprint
 from ..interfaces.repository import BaseRepository
 from ..transcript_representation import (
     HARD_MAX_DELTA_DEPTH,
@@ -1323,11 +1324,29 @@ class AgentRepository(BaseRepository):
         if lease.activation_kind != "ROOT":
             await self._require_descendant_lease_admission(row, lease, task, branch)
         if lease.lease_generation > 1:
-            receipt = await self.get_task_budget_reservation(
-                lease.task_id, "RESUME_EXECUTION", f"{row.id}:{row.revision - 1}",
-                expected_incarnation_generation=lease.task_budget_incarnation_generation)
-            if receipt is None:
-                self._fresh_conflict("Renewable continuation receipt missing.")
+            source_revision = row.revision - 1
+            claims = (await self.session.execute(
+                select(AgentResumeClaimRecord).where(
+                    AgentResumeClaimRecord.execution_id == row.id,
+                    AgentResumeClaimRecord.expected_execution_revision == source_revision,
+                    AgentResumeClaimRecord.consumed_execution_revision == row.revision,
+                    AgentResumeClaimRecord.state == "CONSUMED",
+                ))).scalars().all()
+            if (len(claims) != 1 or claims[0].checkpoint_id != row.current_checkpoint_id
+                    or claims[0].user_id != task.created_by
+                    or claims[0].client_id != row.bound_client_id
+                    or claims[0].connection_id != row.bound_connection_id):
+                self._fresh_conflict("Renewable continuation claim identity changed.")
+            await self._require_resume_receipt(row.id, source_revision, lease, claims[0].claim_id)
+
+    async def _require_resume_receipt(self, execution_id, source_revision, lease, claim_id):
+        receipt = await self.get_task_budget_reservation(
+            lease.task_id, "RESUME_EXECUTION", f"{execution_id}:{source_revision}",
+            expected_incarnation_generation=lease.task_budget_incarnation_generation)
+        expected = renewable_resume_reservation_fingerprint(
+            execution_id, source_revision, lease, claim_id)
+        if receipt is None or receipt.payload_fingerprint != expected:
+            self._fresh_conflict("Renewable continuation receipt fingerprint changed.")
 
     async def _require_descendant_lease_admission(self, row, lease, task, branch):
         kind = lease.activation_kind
@@ -1567,11 +1586,7 @@ class AgentRepository(BaseRepository):
             if expiry <= now:
                 self._fresh_conflict("Renewable resume WAIT expired.")
         await self.require_released_task_source(row)
-        for kind in ("RELEASE_EXECUTION", "RESUME_EXECUTION"):
-            if await self.get_task_budget_reservation(lease.task_id, kind,
-                    f"{execution_id}:{source_revision}",
-                    expected_incarnation_generation=lease.task_budget_incarnation_generation) is None:
-                self._fresh_conflict("Renewable resume reservation missing.")
+        await self._require_resume_receipt(execution_id, source_revision, lease, claim_id)
         allowed = {"state", "wait_reason", "wait_expires_at", "bound_client_id", "bound_connection_id", "started_at"}
         if set(values) - allowed or values.get("state") != "RUNNING" or values.get("wait_reason") is not None:
             self._fresh_conflict("Invalid renewable resume transition.")

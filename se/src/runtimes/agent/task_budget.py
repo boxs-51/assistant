@@ -22,6 +22,8 @@ from ...domain.schemas.task_budget import (
     TaskBudgetState,
     normalize_task_budget_cost,
     task_budget_policy_fingerprint,
+    task_budget_reservation_fingerprint as _reservation_fingerprint,
+    renewable_resume_reservation_fingerprint,
 )
 from .contracts.fork import (
     ForkAdmission,
@@ -230,22 +232,6 @@ def _normalize_task_store_values(
     return normalized
 
 
-def _reservation_fingerprint(
-    kind: TaskBudgetReservationKind,
-    reservation_key: str,
-    payload: dict[str, Any],
-) -> str:
-    encoded = json.dumps(
-        {
-            "kind": kind.value,
-            "reservation_key": reservation_key,
-            "payload": payload,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _root_branch_id(task_id: str) -> str:
@@ -430,12 +416,11 @@ async def prepare_resume_capacity_in_uow(
                 or renewable_lease.task_budget_incarnation_generation != expected_generation
                 or not resume_claim_id):
             raise TaskBudgetConflictError("Renewable resume capacity scope changed.")
-        payload.update(renewable_lease=renewable_lease.marker(), resume_claim_id=resume_claim_id)
-    fingerprint = _reservation_fingerprint(
-        TaskBudgetReservationKind.RESUME_EXECUTION,
-        reservation_key,
-        payload,
-    )
+        fingerprint = renewable_resume_reservation_fingerprint(
+            execution_id, source_revision, renewable_lease, resume_claim_id)
+    else:
+        fingerprint = _reservation_fingerprint(
+            TaskBudgetReservationKind.RESUME_EXECUTION, reservation_key, payload)
     existing = await uow.agents.get_task_budget_reservation(
         task_id,
         TaskBudgetReservationKind.RESUME_EXECUTION.value,
