@@ -4494,6 +4494,7 @@ class TaskBudgetService:
         pending_invocations: Sequence[dict[str, Any]] = (),
         recovery_fence: Mapping[str, Any] | None = None,
         expected_incarnation_generation: int | None = None,
+        renewable_lease: RenewableTaskLease | None = None,
     ) -> int:
         """Atomically release one RUNNING execution's active capacity."""
         target_state = str(transition_values.get("state") or "")
@@ -4513,6 +4514,19 @@ class TaskBudgetService:
             raise ValueError(
                 "checkpoint_values are only valid for WAITING transitions"
             )
+
+        if renewable_lease is not None:
+            if (not isinstance(renewable_lease, RenewableTaskLease)
+                    or renewable_lease.task_id != task_id or delegated
+                    or recovery_fence is not None
+                    or expected_incarnation_generation not in (
+                        None, renewable_lease.task_budget_incarnation_generation)
+                    or (target_state == "WAITING") != (checkpoint_values is not None)
+                    or (checkpoint_values is None and pending_invocations)):
+                raise TaskBudgetConflictError("Invalid renewable Task finish authority.")
+            return await self._finish_renewable_task(
+                execution_id, source_revision, transition_values, renewable_lease,
+                checkpoint_values, pending_invocations)
 
         def mutate(budget: TaskBudget) -> dict[str, Any]:
             if budget.active_executions <= 0:
@@ -4568,6 +4582,44 @@ class TaskBudgetService:
                 expected_incarnation_generation
             ),
         )
+
+    async def _finish_renewable_task(self, execution_id, source_revision, values, lease,
+                                     checkpoint_values, pending_invocations):
+        """Exact release receipt, scoped root lease, one SQL transaction."""
+        normalized = _normalize_execution_store_values(values)
+        key = f"{execution_id}:{source_revision + 1}"
+        fingerprint = _reservation_fingerprint(
+            TaskBudgetReservationKind.RELEASE_EXECUTION, key,
+            {"renewable_lease": lease.marker(), "transition": normalized,
+             "checkpoint": checkpoint_values, "pending_invocations": list(pending_invocations)})
+        async with self._uow_factory() as uow:
+            execution, budget = await uow.agents.lock_renewable_task_finish(execution_id, lease)
+            receipt = await uow.agents.get_task_budget_reservation(
+                lease.task_id, "RELEASE_EXECUTION", key,
+                expected_incarnation_generation=lease.task_budget_incarnation_generation)
+            if receipt is not None:
+                self._verify_reservation(receipt, fingerprint)
+                if (execution.revision != source_revision + 1
+                        or execution.state != normalized["state"]
+                        or execution.owner_instance_id is not None or execution.lease_expires_at is not None):
+                    raise TaskBudgetConflictError("Renewable Task release receipt no longer matches.")
+                if checkpoint_values is not None:
+                    await verify_committed_waiting_checkpoint(
+                        uow, execution=execution, source_revision=source_revision,
+                        checkpoint_values=checkpoint_values, pending_invocations=pending_invocations)
+                await uow.commit()
+                return source_revision + 1
+            if execution.state != "RUNNING" or execution.revision != source_revision:
+                raise TaskBudgetConflictError("Renewable Task release source changed.")
+            if checkpoint_values is not None:
+                normalized = await stage_waiting_checkpoint(
+                    uow, execution=execution, source_revision=source_revision,
+                    transition_values=normalized, checkpoint_values=checkpoint_values,
+                    pending_invocations=pending_invocations, fresh_lease=lease.fence())
+            await uow.agents.finish_renewable_task_execution(
+                execution_id, source_revision, normalized, lease=lease, fingerprint=fingerprint)
+            await uow.commit()
+            return source_revision + 1
 
     async def reserve_tool_call_batch(
         self,

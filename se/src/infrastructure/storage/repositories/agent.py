@@ -1328,6 +1328,71 @@ class AgentRepository(BaseRepository):
         self._require_task_lease_row(row, owner_instance_id, lease_generation)
         return row
 
+    async def lock_renewable_task_finish(self, execution_id, lease):
+        """Lock original scope, also allowing exact released-state receipt lookup."""
+        task = await self.lock_task_gc_serialization_fence(lease.task_id)
+        budget = await self.get_task_budget_for_update(lease.task_id)
+        branch = await self.get_task_branch_for_update(lease.branch_id)
+        row = await self.lock_execution_mutation(execution_id)
+        if (not self._marked_task_lease(row) or row.task_id != lease.task_id
+                or row.branch_id != lease.branch_id
+                or row.context_state["_uar_fresh_lease"] != lease.marker()
+                or row.lease_generation != lease.lease_generation
+                or budget is None
+                or budget.incarnation_generation != lease.task_budget_incarnation_generation):
+            self._fresh_conflict("Task finish authority or incarnation lost.")
+        if row.state == "RUNNING":
+            self._require_task_lease_row(row, lease.owner_instance_id, lease.lease_generation)
+            await self._require_task_lease_scope(row, lease, task, budget, branch)
+        elif row.owner_instance_id is not None or row.lease_expires_at is not None:
+            self._fresh_conflict("Released Task execution still has a lease.")
+        return row, budget
+
+    async def finish_renewable_task_execution(self, execution_id, source_revision, values, *,
+                                              lease: RenewableTaskLease, fingerprint: str):
+        """Release capacity and lease together with one durable receipt."""
+        row, budget = await self.lock_renewable_task_finish(execution_id, lease)
+        if row.state != "RUNNING" or row.revision != source_revision:
+            self._fresh_conflict("Task finish source changed.")
+        allowed = {"state", "wait_reason", "wait_expires_at", "result", "error",
+                   "completed_at", "remaining_active_budget_seconds",
+                   "current_checkpoint_id", "bound_connection_id", "bound_client_id"}
+        if set(values) - allowed or values.get("state") not in {
+            "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "WAITING"
+        }:
+            self._fresh_conflict("Invalid renewable Task finish fields.")
+        if values["state"] == "WAITING":
+            checkpoint = await self.get_execution_checkpoint(values.get("current_checkpoint_id"))
+            if (checkpoint is None or checkpoint.execution_id != row.id
+                    or checkpoint.task_id != row.task_id or checkpoint.branch_id != row.branch_id
+                    or checkpoint.session_id != row.session_id
+                    or checkpoint.execution_revision != source_revision + 1
+                    or checkpoint.wait_reason != values.get("wait_reason")
+                    or checkpoint.transcript_ref is None or values.get("completed_at") is not None):
+                self._fresh_conflict("Task WAITING requires normalized staged checkpoint.")
+        elif "current_checkpoint_id" in values or values.get("wait_reason") is not None:
+            self._fresh_conflict("Terminal Task finish cannot install WAITING.")
+        key = f"{execution_id}:{source_revision + 1}"
+        if await self.get_task_budget_reservation(lease.task_id, "RELEASE_EXECUTION", key,
+                expected_incarnation_generation=lease.task_budget_incarnation_generation) is not None:
+            self._fresh_conflict("Task release receipt already exists before finish.")
+        updated_budget = await self.compare_and_set_task_budget(
+            lease.task_id, budget.revision, {"active_executions": budget.active_executions - 1},
+            expected_incarnation_generation=lease.task_budget_incarnation_generation)
+        if updated_budget is None:
+            self._fresh_conflict("Task release budget CAS lost.")
+        self._require_task_lease_row(row, lease.owner_instance_id, lease.lease_generation)
+        updated = await self._compare_and_set_execution(execution_id, source_revision,
+            {**values, "owner_instance_id": None, "lease_expires_at": None})
+        if updated is None:
+            self._fresh_conflict("Task release execution CAS lost.")
+        await self.save_task_budget_reservation({
+            "task_id": lease.task_id, "kind": "RELEASE_EXECUTION", "reservation_key": key,
+            "payload_fingerprint": fingerprint,
+            "task_budget_incarnation_generation": lease.task_budget_incarnation_generation,
+        })
+        return updated
+
     async def has_active_renewable_task_execution_lease(self, execution_id, *, owner_instance_id, lease_generation):
         """Read-only advisory check, never a dispatch transaction."""
         try:
@@ -2201,6 +2266,9 @@ class AgentRepository(BaseRepository):
             elif "current_checkpoint_id" in values or values.get("wait_reason") is not None:
                 self._fresh_conflict("Fresh terminal transition cannot install a wait.")
             values = {**values, "owner_instance_id": None, "lease_expires_at": None}
+        return await self._compare_and_set_execution(execution_id, expected_revision, values)
+
+    async def _compare_and_set_execution(self, execution_id, expected_revision, values):
         next_values = dict(values)
         next_values["revision"] = expected_revision + 1
         result = await self.session.execute(
@@ -2725,8 +2793,23 @@ class AgentRepository(BaseRepository):
         )
         return existing
 
+    async def _guard_checkpoint_write(self, execution_id, fresh_lease):
+        if fresh_lease is not None:
+            row = await self.get_execution(execution_id)
+            if self._marked_task_lease(row):
+                if set(fresh_lease) != {"owner_instance_id", "lease_generation"}:
+                    self._fresh_conflict("Invalid Task checkpoint fence.")
+                return await self.lock_renewable_task_execution_lease(execution_id, **fresh_lease)
+        return await self._guard_execution_write(execution_id, fresh_lease)
+
     async def save_execution_checkpoint(self, values: Dict[str, Any], *, fresh_lease=None):
-        await self._guard_execution_write(values["execution_id"], fresh_lease)
+        row = await self._guard_checkpoint_write(values["execution_id"], fresh_lease)
+        if self._marked_task_lease(row) and (
+            values.get("task_id") != row.task_id or values.get("branch_id") != row.branch_id
+            or values.get("session_id") != row.session_id
+            or values.get("execution_revision") != row.revision + 1
+        ):
+            self._fresh_conflict("Task checkpoint identity does not match lease scope.")
         record = AgentExecutionCheckpointRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -2857,7 +2940,7 @@ class AgentRepository(BaseRepository):
     ):
         checkpoint = await self.get_execution_checkpoint(values["checkpoint_id"])
         if checkpoint is not None:
-            await self._guard_execution_write(checkpoint.execution_id, fresh_lease)
+            await self._guard_checkpoint_write(checkpoint.execution_id, fresh_lease)
         record = AgentCheckpointPendingInvocationRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -2880,7 +2963,7 @@ class AgentRepository(BaseRepository):
         for checkpoint_id in {item["checkpoint_id"] for item in values}:
             checkpoint = await self.get_execution_checkpoint(checkpoint_id)
             if checkpoint is not None:
-                await self._guard_execution_write(checkpoint.execution_id, fresh_lease)
+                await self._guard_checkpoint_write(checkpoint.execution_id, fresh_lease)
         await self.session.execute(
             insert(AgentCheckpointPendingInvocationRecord),
             [dict(item) for item in values],
