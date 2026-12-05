@@ -5,6 +5,7 @@ import math
 from typing import Any, Mapping
 
 from ...domain.schemas.agent_execution import AgentExecutionLimits
+from .contracts.fork import fork_runtime_seed_fingerprint
 from .contracts.retry import (
     RetryPlan,
     retry_plan_fingerprint,
@@ -70,6 +71,29 @@ def _fork_seed_context_state(receipt) -> dict[str, Any] | None:
         "trace_id": seed.get("trace_id"),
         "limits": dict(seed.get("limits") or {}),
     }
+
+
+def _needs_fork_retry_seed(state) -> bool:
+    return not isinstance(state, Mapping) or set(state) == {"_uar_fresh_lease"}
+
+
+def _retry_context_from_fork_seed(state, receipt):
+    """Recover marker-only Fork seed without dropping source proof."""
+    seed = _fork_seed_context_state(receipt)
+    if isinstance(state, Mapping):
+        # Only the exact marker-only state can use the immutable Fork seed.
+        try:
+            valid = (seed is not None and fork_runtime_seed_fingerprint(
+                receipt.runtime_seed_json) == receipt.runtime_seed_fingerprint)
+        except (TypeError, ValueError, KeyError, AttributeError):
+            valid = False
+        if not valid:
+            raise RetryPlanRejected(
+                "RETRY_RUNTIME_CONTEXT_CONFLICT",
+                "Marked Fork runtime seed receipt is invalid.",
+            )
+        return {**seed, "_uar_fresh_lease": state["_uar_fresh_lease"]}
+    return seed
 
 
 def _runtime_proof(
@@ -460,7 +484,7 @@ class AgentRetryPlanningService:
             )
 
         runtime_context_state = getattr(execution, "context_state", None)
-        if not isinstance(runtime_context_state, Mapping):
+        if _needs_fork_retry_seed(runtime_context_state):
             loader = getattr(
                 self._store, "load_fork_admission_by_execution", None
             )
@@ -469,7 +493,7 @@ class AgentRetryPlanningService:
                 if callable(loader)
                 else None
             )
-            runtime_context_state = _fork_seed_context_state(receipt)
+            runtime_context_state = _retry_context_from_fork_seed(runtime_context_state, receipt)
         (
             request_fingerprint,
             source_context_fingerprint,
@@ -622,11 +646,11 @@ async def revalidate_retry_plan_in_uow(
         )
 
     runtime_context_state = getattr(execution, "context_state", None)
-    if not isinstance(runtime_context_state, Mapping):
+    if _needs_fork_retry_seed(runtime_context_state):
         receipt = await uow.agents.get_task_fork_admission_by_execution(
             execution.id
         )
-        runtime_context_state = _fork_seed_context_state(receipt)
+        runtime_context_state = _retry_context_from_fork_seed(runtime_context_state, receipt)
     (
         request_fingerprint,
         source_context_fingerprint,

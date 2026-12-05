@@ -215,27 +215,19 @@ def _utc_now() -> datetime:
 
 
 async def _retry_source_context_state_in_uow(uow, execution) -> dict[str, Any]:
+    from .retry_planning import _needs_fork_retry_seed, _retry_context_from_fork_seed
+
     state = getattr(execution, "context_state", None)
-    if isinstance(state, Mapping):
-        seed = dict(state)
-        if "_uar_fresh_lease" in seed:
-            await uow.agents.require_released_task_source(execution)
-            seed.pop("_uar_fresh_lease")
-        return seed
-    receipt = await uow.agents.get_task_fork_admission_by_execution(
-        execution.id
-    )
-    seed = dict(getattr(receipt, "runtime_seed_json", None) or {})
-    if not seed:
-        return {}
-    return {
-        "request_id": seed.get("request_id"),
-        "workflow_id": seed.get("workflow_id"),
-        "metadata": dict(seed.get("metadata") or {}),
-        "causation_id": seed.get("causation_id"),
-        "trace_id": seed.get("trace_id"),
-        "limits": dict(seed.get("limits") or {}),
-    }
+    marked = isinstance(state, Mapping) and "_uar_fresh_lease" in state
+    if marked:
+        await uow.agents.require_released_task_source(execution)
+    if _needs_fork_retry_seed(state):
+        receipt = await uow.agents.get_task_fork_admission_by_execution(execution.id)
+        state = _retry_context_from_fork_seed(state, receipt)
+    seed = dict(state or {})
+    if marked:
+        seed.pop("_uar_fresh_lease")
+    return seed
 
 
 async def _load_aggregate_source_executions_in_uow(
@@ -1268,6 +1260,10 @@ class DurableAgentStore:
             source_context_state = await _retry_source_context_state_in_uow(
                 uow, source
             )
+            replay_seed = dict(execution.context_state or {})
+            if "_uar_fresh_lease" in replay_seed:
+                await uow.agents.require_retry_replay_lease(execution, receipt, budget)
+                replay_seed.pop("_uar_fresh_lease")
             canonical_checkpoint_transcript = None
             if receipt.source_checkpoint_id is not None:
                 checkpoint = await uow.agents.get_execution_checkpoint(
@@ -1337,7 +1333,7 @@ class DurableAgentStore:
                 )
                 or retry_value_fingerprint(dict(execution.request or {}))
                 != retry_value_fingerprint(dict(source.request or {}))
-                or retry_value_fingerprint(dict(execution.context_state or {}))
+                or retry_value_fingerprint(replay_seed)
                 != retry_value_fingerprint(source_context_state)
             ):
                 raise RetryControlError(

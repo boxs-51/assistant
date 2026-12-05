@@ -1280,7 +1280,7 @@ class AgentRepository(BaseRepository):
         )
         return row.scalar_one_or_none()
 
-    def _require_task_lease_row(self, row, owner, generation):
+    def _require_task_lease_identity(self, row):
         if not self._marked_task_lease(row):
             self._fresh_conflict("Renewable Task lease is missing.")
         marker = row.context_state["_uar_fresh_lease"]
@@ -1288,13 +1288,18 @@ class AgentRepository(BaseRepository):
             lease = RenewableTaskLease(**marker)
         except (TypeError, ValueError):
             self._fresh_conflict("Invalid Task lease provenance.")
+        if (marker != lease.marker() or not lease.matches_execution(row)
+                or row.task_id != lease.task_id or row.branch_id != lease.branch_id
+                or row.lease_generation != lease.lease_generation):
+            self._fresh_conflict("Task lease identity changed.")
+        return lease
+
+    def _require_task_lease_row(self, row, owner, generation):
+        lease = self._require_task_lease_identity(row)
         if (lease.owner_instance_id != owner or lease.lease_generation != generation
                 or type(generation) is not int or generation <= 0
-                or row.owner_instance_id != owner or row.lease_generation != generation
-                or row.task_id != lease.task_id or row.branch_id != lease.branch_id
-                or row.state != "RUNNING" or not lease.matches_execution(row)
-                or marker != lease.marker() or row.lease_expires_at is None
-                or row.lease_expires_at <= datetime.now(timezone.utc)):
+                or row.owner_instance_id != owner or row.state != "RUNNING"
+                or row.lease_expires_at is None or row.lease_expires_at <= datetime.now(timezone.utc)):
             self._fresh_conflict("Renewable Task lease fence lost.")
         return lease
 
@@ -1389,17 +1394,8 @@ class AgentRepository(BaseRepository):
         Caller owns existing admission transaction and source lineage checks.
         Source may no longer be branch head; never acquire or transfer its lease.
         """
-        if not self._marked_task_lease(row):
-            self._fresh_conflict("Marked Task source required.")
-        marker = row.context_state["_uar_fresh_lease"]
-        try:
-            lease = RenewableTaskLease(**marker)
-        except (TypeError, ValueError):
-            self._fresh_conflict("Invalid released Task source marker.")
-        if (marker != lease.marker() or not lease.matches_execution(row)
-                or row.task_id != lease.task_id or row.branch_id != lease.branch_id
-                or row.lease_generation != lease.lease_generation
-                or row.state not in {"WAITING", "COMPLETED", "FAILED", "TIMEOUT", "CANCELLED"}
+        lease = self._require_task_lease_identity(row)
+        if (row.state not in {"WAITING", "COMPLETED", "FAILED", "TIMEOUT", "CANCELLED"}
                 or row.owner_instance_id is not None or row.lease_expires_at is not None):
             self._fresh_conflict("Released Task source provenance changed.")
         task = await self.get_task(lease.task_id)
@@ -1418,6 +1414,22 @@ class AgentRepository(BaseRepository):
                 self._fresh_conflict("Released Task source reservation missing.")
         if lease.activation_kind != "ROOT":
             await self._require_descendant_lease_admission(row, lease, task, branch)
+        return lease
+
+    async def require_retry_replay_lease(self, row, receipt, budget):
+        """Identity-only readback, including an expired RUNNING lease; no runner grant."""
+        lease = self._require_task_lease_identity(row)
+        if (lease.activation_kind != "RETRY" or row.revision < 2
+                or receipt.execution_id != row.id or receipt.plan_fingerprint != lease.admission_fingerprint
+                or budget.incarnation_generation != lease.task_budget_incarnation_generation):
+            self._fresh_conflict("Retry replay lease provenance changed.")
+        if row.state == "RUNNING":
+            if row.owner_instance_id != lease.owner_instance_id or row.lease_expires_at is None:
+                self._fresh_conflict("Retry replay owner identity changed.")
+        elif row.state in {"COMPLETED", "FAILED", "TIMEOUT", "CANCELLED"}:
+            await self.require_released_task_source(row)
+        else:
+            self._fresh_conflict("Invalid marked Retry replay lifecycle.")
         return lease
 
     async def lock_renewable_task_execution_lease(self, execution_id, *, owner_instance_id, lease_generation):
