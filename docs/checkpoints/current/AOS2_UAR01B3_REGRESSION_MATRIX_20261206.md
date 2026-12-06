@@ -186,3 +186,6 @@ Both remaining chains exited 0, output complete. Live grant split 4+4; owned run
 
 ## Superseding source 8a3f88b8
 Post-commit result grant RED-first: [checkpoint](AOS2_UAR01B3_POST_COMMIT_RESULT_GRANT_20261206.md). New source scoped 3 new + 6 baseline PASS (9/194 SQLite tests); 185 not rerun on new source. Prior 191/191 remains frozen at 6d88ea44. No physical transport or PostgreSQL acceptance claimed.
+
+## Separate PostgreSQL parity (a9b75b7a)
+[Checkpoint](AOS2_UAR01B3_POSTGRES_RENEWABLE_PARITY_20261206.md): real PostgreSQL 18.7 isolated, 4/4 PASS, exit 0, no skip; cluster stop/port/data cleanup verified. Production source unchanged from 8a3f88b8. SQLite manifest remains 194 tests (9 PASS, 185 NOT_RUN); exclude test_uar01b3_postgres_parity.py from SQLite-only collection and run its 4 selectors with required PostgreSQL backend separately. Frozen 191/191 at 6d88ea44 retained. Physical transport/delivery revocation and PostgreSQL live grant/epoch lock-order parity remain OPEN.
