@@ -3014,6 +3014,11 @@ class AgentRuntime:
                         **accounting_kwargs,
                     )
 
+                # The provider has already incurred usage. Account it before
+                # rechecking the current grant; denial must not erase usage.
+                if fresh_lease is not None and context.task_id is not None:
+                    await self._durable_store.require_live_task_runner_grant(
+                        context, fresh_lease, catalog=self.personal_agent_catalog)
                 await self._publish(
                     AgentEventName.INFERENCE_COMPLETED,
                     context,
