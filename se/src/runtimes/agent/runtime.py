@@ -773,7 +773,7 @@ class AgentRuntime:
         )
 
     @staticmethod
-    def _require_resume_row_authority(execution, consumed, fresh_lease):
+    def _require_resume_row_authority(execution, consumed, fresh_lease, *, allow_compensation=False):
         """Never let a marked row fall back to legacy preparation/recovery."""
         state = getattr(execution, "context_state", None)
         marked = isinstance(state, Mapping) and "_uar_fresh_lease" in state
@@ -783,12 +783,15 @@ class AgentRuntime:
                 raise LeaseAuthorityConflictError("RESUME_OWNED_PREPARATION_REQUIRED",
                     "Renewable resume requires the owned runner.")
             return
+        claim = state.get("_uar_runner_claim") if marked else None
+        expected_claim = {"lease_generation": lease.lease_generation,
+            "execution_revision": consumed.consumed_execution_revision} if lease is not None else None
+        if allow_compensation and isinstance(claim, Mapping) and claim.get("purpose") == "COMPENSATION":
+            expected_claim = {**expected_claim, "purpose": "COMPENSATION"} if expected_claim else None
         if (not marked or lease is None or consumed.already_consumed
                 or fresh_lease != lease.projection_fence(execution.id)
                 or state["_uar_fresh_lease"] != lease.marker()
-                or state.get("_uar_runner_claim") != {
-                    "lease_generation": lease.lease_generation,
-                    "execution_revision": consumed.consumed_execution_revision}
+                or claim != expected_claim
                 or execution.owner_instance_id != lease.owner_instance_id
                 or execution.lease_generation != lease.lease_generation):
             raise LeaseAuthorityConflictError("RESUME_OWNED_PREPARATION_REQUIRED",
@@ -1239,7 +1242,7 @@ class AgentRuntime:
                 "Recovery no longer owns the consumed RUNNING revision.",
             )
 
-        self._require_resume_row_authority(execution, consumed, fresh_lease)
+        self._require_resume_row_authority(execution, consumed, fresh_lease, allow_compensation=True)
         remaining = context.freeze_active_budget()
         if remaining is None:
             remaining = consumed.remaining_active_budget_seconds

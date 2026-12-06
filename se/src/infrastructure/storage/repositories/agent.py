@@ -1228,7 +1228,7 @@ class AgentRepository(BaseRepository):
                     principal_fingerprint=receipt.get("principal_fingerprint"))):
             self._fresh_conflict("Task runner seed receipt changed or missing.")
 
-    async def consume_task_runner_claim(self, row, fresh_lease, revision, *, principal_fingerprint):
+    async def consume_task_runner_claim(self, row, fresh_lease, revision, *, principal_fingerprint, compensation_only=False):
         """Single-use claim under the existing Task/branch/execution writer locks."""
         row = await self.lock_task_projection_lease(row.id, fresh_lease)
         if row.revision != revision or "_uar_runner_claim" in row.context_state:
@@ -1237,8 +1237,10 @@ class AgentRepository(BaseRepository):
         if (not principal_fingerprint or row.context_state["_uar_runner_seed"].get("principal_fingerprint")
                 != principal_fingerprint):
             self._fresh_conflict("Task runner principal snapshot changed or missing.")
-        row.context_state = {**row.context_state, "_uar_runner_claim": {
-            "lease_generation": row.lease_generation, "execution_revision": revision}}
+        claim = {"lease_generation": row.lease_generation, "execution_revision": revision}
+        if compensation_only:
+            claim["purpose"] = "COMPENSATION"
+        row.context_state = {**row.context_state, "_uar_runner_claim": claim}
         await self.session.flush()
 
     async def _guard_projection_write(self, execution_id, fresh_lease=None):

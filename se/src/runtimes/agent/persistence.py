@@ -2328,8 +2328,6 @@ class DurableAgentStore:
 
     async def require_live_task_runner_grant(self, context, fresh_lease, *, catalog=None):
         """Reprove the active grant at an execution boundary, not a dispatch transaction."""
-        if not self._needs_live_task_runner_grant(context, fresh_lease, catalog):
-            return
         async with self.uow_factory() as uow:
             row = await self._lock_projection_lease_in_uow(uow, context.execution_id, fresh_lease)
             receipt = row.context_state.get("_uar_runner_seed") or {}
@@ -2337,7 +2335,8 @@ class DurableAgentStore:
             if (claim != {"lease_generation": row.lease_generation, "execution_revision": row.revision}
                     or receipt.get("principal_fingerprint") != runner_principal_fingerprint(context.agent, context.identity)):
                 raise LeaseAuthorityConflictError("LEASE_RUNNER_GRANT_REJECTED", "Runner principal changed.")
-            await self._require_live_task_runner_grant_in_uow(uow, row, context, catalog)
+            if self._needs_live_task_runner_grant(context, fresh_lease, catalog):
+                await self._require_live_task_runner_grant_in_uow(uow, row, context, catalog)
             self._require_projection_lease_now(row, fresh_lease)
             await uow.commit()
 
@@ -2384,7 +2383,8 @@ class DurableAgentStore:
             if not compensation_only and self._needs_live_task_runner_grant(context, fresh_lease, catalog):
                 await self._require_live_task_runner_grant_in_uow(uow, row, context, catalog)
             await uow.agents.consume_task_runner_claim(row, fresh_lease, revision,
-                principal_fingerprint=runner_principal_fingerprint(context.agent, context.identity))
+                principal_fingerprint=runner_principal_fingerprint(context.agent, context.identity),
+                compensation_only=compensation_only)
             await uow.commit()
 
     async def has_active_fresh_execution_lease(
