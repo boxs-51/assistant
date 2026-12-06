@@ -1275,7 +1275,10 @@ class DurableAgentStore:
             replay_seed = dict(execution.context_state or {})
             if "_uar_fresh_lease" in replay_seed:
                 await uow.agents.require_retry_replay_lease(execution, receipt, budget)
-                replay_seed.pop("_uar_fresh_lease")
+                # Identity-only replay compares the admitted business seed,
+                # not server-owned execution authority added at activation.
+                for key in ("_uar_fresh_lease", "_uar_runner_seed", "_uar_runner_claim"):
+                    replay_seed.pop(key, None)
             canonical_checkpoint_transcript = None
             if receipt.source_checkpoint_id is not None:
                 checkpoint = await uow.agents.get_execution_checkpoint(
