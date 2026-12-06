@@ -16,7 +16,7 @@ async def consume_and_replay(store, svc, plan, identity, agent):
     assert replay.preactivation and replay.admission.execution_id == admitted.execution_id
     boot = await store.prepare_retry_execution_context(admitted.execution_id, identity=identity, agent=agent)
     active = await store.activate_retry_execution(boot, identity=identity,
-        lease_owner_instance_id="retry-worker", lease_seconds=120)
+        lease_owner_instance_id="retry-worker", lease_seconds=120, sql_only_publication=True)
     running = await store.load_execution(admitted.execution_id)
     budget = await svc.get_budget(plan.task_id)
     replay = await store.load_retry_replay(**args)

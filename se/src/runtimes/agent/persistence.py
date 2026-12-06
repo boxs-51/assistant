@@ -945,6 +945,7 @@ class DurableAgentStore:
         now_utc: datetime | None = None,
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
+        sql_only_publication: bool = False,
     ) -> AggregateActivationResult:
         """Atomically acquire the single R9-F aggregate activation winner."""
 
@@ -982,6 +983,11 @@ class DurableAgentStore:
             self._validate_fresh_lease_duration(lease_seconds)
         activated_at = _utc_datetime(now_utc) or datetime.now(timezone.utc)
         async with self.uow_factory() as uow:
+            if sql_only_publication and (not renewable or require_active_owner
+                    or not self._allow_sqlite_fixture_runner
+                    or uow.session.get_bind().dialect.name != "sqlite"):
+                raise LeaseAuthorityConflictError("LEASE_SQL_ONLY_PUBLICATION_DENIED",
+                    "SQL-only descendant publication requires explicit isolated fixture authority.")
             # Frozen R9 order:
             # Task -> TaskBudget -> target Branch -> source Executions(sorted)
             # -> immutable receipt -> aggregate Execution CAS.
@@ -1192,7 +1198,7 @@ class DurableAgentStore:
                 base_checkpoint_id=target_source.current_checkpoint_id,
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
-                    "lease_seconds": lease_seconds, "principal_fingerprint": bootstrap.runner_principal_fingerprint} if renewable else {}),
+                    "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint)} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -1579,6 +1585,7 @@ class DurableAgentStore:
         now_utc: datetime | None = None,
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
+        sql_only_publication: bool = False,
     ) -> RetryActivationResult:
         """Atomically acquire the single R9-C retry activation winner."""
 
@@ -1614,6 +1621,11 @@ class DurableAgentStore:
             self._validate_fresh_lease_duration(lease_seconds)
         activated_at = _utc_datetime(now_utc) or datetime.now(timezone.utc)
         async with self.uow_factory() as uow:
+            if sql_only_publication and (not renewable or require_active_owner
+                    or not self._allow_sqlite_fixture_runner
+                    or uow.session.get_bind().dialect.name != "sqlite"):
+                raise LeaseAuthorityConflictError("LEASE_SQL_ONLY_PUBLICATION_DENIED",
+                    "SQL-only descendant publication requires explicit isolated fixture authority.")
             # R9 lock order: Task -> Budget -> Branch -> source Execution ->
             # immutable receipt -> retry Execution CAS.
             if renewable and not require_active_owner:
@@ -1710,7 +1722,7 @@ class DurableAgentStore:
                 source_execution_id=source.id,
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
-                    "lease_seconds": lease_seconds, "principal_fingerprint": bootstrap.runner_principal_fingerprint} if renewable else {}),
+                    "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint)} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -1744,6 +1756,7 @@ class DurableAgentStore:
         now_utc: datetime | None = None,
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
+        sql_only_publication: bool = False,
     ) -> ForkActivationResult:
         """Atomically acquire R8-F RUNNING@1 -> RUNNING@2 authority."""
 
@@ -1785,6 +1798,11 @@ class DurableAgentStore:
         activated_at = _utc_datetime(now_utc) or datetime.now(timezone.utc)
 
         async with self.uow_factory() as uow:
+            if sql_only_publication and (not renewable or require_active_owner
+                    or not self._allow_sqlite_fixture_runner
+                    or uow.session.get_bind().dialect.name != "sqlite"):
+                raise LeaseAuthorityConflictError("LEASE_SQL_ONLY_PUBLICATION_DENIED",
+                    "SQL-only descendant publication requires explicit isolated fixture authority.")
             # Mandatory lock order frozen by R8-F:
             # Task -> TaskBudget -> Branch -> BranchContext -> immutable receipt -> E2 CAS.
             if renewable and not require_active_owner:
@@ -1980,7 +1998,7 @@ class DurableAgentStore:
                 base_checkpoint_id=receipt.source_checkpoint_id,
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
-                    "lease_seconds": lease_seconds, "principal_fingerprint": bootstrap.runner_principal_fingerprint} if renewable else {}),
+                    "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint)} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()

@@ -1216,11 +1216,12 @@ class AgentRepository(BaseRepository):
                 not isinstance(principal_fingerprint, str) or len(principal_fingerprint) != 64
                 or any(c not in "0123456789abcdef" for c in principal_fingerprint)):
             raise ValueError("Invalid runner principal fingerprint.")
+        publication_mode = "RUNTIME" if principal_fingerprint is not None else "SQL_ONLY"
         payload.update(context_state=state, lease=lease.marker(), execution_revision=revision,
-                       principal_fingerprint=principal_fingerprint)
+                       principal_fingerprint=principal_fingerprint, publication_mode=publication_mode)
         return {"lease_generation": lease.lease_generation, "execution_revision": revision,
                 "fingerprint": sha256(canonical_json_bytes(payload)).hexdigest(),
-                "principal_fingerprint": principal_fingerprint}
+                "principal_fingerprint": principal_fingerprint, "publication_mode": publication_mode}
 
     def require_task_runner_seed(self, row, lease, revision):
         receipt = row.context_state.get("_uar_runner_seed")
@@ -1649,13 +1650,12 @@ class AgentRepository(BaseRepository):
             return
         claim = (row.context_state or {}).get("_uar_runner_claim")
         if claim is None:
-            state = row.context_state or {}
-            seed = state.get("_uar_runner_seed") or {}
-            lease = state["_uar_fresh_lease"]
-            # Root admissions with a prepared principal are runtime-capable,
-            # not the principal-free SQL-only fixture contract.
-            if lease.get("activation_kind", "ROOT") == "ROOT" and seed.get("principal_fingerprint") is not None:
-                self._fresh_conflict("Runtime root publication requires a consumed runner claim.")
+            seed = (row.context_state or {}).get("_uar_runner_seed")
+            if (not isinstance(seed, Mapping) or seed.get("publication_mode") != "SQL_ONLY"
+                    or seed.get("principal_fingerprint") is not None
+                    or seed.get("lease_generation") != row.lease_generation
+                    or seed.get("execution_revision") != row.revision):
+                self._fresh_conflict("Runtime or unclassified publication requires a consumed runner claim.")
             return
         expected = (self.session.sync_session.get_transaction(), row.lease_generation, row.revision,
                     self._task_publication_fingerprint(operation, values))
@@ -1704,7 +1704,11 @@ class AgentRepository(BaseRepository):
         self._require_task_lease_row(row, lease.owner_instance_id, lease.lease_generation)
         state = dict(row.context_state)
         state.pop("_uar_runner_claim", None)
-        state.pop("_uar_runner_seed", None)
+        # Preserve historical runtime classification across WAITING so a
+        # principal-free ResumeClaim cannot downgrade an owned generation.
+        seed = state.get("_uar_runner_seed") or {}
+        if values["state"] != "WAITING" or seed.get("publication_mode") != "RUNTIME":
+            state.pop("_uar_runner_seed", None)
         updated = await self._compare_and_set_execution(execution_id, source_revision,
             {**values, "owner_instance_id": None, "lease_expires_at": None,
              "context_state": state})
@@ -1722,6 +1726,9 @@ class AgentRepository(BaseRepository):
                                               claim_id, claim_revision, principal_fingerprint=None):
         """R7 transaction primitive after claim validation and capacity staging."""
         row, budget = await self.lock_renewable_task_finish(execution_id, previous)
+        prior_seed = (row.context_state or {}).get("_uar_runner_seed")
+        if prior_seed is not None and principal_fingerprint is None:
+            self._fresh_conflict("Runtime WAITING cannot resume with SQL-only publication authority.")
         if (lease != replace(previous, owner_instance_id=lease.owner_instance_id,
                              lease_generation=previous.lease_generation + 1)
                 or row.state != "WAITING" or row.revision != source_revision

@@ -41,7 +41,7 @@ async def test_marked_source_admission(graph, kind):
         first = await svc.aggregate_branches(task, aggregate_request_id="first", **kwargs)
         boot = await store.prepare_aggregate_execution_context(first.execution_id, identity=identity, agent=agent)
         active = await store.activate_aggregate_execution(boot, identity=identity,
-            lease_owner_instance_id="source-worker", lease_seconds=120)
+            lease_owner_instance_id="source-worker", lease_seconds=120, sql_only_publication=True)
         await svc.finish_task_scoped_execution(task, execution_id=first.execution_id, source_revision=2,
             transition_values={"state":"COMPLETED","result":{"winner":"aggregate"}},
             delegated=False, renewable_lease=active.renewable_lease)

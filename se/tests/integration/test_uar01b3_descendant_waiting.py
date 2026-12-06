@@ -11,7 +11,7 @@ async def active_descendant(graph, kind, delegated=False, task_id="task-lineage"
     _, svc, store = graph
     task, eid, boot, identity = await prepare(graph, kind, delegated, task_id=task_id)
     active = await getattr(store, "activate_"+kind+"_execution")(boot, identity=identity,
-        lease_owner_instance_id="worker-a", lease_seconds=120)
+        lease_owner_instance_id="worker-a", lease_seconds=120, sql_only_publication=True)
     row = await store.load_execution(eid)
     return svc, store, active.renewable_lease, row, identity
 
@@ -38,7 +38,11 @@ async def test_descendant_waiting(graph, kind, delegated):
     saved = await store.load_execution(row.id)
     assert saved.state == "WAITING" and saved.revision == 3
     assert saved.owner_instance_id is None and saved.lease_expires_at is None
-    assert saved.context_state == row.context_state
+    # SQL-only seed authority retires on release; all ordinary state and lease
+    # provenance remain unchanged. Runtime WAITING retains its historical seed.
+    assert row.context_state["_uar_runner_seed"]["publication_mode"] == "SQL_ONLY"
+    assert "_uar_runner_seed" not in saved.context_state
+    assert saved.context_state == {k:v for k,v in row.context_state.items() if k != "_uar_runner_seed"}
     assert (await store.load_current_checkpoint(row.id)).transcript_ref
     after = await svc.get_budget(row.task_id)
     assert after.active_executions == before.active_executions-1

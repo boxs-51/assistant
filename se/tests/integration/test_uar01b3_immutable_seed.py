@@ -13,7 +13,12 @@ async def test_projection_and_context_cannot_rewrite_seed(graph,kind):
     before=await svc.get_budget(ctx.task_id)
     row=await store.load_execution(ctx.execution_id)
     changed=[{"role":"user","content":"rewritten seed"}]
-    await store.update_checkpoint(ctx.execution_id,{"transcript":changed},fresh_lease=fence)
+    with pytest.raises(LeaseAuthorityConflictError):
+        await store.update_checkpoint(ctx.execution_id,{"transcript":changed},fresh_lease=fence)
+    async with store.uow_factory() as uow:
+        raw=await uow.agents.get_execution(ctx.execution_id)
+        raw.transcript=changed
+        await uow.commit()
     forged=replace(ctx,branch_base_transcript=changed)
     with pytest.raises(LeaseAuthorityConflictError):
         await store.require_owned_task_handoff(forged,act.activated_execution_revision,fence)

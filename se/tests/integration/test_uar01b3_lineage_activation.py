@@ -73,7 +73,7 @@ async def test_lineage_activation_and_release(graph, kind, delegated):
     activate = getattr(store, "activate_"+kind+"_execution")
     async def attempt(owner):
         return await activate(bootstrap, identity=identity,
-            lease_owner_instance_id=owner, lease_seconds=120)
+            lease_owner_instance_id=owner, lease_seconds=120, sql_only_publication=True)
     outcomes = await asyncio.gather(attempt("worker-a"), attempt("worker-b"), return_exceptions=True)
     winners = [item for item in outcomes if not isinstance(item, BaseException)]
     if not winners:
