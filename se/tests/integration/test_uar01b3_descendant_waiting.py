@@ -38,11 +38,10 @@ async def test_descendant_waiting(graph, kind, delegated):
     saved = await store.load_execution(row.id)
     assert saved.state == "WAITING" and saved.revision == 3
     assert saved.owner_instance_id is None and saved.lease_expires_at is None
-    # SQL-only seed authority retires on release; all ordinary state and lease
-    # provenance remain unchanged. Runtime WAITING retains its historical seed.
+    # WAITING retains historical mode, not a live claim.
     assert row.context_state["_uar_runner_seed"]["publication_mode"] == "SQL_ONLY"
-    assert "_uar_runner_seed" not in saved.context_state
-    assert saved.context_state == {k:v for k,v in row.context_state.items() if k != "_uar_runner_seed"}
+    assert "_uar_runner_claim" not in saved.context_state
+    assert saved.context_state == row.context_state
     assert (await store.load_current_checkpoint(row.id)).transcript_ref
     after = await svc.get_budget(row.task_id)
     assert after.active_executions == before.active_executions-1

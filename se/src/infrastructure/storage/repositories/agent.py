@@ -1704,10 +1704,9 @@ class AgentRepository(BaseRepository):
         self._require_task_lease_row(row, lease.owner_instance_id, lease.lease_generation)
         state = dict(row.context_state)
         state.pop("_uar_runner_claim", None)
-        # Preserve historical runtime classification across WAITING so a
-        # principal-free ResumeClaim cannot downgrade an owned generation.
-        seed = state.get("_uar_runner_seed") or {}
-        if values["state"] != "WAITING" or seed.get("publication_mode") != "RUNTIME":
+        # WAITING retains historical admission mode, never an active claim.
+        # Missing mode must not be interpreted as SQL-only authority.
+        if values["state"] != "WAITING":
             state.pop("_uar_runner_seed", None)
         updated = await self._compare_and_set_execution(execution_id, source_revision,
             {**values, "owner_instance_id": None, "lease_expires_at": None,
@@ -1727,8 +1726,17 @@ class AgentRepository(BaseRepository):
         """R7 transaction primitive after claim validation and capacity staging."""
         row, budget = await self.lock_renewable_task_finish(execution_id, previous)
         prior_seed = (row.context_state or {}).get("_uar_runner_seed")
-        if prior_seed is not None and principal_fingerprint is None:
-            self._fresh_conflict("Runtime WAITING cannot resume with SQL-only publication authority.")
+        if principal_fingerprint is None and (
+                not isinstance(prior_seed, Mapping)
+                or prior_seed.get("publication_mode") != "SQL_ONLY"
+                or "principal_fingerprint" not in prior_seed
+                or prior_seed["principal_fingerprint"] is not None
+                or prior_seed.get("lease_generation") != previous.lease_generation
+                or prior_seed.get("execution_revision") != source_revision - 1
+                or not isinstance(prior_seed.get("fingerprint"), str)
+                or len(prior_seed["fingerprint"]) != 64
+                or any(c not in "0123456789abcdef" for c in prior_seed["fingerprint"])):
+            self._fresh_conflict("Runtime or unclassified WAITING requires a prepared principal.")
         if (lease != replace(previous, owner_instance_id=lease.owner_instance_id,
                              lease_generation=previous.lease_generation + 1)
                 or row.state != "WAITING" or row.revision != source_revision

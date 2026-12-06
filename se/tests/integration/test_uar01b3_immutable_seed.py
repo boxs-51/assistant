@@ -41,7 +41,8 @@ async def test_resume_receipt_rotates_with_generation(graph):
     from se.tests.integration.test_uar01b3_resume_preack import prepare
     svc,store,ctx,spec=await prepare(graph)
     row=await store.load_execution(ctx.execution_id)
-    assert "_uar_runner_seed" not in row.context_state
+    assert row.context_state["_uar_runner_seed"]["publication_mode"]=="SQL_ONLY"
+    assert row.context_state["_uar_runner_seed"]["lease_generation"]==1
     consumed=await store.consume_resume_claim(spec)
     fence=consumed.renewable_lease.projection_fence(ctx.execution_id)
     row=await store.load_execution(ctx.execution_id)
