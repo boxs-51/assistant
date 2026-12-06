@@ -2294,6 +2294,80 @@ class AgentRuntime:
         finally:
             context.freeze_active_budget()
 
+    def _owned_task_projection_fence(self, context, revision, lease, initial_tool_results=()):
+        if (not isinstance(lease, RenewableTaskLease)
+                or self._fresh_lease_owner_instance_id != lease.owner_instance_id
+                or not self._uses_task_budget(context)
+                or type(revision) is not int or revision <= 0
+                or context.task_id != lease.task_id
+                or context.branch_id != lease.branch_id
+                or (lease.execution_id is not None and lease.execution_id != context.execution_id)
+                or any(getattr(context, k) != getattr(lease, k) for k in (
+                    "parent_execution_id", "retry_of_execution_id", "base_execution_id", "base_checkpoint_id"))
+                or context.resume_pending_tool_calls or initial_tool_results):
+            raise ExecutionConflictError("TASK_LEASE_HANDOFF_UNSUPPORTED")
+        return lease.projection_fence(context.execution_id)
+
+    async def run_owned_task_activation(self, supervisor, context: AgentExecutionContext, activate):
+        """Internal reserve -> renewable activation -> owned start, with exact compensation.
+
+        Activation must return the durable winner, not reconstructed authority.
+        """
+        if self._fresh_lease_owner_instance_id is None or not self._uses_task_budget(context):
+            raise ExecutionConflictError("TASK_LEASE_HANDOFF_UNSUPPORTED")
+        token = await supervisor.reserve(context)
+        activation = owned_task = None
+        try:
+            if context.cancellation_event.is_set():
+                raise asyncio.CancelledError()
+            activating = asyncio.create_task(activate(), name=f"agent-task-activation:{context.execution_id}")
+            try:
+                activation = await asyncio.shield(activating)
+            except asyncio.CancelledError:
+                context.cancellation_event.set()
+                outcome = await self._drain_fresh_owned_task(activating)
+                if not isinstance(outcome, BaseException):
+                    activation = outcome
+                raise
+            revision = activation.activated_execution_revision
+            lease = activation.renewable_lease
+            self._owned_task_projection_fence(context, revision, lease)
+            context.restore_active_budget(activation.remaining_active_budget_seconds)
+            if context.cancellation_event.is_set():
+                raise asyncio.CancelledError()
+            owned_task = await supervisor.start_reserved(
+                token, context, lambda: self.execute(
+                    context, durable_revision=revision, renewable_lease=lease))
+            return await asyncio.shield(owned_task)
+        except BaseException as error:
+            context.cancellation_event.set()
+
+            async def compensate():
+                try:
+                    if owned_task is not None:
+                        await supervisor.cancel_execution(context.execution_id, expected_task=owned_task)
+                    if activation is None:
+                        return
+                    revision = activation.activated_execution_revision
+                    fence = self._owned_task_projection_fence(context, revision, activation.renewable_lease)
+                    try:
+                        # Only an unconsumed activation can be compensated.
+                        await self._durable_store.require_owned_task_handoff(context, revision, fence)
+                        context.freeze_active_budget()
+                        await self._cancel_durable_revision(
+                            context, revision, error_message="TASK_RUNTIME_HANDOFF_FAILED",
+                            fresh_lease=fence)
+                    except LeaseAuthorityConflictError:
+                        pass
+                finally:
+                    await supervisor.release_reserved(token)
+
+            cleanup = asyncio.create_task(compensate(), name=f"agent-task-compensate:{context.execution_id}")
+            outcome = await self._drain_fresh_owned_task(cleanup)
+            if isinstance(outcome, BaseException):
+                raise outcome from error
+            raise
+
     async def execute(
         self,
         context: AgentExecutionContext,
@@ -2307,18 +2381,8 @@ class AgentRuntime:
         heartbeat = None
         handoff_key = None
         if renewable_lease is not None:
-            if (not isinstance(renewable_lease, RenewableTaskLease)
-                    or self._fresh_lease_owner_instance_id != renewable_lease.owner_instance_id
-                    or not self._uses_task_budget(context)
-                    or type(durable_revision) is not int or durable_revision <= 0
-                    or context.task_id != renewable_lease.task_id
-                    or context.branch_id != renewable_lease.branch_id
-                    or (renewable_lease.execution_id is not None and renewable_lease.execution_id != context.execution_id)
-                    or any(getattr(context, k) != getattr(renewable_lease, k) for k in (
-                        "parent_execution_id", "retry_of_execution_id", "base_execution_id", "base_checkpoint_id"))
-                    or context.resume_pending_tool_calls or initial_tool_results):
-                raise ExecutionConflictError("TASK_LEASE_HANDOFF_UNSUPPORTED")
-            fresh_lease = renewable_lease.projection_fence(context.execution_id)
+            fresh_lease = self._owned_task_projection_fence(
+                context, durable_revision, renewable_lease, initial_tool_results)
             heartbeat = FreshExecutionLeaseHeartbeat(
                 self._durable_store, context.execution_id, **renewable_lease.fence(),
                 task_projection_fence=fresh_lease, lease_seconds=self._fresh_lease_seconds,
@@ -2352,7 +2416,25 @@ class AgentRuntime:
         acquired = False
         try:
             if renewable_lease is not None:
-                await self._durable_store.require_owned_task_handoff(context, durable_revision, fresh_lease)
+                claim = asyncio.create_task(
+                    self._durable_store.require_owned_task_handoff(context, durable_revision, fresh_lease),
+                    name=f"agent-runner-claim:{context.execution_id}")
+                try:
+                    await asyncio.shield(claim)
+                except asyncio.CancelledError:
+                    context.cancellation_event.set()
+                    outcome = await self._drain_fresh_owned_task(claim)
+                    if not isinstance(outcome, BaseException):
+                        acquired = True
+                        context.freeze_active_budget()
+                        try:
+                            await self._cancel_durable_revision(
+                                context, durable_revision,
+                                error_message="Agent execution cancelled during runner claim.",
+                                fresh_lease=fresh_lease)
+                        except LeaseAuthorityConflictError:
+                            pass
+                    raise
             elif context.task_id is not None and durable_revision is not None and callable(
                     getattr(self._durable_store, "load_execution", None)):
                 row = await self._durable_store.load_execution(context.execution_id)

@@ -185,6 +185,10 @@ class AgentExecutionSupervisor:
                     set(),
                 ).add(context.execution_id)
 
+            # Pre-entry cancellation bypasses _run_owned.finally.
+            # Registry mutations are synchronous and identity checked.
+            task.add_done_callback(
+                lambda completed: self._forget_handle_locked(context.execution_id, completed))
             self._drop_reservation_locked(reservation)
             return task
 
@@ -215,11 +219,13 @@ class AgentExecutionSupervisor:
         execution_id: str,
         *,
         cascade: bool = True,
+        expected_task: asyncio.Task | None = None,
     ) -> None:
         """Cancel one live execution and, by default, its descendants."""
         tasks = await self._cancel_execution_set(
             {execution_id},
             cascade=cascade,
+            expected_task=expected_task,
         )
         await self._drain(tasks)
 
@@ -289,8 +295,13 @@ class AgentExecutionSupervisor:
         roots: set[str],
         *,
         cascade: bool,
+        expected_task: asyncio.Task | None = None,
     ) -> list[asyncio.Task[AgentExecutionResult]]:
         async with self._lock:
+            if expected_task is not None:
+                handle = self._handles.get(next(iter(roots))) if len(roots) == 1 else None
+                if handle is None or handle.task is not expected_task:
+                    return []
             execution_ids = (
                 self._expand_descendants_locked(roots)
                 if cascade
