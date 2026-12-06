@@ -21,8 +21,8 @@ async def root_context(graph):
     sessions,svc,store=graph
     async with sessions() as db:
         conn=await db.connection()
-        await conn.run_sync(User.__table__.create)
-        await conn.run_sync(AgentSessionRecord.__table__.create)
+        await conn.run_sync(lambda c: User.__table__.create(c, checkfirst=True))
+        await conn.run_sync(lambda c: AgentSessionRecord.__table__.create(c, checkfirst=True))
         await db.execute(insert(User),dict(id="user-r8-b",email="root@qa.invalid",password_hash="disabled",status="active"))
         await db.execute(insert(AgentSessionRecord),dict(id="session-task-root",owner_user_id="user-r8-b"))
         await db.commit()

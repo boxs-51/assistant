@@ -1,0 +1,164 @@
+"""B3 PG grant and lock parity; isolated, explicitly opted-in DB only."""
+import asyncio
+import importlib
+from types import SimpleNamespace
+import pytest
+import pytest_asyncio
+from sqlalchemy import delete, insert, select, text, update
+from se.src.application.policy.chat_grant_epoch import ChatGrantEpochAuthority
+from se.src.infrastructure.storage.core.unit_of_work import SqlAlchemyUnitOfWork
+from se.src.infrastructure.storage.models.sql.base import Base
+from se.src.infrastructure.storage.models.sql.user_data.member import Member, member_role_association
+from se.src.infrastructure.storage.models.sql.user_data.organization import Organization
+from se.src.infrastructure.storage.models.sql.user_data.permission import Permission, Role, role_permission_association
+from se.src.infrastructure.storage.models.sql.user_data.user import User
+from se.tests.integration.test_r14_pg01_postgres_races import _postgres_store
+from se.tests.integration.test_uar01b3_renewable_task_budget import service_for
+from se.tests.integration.test_uar01b3_post_commit_revocation import test_post_commit_result_boundary as _post_commit
+
+AUTH_TABLES = ("users", "organizations", "members", "roles", "permissions", "member_roles", "role_permissions")
+MIGRATION = "se.src.infrastructure.storage.migrations.sql.versions.32d_s2_auth_grant_epoch"
+
+@pytest_asyncio.fixture
+async def pg_grant_graph():
+    # Existing fixture attests loopback, restricted role, empty DB, exclusive advisory lock.
+    async with _postgres_store() as (sessions, factory, store):
+        tables = [Base.metadata.tables[n] for n in AUTH_TABLES]
+        assert all(fk.column.table.name in AUTH_TABLES for t in tables for fk in t.foreign_keys)
+        migration = importlib.import_module(MIGRATION)
+        async with sessions() as db:
+            assert db.get_bind().dialect.name == "postgresql"
+            conn = await db.connection()
+            await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=tables))
+            for stmt in (*migration._FUNCTIONS, *migration._TRIGGER_STATEMENTS):
+                await db.execute(text(stmt))
+            await db.commit()
+        try:
+            yield sessions, factory, store
+        finally:
+            async with sessions() as db:
+                conn = await db.connection()
+                await conn.run_sync(lambda c: Base.metadata.drop_all(c, tables=tables))
+                for name in ("member_role", "role_permission", "role_definition", "permission_definition"):
+                    await db.execute(text("DROP FUNCTION public.s2_cr02_" + name + "_epoch()"))
+                await db.commit()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revocation", ["owner", "session", "none"])
+async def test_pg_post_commit_result_grant(pg_grant_graph, revocation):
+    sessions, _, store = pg_grant_graph
+    await _post_commit((sessions, service_for(store), store), revocation)
+
+async def _seed(sessions):
+    async with sessions() as db:
+        await db.execute(insert(User), dict(id="pg-owner", email="pg@qa.invalid", password_hash="disabled"))
+        await db.execute(insert(Organization), dict(id="pg-org", owner_id="pg-owner", name="QA"))
+        await db.execute(insert(Member), dict(user_id="pg-owner", organization_id="pg-org"))
+        await db.execute(insert(Role), dict(id="pg-role", name="QA role", organization_id="pg-org"))
+        await db.execute(insert(Permission), dict(id="pg-permission", name="agent:qa"))
+        await db.execute(insert(member_role_association), dict(member_user_id="pg-owner",
+            member_organization_id="pg-org", role_id="pg-role"))
+        await db.execute(insert(role_permission_association), dict(role_id="pg-role", permission_id="pg-permission"))
+        await db.commit()
+
+def _authority():
+    definition = SimpleNamespace(capability_id="qa-agent", require_auth=True,
+        required_scopes=[], metadata={"required_permissions": ["agent:qa"]})
+    return ChatGrantEpochAuthority(catalog=SimpleNamespace(
+        contains_definition=lambda name: name == "qa-agent",
+        get_definition=lambda name: definition))
+
+async def _lock(authority, uow):
+    return await authority.lock_current(uow=uow, user_id="pg-owner",
+        organization_id="pg-org", agent_id="qa-agent")
+
+async def _pid(session):
+    return (await session.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+
+async def _blocked(sessions, waiter, blocker):
+    # Observe real lock wait, not a sleep-based assumption about scheduling.
+    async with sessions() as observer:
+        for _ in range(100):
+            blockers = (await observer.execute(text("SELECT pg_blocking_pids(:pid)"),
+                {"pid": waiter})).scalar_one()
+            if blocker in blockers:
+                return
+            await asyncio.sleep(.025)
+    pytest.fail("Expected PostgreSQL blocking edge not observed")
+
+async def _epoch(sessions):
+    async with sessions() as db:
+        return (await db.execute(select(Member.auth_grant_epoch).where(
+            Member.user_id == "pg-owner", Member.organization_id == "pg-org"))).scalar_one()
+
+async def _revoke(db):
+    await db.execute(delete(role_permission_association).where(
+        role_permission_association.c.role_id == "pg-role",
+        role_permission_association.c.permission_id == "pg-permission"))
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["grant", "revoke"])
+async def test_pg_epoch_lock_serializes_revocation(pg_grant_graph, first):
+    sessions, factory, _ = pg_grant_graph
+    await _seed(sessions)
+    authority = _authority()
+    before = await _epoch(sessions)
+    assert before == 2
+    async with factory() as reader, sessions() as writer:
+        rpid, wpid = await _pid(reader.session), await _pid(writer)
+        if first == "grant":
+            witness = await _lock(authority, reader)
+            assert witness.epoch == before
+            pending = asyncio.create_task(_revoke(writer))
+            try:
+                await _blocked(sessions, wpid, rpid)
+                assert not pending.done()
+                await reader.commit()
+                await asyncio.wait_for(pending, 5)
+                await writer.commit()
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+        else:
+            await _revoke(writer)
+            pending = asyncio.create_task(_lock(authority, reader))
+            try:
+                await _blocked(sessions, rpid, wpid)
+                assert not pending.done()
+                await writer.commit()
+                with pytest.raises(PermissionError):
+                    await asyncio.wait_for(pending, 5)
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+    assert await _epoch(sessions) == before + 1
+    async with factory() as reader:
+        with pytest.raises(PermissionError):
+            await _lock(authority, reader)
+
+@pytest.mark.asyncio
+async def test_pg_user_lock_precedes_membership(pg_grant_graph):
+    sessions, factory, _ = pg_grant_graph
+    await _seed(sessions)
+    authority = _authority()
+    async with sessions() as writer, factory() as reader:
+        wpid, rpid = await _pid(writer), await _pid(reader.session)
+        await writer.execute(update(User).where(User.id == "pg-owner").values(status="inactive"))
+        pending = asyncio.create_task(_lock(authority, reader))
+        try:
+            await _blocked(sessions, rpid, wpid)
+            async with sessions() as observer:
+                member = (await observer.execute(select(Member).where(
+                    Member.user_id == "pg-owner", Member.organization_id == "pg-org")
+                    .with_for_update(nowait=True))).scalar_one()
+                assert member.auth_grant_epoch == 2
+                await observer.rollback()
+            await writer.commit()
+            with pytest.raises(PermissionError):
+                await asyncio.wait_for(pending, 5)
+        finally:
+            if not pending.done():
+                pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
