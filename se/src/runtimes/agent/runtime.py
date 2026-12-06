@@ -2720,11 +2720,16 @@ class AgentRuntime:
                     },
                 )
 
+                accounting_kwargs = {}
+                if fresh_lease is not None and context.task_id is not None:
+                    accounting_kwargs = {"task_projection_fence": fresh_lease,
+                        "iteration_id": f"{context.execution_id}:iteration:{iteration_number}"}
                 if self._uses_task_budget(context):
                     assert context.task_id is not None
                     await self._task_budget_service.reserve_inference(
                         context.task_id,
                         request_id=request_id,
+                        **accounting_kwargs,
                     )
 
                 timeout_operation = "inference"
@@ -2769,6 +2774,7 @@ class AgentRuntime:
                         usage_key=request_id,
                         tokens=response.usage.total_tokens,
                         cost_usd=response.usage.estimated_cost_usd,
+                        **accounting_kwargs,
                     )
 
                 await self._publish(

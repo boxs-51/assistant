@@ -5233,6 +5233,7 @@ class TaskBudgetService:
                     # Phase B uses a fresh UoW.  SQLite must acquire UBQ write
                     # intent before *any* authority read in this transaction.
                     await uow.user_budgets.begin_write_intent()
+                    await self._lock_renewable_accounting(uow, task_id, kind, reservation_key, None, None)
 
                     current_binding = await uow.user_budgets.get_task_binding(
                         task_id
@@ -5403,6 +5404,8 @@ class TaskBudgetService:
         recovery_execution_id: str | None = None,
         recovery_fence: Mapping[str, Any] | None = None,
         expected_incarnation_generation: int | None = None,
+        task_projection_fence: Mapping[str, Any] | None = None,
+        iteration_id: str | None = None,
     ) -> TaskBudget:
         def mutate(budget: TaskBudget) -> dict[str, Any]:
             self._require_open(budget)
@@ -5441,6 +5444,8 @@ class TaskBudgetService:
             "expected_incarnation_generation": (
                 expected_incarnation_generation
             ),
+            "task_projection_fence": task_projection_fence,
+            "iteration_id": iteration_id,
         }
         if self._user_inference_quota_enabled:
             # UBQ-4 is the renewable resource authority. TaskBudget preserves
@@ -5471,6 +5476,8 @@ class TaskBudgetService:
                 mutate,
                 **recovery_kwargs,
             )
+        if task_projection_fence is not None or iteration_id is not None:
+            raise TaskBudgetConflictError("RENEWABLE_TASK_DUAL_ACCOUNTING_UNSUPPORTED")
         if recovery_fence is not None:
             # F3-B must never bypass exact R12 authority through the legacy
             # dual-accounting path. Canonical UBQ-4 production uses the branch
@@ -5497,6 +5504,8 @@ class TaskBudgetService:
         recovery_execution_id: str | None = None,
         recovery_fence: Mapping[str, Any] | None = None,
         expected_incarnation_generation: int | None = None,
+        task_projection_fence: Mapping[str, Any] | None = None,
+        iteration_id: str | None = None,
     ) -> TaskBudget:
         if tokens < 0:
             raise ValueError("tokens must be non-negative")
@@ -5522,6 +5531,8 @@ class TaskBudgetService:
             "expected_incarnation_generation": (
                 expected_incarnation_generation
             ),
+            "task_projection_fence": task_projection_fence,
+            "iteration_id": iteration_id,
         }
         if self._user_inference_quota_enabled:
             # Post-cutover USAGE remains a TaskBudget compatibility/read-model
@@ -5545,6 +5556,8 @@ class TaskBudgetService:
                 mutate,
                 **recovery_kwargs,
             )
+        if task_projection_fence is not None or iteration_id is not None:
+            raise TaskBudgetConflictError("RENEWABLE_TASK_DUAL_ACCOUNTING_UNSUPPORTED")
         if recovery_fence is not None:
             raise TaskBudgetConflictError(
                 "RECOVERY_TASK_BUDGET_DUAL_ACCOUNTING_UNSUPPORTED"
@@ -5725,6 +5738,24 @@ class TaskBudgetService:
         )
         return execution
 
+    async def _lock_renewable_accounting(self, uow, task_id, kind, key, fence, iteration_id):
+        if fence is None:
+            if kind in (TaskBudgetReservationKind.INFERENCE, TaskBudgetReservationKind.USAGE):
+                guard = getattr(uow.agents, "require_unmarked_inference_accounting", None)
+                if callable(guard):
+                    await guard(task_id, key)
+            return
+        await uow.agents.lock_task_inference_accounting(task_id, fence, iteration_id, key)
+        if kind is TaskBudgetReservationKind.USAGE:
+            generation = fence["task_lease"]["task_budget_incarnation_generation"]
+            receipt = await uow.agents.get_task_budget_reservation(
+                task_id, TaskBudgetReservationKind.INFERENCE.value, key,
+                expected_incarnation_generation=generation)
+            expected = _reservation_fingerprint(TaskBudgetReservationKind.INFERENCE, key,
+                {"task_projection_fence": fence, "iteration_id": iteration_id})
+            if receipt is None or receipt.payload_fingerprint != expected:
+                raise TaskBudgetConflictError("RENEWABLE_INFERENCE_RECEIPT_REQUIRED")
+
     async def _mutate_with_reservation(
         self,
         task_id: str,
@@ -5739,6 +5770,8 @@ class TaskBudgetService:
         require_legacy_unbound: bool = False,
         recovery_execution_id: str | None = None,
         recovery_fence: Mapping[str, Any] | None = None,
+        task_projection_fence: Mapping[str, Any] | None = None,
+        iteration_id: str | None = None,
     ) -> TaskBudget:
         if not reservation_key:
             raise ValueError("reservation_key must be non-empty")
@@ -5747,6 +5780,23 @@ class TaskBudgetService:
             recovery_fence,
             expected_incarnation_generation,
         )
+        if task_projection_fence is not None or iteration_id is not None:
+            if (kind not in (TaskBudgetReservationKind.INFERENCE, TaskBudgetReservationKind.USAGE)
+                    or recovery_fence is not None or recovery_execution_id is not None
+                    or not isinstance(task_projection_fence, Mapping)
+                    or not isinstance(iteration_id, str) or not iteration_id):
+                raise TaskBudgetConflictError("INVALID_RENEWABLE_ACCOUNTING_AUTHORITY")
+            try:
+                lease = RenewableTaskLease(**task_projection_fence["task_lease"])
+                canonical = lease.projection_fence(task_projection_fence["execution_id"])
+            except (TypeError, KeyError, ValueError) as exc:
+                raise TaskBudgetConflictError("INVALID_RENEWABLE_ACCOUNTING_AUTHORITY") from exc
+            if (canonical != task_projection_fence or lease.task_id != task_id
+                    or expected_incarnation_generation not in (None, lease.task_budget_incarnation_generation)):
+                raise TaskBudgetConflictError("INVALID_RENEWABLE_ACCOUNTING_AUTHORITY")
+            task_projection_fence = canonical
+            expected_incarnation_generation = lease.task_budget_incarnation_generation
+            payload = {**payload, "task_projection_fence": canonical, "iteration_id": iteration_id}
         fingerprint = _reservation_fingerprint(
             kind,
             reservation_key,
@@ -5758,6 +5808,7 @@ class TaskBudgetService:
             try:
                 async with self._uow_factory() as uow:
                     locked_recovery_execution = None
+                    await self._lock_renewable_accounting(uow, task_id, kind, reservation_key, task_projection_fence, iteration_id)
                     if recovery_fence is not None:
                         assert recovery_execution_id is not None
                         locked_recovery_execution = (
@@ -5816,6 +5867,7 @@ class TaskBudgetService:
                                 recovery_fence=recovery_fence,
                             )
                         budget = _budget_from_record(budget_record)
+                        await self._lock_renewable_accounting(uow, task_id, kind, reservation_key, task_projection_fence, iteration_id)
                         await uow.commit()
                         return budget
 
@@ -5852,6 +5904,7 @@ class TaskBudgetService:
                         }
                     )
                     result = _budget_from_record(updated)
+                    await self._lock_renewable_accounting(uow, task_id, kind, reservation_key, task_projection_fence, iteration_id)
                     await uow.commit()
                     return result
             except IntegrityError:
@@ -5867,6 +5920,7 @@ class TaskBudgetService:
                     require_legacy_unbound=require_legacy_unbound,
                     recovery_execution_id=recovery_execution_id,
                     recovery_fence=recovery_fence,
+                    task_projection_fence=task_projection_fence, iteration_id=iteration_id,
                 )
                 if recovered is not None:
                     return recovered
@@ -6118,6 +6172,8 @@ class TaskBudgetService:
         require_legacy_unbound: bool = False,
         recovery_execution_id: str | None = None,
         recovery_fence: Mapping[str, Any] | None = None,
+        task_projection_fence: Mapping[str, Any] | None = None,
+        iteration_id: str | None = None,
     ) -> TaskBudget | None:
         self._validate_recovery_mutation_authority(
             recovery_execution_id,
@@ -6126,6 +6182,7 @@ class TaskBudgetService:
         )
         async with self._uow_factory() as uow:
             locked_recovery_execution = None
+            await self._lock_renewable_accounting(uow, task_id, kind, reservation_key, task_projection_fence, iteration_id)
             if recovery_fence is not None:
                 assert recovery_execution_id is not None
                 locked_recovery_execution = (
@@ -6179,6 +6236,7 @@ class TaskBudgetService:
                     recovery_fence=recovery_fence,
                 )
             budget = _budget_from_record(budget_record)
+            await self._lock_renewable_accounting(uow, task_id, kind, reservation_key, task_projection_fence, iteration_id)
             await uow.commit()
             return budget
 

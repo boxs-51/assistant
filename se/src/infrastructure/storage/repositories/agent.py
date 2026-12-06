@@ -1166,6 +1166,35 @@ class AgentRepository(BaseRepository):
             self._fresh_conflict("Task projection scope changed.")
         return row
 
+    async def require_unmarked_inference_accounting(self, task_id, request_id):
+        """Legacy accounting cannot claim a known renewable runner request."""
+        await self.lock_task_gc_serialization_fence(task_id)
+        states = (await self.session.execute(
+            select(AgentExecutionRecord.context_state)
+            .join(AgentIterationRecord, AgentIterationRecord.execution_id == AgentExecutionRecord.id)
+            .where(AgentExecutionRecord.task_id == task_id,
+                   AgentIterationRecord.inference_request_id == request_id)
+        )).scalars().all()
+        if any(self._fresh_marker(state) for state in states):
+            self._fresh_conflict("Task inference accounting requires its runner fence.")
+
+    async def lock_task_inference_accounting(self, task_id, fresh_lease, iteration_id, request_id):
+        """Bind accounting to the active runner and its durable request slot."""
+        if not isinstance(fresh_lease, Mapping) or not isinstance(fresh_lease.get("execution_id"), str):
+            self._fresh_conflict("Invalid Task inference fence.")
+        row = await self.lock_task_projection_lease(fresh_lease["execution_id"], fresh_lease)
+        claim = row.context_state.get("_uar_runner_claim")
+        iteration = await self.get_iteration(iteration_id)
+        if (row.task_id != task_id or claim != {
+                "lease_generation": row.lease_generation, "execution_revision": row.revision}
+                or iteration is None or iteration.execution_id != row.id
+                or not isinstance(request_id, str) or not request_id
+                or iteration.inference_request_id != request_id
+                or iteration.id != f"{row.id}:iteration:{iteration.iteration}"):
+            self._fresh_conflict("Task inference runner/request authority changed.")
+        self._require_task_lease_row(row, row.owner_instance_id, row.lease_generation)
+        return row
+
     async def consume_task_runner_claim(self, row, fresh_lease, revision):
         """Single-use claim under the existing Task/branch/execution writer locks."""
         row = await self.lock_task_projection_lease(row.id, fresh_lease)
@@ -2545,9 +2574,13 @@ class AgentRepository(BaseRepository):
         record = await self.get_iteration(iteration_id)
         if record is None:
             return None
-        await self._guard_projection_write(record.execution_id, fresh_lease)
+        row = await self._guard_projection_write(record.execution_id, fresh_lease)
         if any(k in values and values[k] != getattr(record, k) for k in ("id", "execution_id", "iteration")):
             self._fresh_conflict("Projection identity is immutable.")
+        if (self._marked_task_lease(row) and record.inference_request_id is not None
+                and "inference_request_id" in values
+                and values["inference_request_id"] != record.inference_request_id):
+            self._fresh_conflict("Task inference request identity is immutable.")
         for key, value in values.items():
             setattr(record, key, value)
         await self.session.flush()
