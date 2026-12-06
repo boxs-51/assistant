@@ -59,7 +59,7 @@ from .contracts.resume import (
 from .persistence import ExecutionConflictError, LeaseAuthorityConflictError
 from .contracts.retry import retry_value_fingerprint
 from .serialization import to_json_safe
-from .lease_heartbeat import FreshExecutionLeaseHeartbeat
+from .lease_heartbeat import FreshExecutionLeaseHeartbeat, drain_owned_task
 from .resume_claim import ResumeActivationError
 from .state_machine import AgentExecutionStateMachine
 from .selection import ensure_selected_tool_calls
@@ -1847,17 +1847,7 @@ class AgentRuntime:
             error_message=error_message,
         )
 
-    @staticmethod
-    async def _drain_fresh_owned_task(task: asyncio.Task):
-        """Retain ownership of an already-started SQL write across cancellation."""
-        outcome = asyncio.gather(task, return_exceptions=True)
-        while not outcome.done():
-            try:
-                await asyncio.shield(outcome)
-            except asyncio.CancelledError:
-                # Concurrent Supervisor cancellation must not cancel the write.
-                continue
-        return outcome.result()[0]
+    _drain_fresh_owned_task = staticmethod(drain_owned_task)
 
     async def _begin_durable_execution_owned(
         self,

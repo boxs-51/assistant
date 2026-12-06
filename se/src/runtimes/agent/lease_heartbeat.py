@@ -7,6 +7,18 @@ import math
 from .persistence import LeaseAuthorityConflictError
 
 
+async def drain_owned_task(task: asyncio.Task):
+    """Retain ownership of an already-started SQL write across cancellation."""
+    outcome = asyncio.gather(task, return_exceptions=True)
+    while not outcome.done():
+        try:
+            await asyncio.shield(outcome)
+        except asyncio.CancelledError:
+            # Concurrent Supervisor cancellation must not cancel the write.
+            continue
+    return outcome.result()[0]
+
+
 class FreshExecutionLeaseHeartbeat:
     """Maintain one existing lease while an active runner is alive.
 
@@ -102,7 +114,7 @@ class FreshExecutionLeaseHeartbeat:
             # A successful loop must not cancel a renewal in mid-SQL commit.
             # Wake the interval wait and drain any in-flight bounded renewal.
             stop.set()
-            outcome = (await asyncio.gather(ticker, return_exceptions=True))[0]
+            outcome = (await asyncio.shield(asyncio.gather(ticker, return_exceptions=True)))[0]
             if isinstance(outcome, BaseException) and not isinstance(outcome, asyncio.CancelledError):
                 raise outcome
             await self.require_active()
@@ -111,9 +123,18 @@ class FreshExecutionLeaseHeartbeat:
             cancellation_event.set()
             raise
         finally:
-            tasks = [task for task in (worker, ticker) if task is not None]
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
+            # Stop new renewal attempts, but do not interrupt a bounded SQL
+            # renewal already inside its transaction. Compensation must not
+            # race an abandoned driver write, even after repeated cancellation.
+            stop.set()
+            caller = asyncio.current_task()
+            cancellations = caller.cancelling()
+            if worker is not None:
+                if not worker.done():
+                    worker.cancel()
+                await drain_owned_task(worker)
+            if ticker is not None:
+                await drain_owned_task(ticker)
+            if caller.cancelling() > cancellations:
+                cancellation_event.set()
+                raise asyncio.CancelledError()
