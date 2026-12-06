@@ -17,7 +17,7 @@ class FreshExecutionLeaseHeartbeat:
 
     def __init__(self, store, execution_id: str, *, owner_instance_id: str,
                  lease_generation: int, lease_seconds: float,
-                 interval_seconds: float):
+                 interval_seconds: float, task_projection_fence=None):
         if (not isinstance(execution_id, str) or not execution_id.strip()
                 or not isinstance(owner_instance_id, str) or not owner_instance_id.strip()
                 or type(lease_generation) is not int or lease_generation <= 0):
@@ -32,6 +32,8 @@ class FreshExecutionLeaseHeartbeat:
         self._execution_id = execution_id
         self._fence = {"owner_instance_id": owner_instance_id,
                        "lease_generation": lease_generation}
+        if task_projection_fence is not None:
+            self._fence["task_projection_fence"] = task_projection_fence
         self._lease_seconds = lease_seconds
         self._interval_seconds = interval_seconds
         self._io_timeout = lease_seconds - interval_seconds
@@ -52,9 +54,15 @@ class FreshExecutionLeaseHeartbeat:
             raise LeaseAuthorityConflictError(
                 "LEASE_FENCE_LOST", "Execution lease is no longer active.")
 
-    async def _renew_forever(self):
-        while True:
-            await asyncio.sleep(self._interval_seconds)
+    async def _renew_forever(self, stop: asyncio.Event):
+        while not stop.is_set():
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=self._interval_seconds)
+                return
+            except asyncio.TimeoutError:
+                pass
+            if stop.is_set():
+                return
             try:
                 await asyncio.wait_for(
                     self._store.renew_fresh_execution_lease(
@@ -77,20 +85,23 @@ class FreshExecutionLeaseHeartbeat:
             raise RuntimeError("Execution heartbeat scope is single-use.")
         self._used = True
         worker = ticker = None
+        stop = asyncio.Event()
         try:
             await self.require_active()
             if cancellation_event.is_set():
                 raise asyncio.CancelledError()
             worker = asyncio.create_task(runner(), name=f"agent-lease-runner:{self._execution_id}")
             ticker = asyncio.create_task(
-                self._renew_forever(), name=f"agent-lease-heartbeat:{self._execution_id}")
+                self._renew_forever(stop), name=f"agent-lease-heartbeat:{self._execution_id}")
             done, _ = await asyncio.wait(
                 {worker, ticker}, return_when=asyncio.FIRST_COMPLETED)
             if ticker in done:
                 await ticker
                 raise LeaseAuthorityConflictError("LEASE_FENCE_LOST", "Heartbeat stopped.")
             result = await worker
-            ticker.cancel()
+            # A successful loop must not cancel a renewal in mid-SQL commit.
+            # Wake the interval wait and drain any in-flight bounded renewal.
+            stop.set()
             outcome = (await asyncio.gather(ticker, return_exceptions=True))[0]
             if isinstance(outcome, BaseException) and not isinstance(outcome, asyncio.CancelledError):
                 raise outcome

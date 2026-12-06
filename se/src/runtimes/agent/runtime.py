@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
+from ...domain.schemas.renewable_task_lease import RenewableTaskLease
 from ...domain.schemas.agent_execution import (
     AgentExecutionState,
     AgentExecutionWaitReason,
@@ -175,6 +176,7 @@ class AgentRuntime:
         self._fresh_lease_owner_instance_id = fresh_lease_owner_instance_id
         self._fresh_lease_seconds = fresh_lease_seconds
         self._fresh_lease_interval_seconds = fresh_lease_interval_seconds
+        self._owned_task_handoffs = set()
         self._f7t_publication_tasks: set[asyncio.Task] = set()
         self._f7t_publication_accepting = f7t_canonicalizer is not None
 
@@ -370,9 +372,18 @@ class AgentRuntime:
         expected_task_budget_incarnation_generation: int | None = None,
     ) -> int:
         if fresh_lease is not None:
-            if recovery_fence is not None or context.task_id is not None:
+            if recovery_fence is not None:
                 raise ExecutionConflictError("FRESH_LEASE_TRANSITION_UNSUPPORTED")
-            if checkpoint_values is not None:
+            if context.task_id is not None:
+                lease = RenewableTaskLease(**fresh_lease["task_lease"])
+                if fresh_lease != lease.projection_fence(context.execution_id) or not self._uses_task_budget(context):
+                    raise ExecutionConflictError("TASK_LEASE_TRANSITION_UNSUPPORTED")
+                operation = self._task_budget_service.finish_task_scoped_execution(
+                    context.task_id, execution_id=context.execution_id,
+                    source_revision=revision, transition_values=values,
+                    delegated=lease.delegated, checkpoint_values=checkpoint_values,
+                    pending_invocations=pending_invocations, renewable_lease=lease)
+            elif checkpoint_values is not None:
                 operation = self._durable_store.commit_waiting_checkpoint(
                     context.execution_id, revision, values,
                     checkpoint_values=checkpoint_values, pending_invocations=list(pending_invocations),
@@ -2289,11 +2300,34 @@ class AgentRuntime:
         *,
         durable_revision: int | None = None,
         initial_tool_results: Sequence[ToolExecutionResult] = (),
+        renewable_lease: RenewableTaskLease | None = None,
     ) -> AgentExecutionResult:
         """Run exactly one durable AgentExecution lifecycle."""
         fresh_lease = None
         heartbeat = None
-        if self._fresh_lease_owner_instance_id is not None and context.task_id is None:
+        handoff_key = None
+        if renewable_lease is not None:
+            if (not isinstance(renewable_lease, RenewableTaskLease)
+                    or self._fresh_lease_owner_instance_id != renewable_lease.owner_instance_id
+                    or not self._uses_task_budget(context)
+                    or type(durable_revision) is not int or durable_revision <= 0
+                    or context.task_id != renewable_lease.task_id
+                    or context.branch_id != renewable_lease.branch_id
+                    or (renewable_lease.execution_id is not None and renewable_lease.execution_id != context.execution_id)
+                    or any(getattr(context, k) != getattr(renewable_lease, k) for k in (
+                        "parent_execution_id", "retry_of_execution_id", "base_execution_id", "base_checkpoint_id"))
+                    or context.resume_pending_tool_calls or initial_tool_results):
+                raise ExecutionConflictError("TASK_LEASE_HANDOFF_UNSUPPORTED")
+            fresh_lease = renewable_lease.projection_fence(context.execution_id)
+            heartbeat = FreshExecutionLeaseHeartbeat(
+                self._durable_store, context.execution_id, **renewable_lease.fence(),
+                task_projection_fence=fresh_lease, lease_seconds=self._fresh_lease_seconds,
+                interval_seconds=self._fresh_lease_interval_seconds)
+            handoff_key = (context.execution_id, renewable_lease.lease_generation)
+            if handoff_key in self._owned_task_handoffs:
+                raise ExecutionConflictError("TASK_LEASE_HANDOFF_ALREADY_OWNED")
+            self._owned_task_handoffs.add(handoff_key)
+        elif self._fresh_lease_owner_instance_id is not None and context.task_id is None:
             if (durable_revision is not None or initial_tool_results
                     or context.resume_revision is not None
                     or any(value is not None for value in (
@@ -2317,6 +2351,14 @@ class AgentRuntime:
         lease_kwargs = {"fresh_lease": fresh_lease} if fresh_lease is not None else {}
         acquired = False
         try:
+            if renewable_lease is not None:
+                await self._durable_store.require_owned_task_handoff(context, durable_revision, fresh_lease)
+            elif context.task_id is not None and durable_revision is not None and callable(
+                    getattr(self._durable_store, "load_execution", None)):
+                row = await self._durable_store.load_execution(context.execution_id)
+                state = getattr(row, "context_state", None)
+                if isinstance(state, Mapping) and "_uar_fresh_lease" in state:
+                    raise LeaseAuthorityConflictError("FRESH_LEASE_FENCE_REQUIRED", "Task handoff requires activation lease.")
             revision = (
                 durable_revision
                 if durable_revision is not None
@@ -2372,6 +2414,8 @@ class AgentRuntime:
                 context.cancellation_event.set()
             raise
         finally:
+            if handoff_key is not None:
+                self._owned_task_handoffs.discard(handoff_key)
             if self._sandbox_manager is not None and (fresh_lease is None or acquired):
                 owner_user_id = str(
                     getattr(context.identity, "user_id", "") or ""
@@ -2424,6 +2468,8 @@ class AgentRuntime:
         await self._publish(AgentEventName.EXECUTION_STARTED, context)
 
         if context.resume_pending_tool_calls:
+            if fresh_lease is not None:
+                raise ExecutionConflictError("FRESH_LEASE_TOOL_DISPATCH_UNSUPPORTED")
             context.begin_iteration_budget()
             try:
                 latest_tool_results = await self._execute_resumed_tool_calls(

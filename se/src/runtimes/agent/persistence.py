@@ -2189,10 +2189,35 @@ class DurableAgentStore:
             raise LeaseAuthorityConflictError(
                 "LEASE_FENCE_LOST", "Task projection lease is no longer active.")
 
+    async def require_owned_task_handoff(self, context, revision, fresh_lease):
+        """Validate an already acquired lease; never mint authority from a read."""
+        async with self.uow_factory() as uow:
+            row = await self._lock_projection_lease_in_uow(uow, context.execution_id, fresh_lease)
+            task = await uow.agents.get_task(row.task_id)
+            if (row.revision != revision or row.agent_id != context.agent_id
+                    or row.session_id != context.session_id or row.correlation_id != context.correlation_id
+                    or task is None or task.created_by != context.identity.user_id
+                    or row.task_id != context.task_id or row.branch_id != context.branch_id
+                    or any(getattr(row, k) != getattr(context, k) for k in (
+                        "parent_execution_id", "retry_of_execution_id", "base_execution_id", "base_checkpoint_id"))):
+                raise LeaseAuthorityConflictError("LEASE_HANDOFF_REJECTED", "Task handoff context or revision changed.")
+            await uow.commit()
+
     async def has_active_fresh_execution_lease(
         self, execution_id: str, *, owner_instance_id: str, lease_generation: int,
+        task_projection_fence=None,
     ) -> bool:
         """Read-only current provenance/fence check; not a dispatch transaction."""
+        if task_projection_fence is not None:
+            try:
+                async with self.uow_factory() as uow:
+                    row = await self._lock_projection_lease_in_uow(uow, execution_id, task_projection_fence)
+                    if (row.owner_instance_id != owner_instance_id or row.lease_generation != lease_generation):
+                        return False
+                    await uow.commit()
+                    return True
+            except LeaseAuthorityConflictError:
+                return False
         row = await self.load_execution(execution_id)
         if row is not None and row.task_id is not None:
             state = row.context_state
@@ -2457,7 +2482,7 @@ class DurableAgentStore:
 
     async def renew_fresh_execution_lease(
         self, execution_id: str, *, owner_instance_id: str,
-        lease_generation: int, lease_seconds: float,
+        lease_generation: int, lease_seconds: float, task_projection_fence=None,
     ):
         """Renew fresh authority after acquiring the actual SQL writer lock."""
         self._validate_fresh_lease_duration(lease_seconds)
@@ -2465,6 +2490,10 @@ class DurableAgentStore:
                  "lease_generation": lease_generation}
         async with self.uow_factory() as uow:
             candidate = await uow.agents.get_execution(execution_id)
+            if task_projection_fence is not None:
+                row = await self._lock_projection_lease_in_uow(uow, execution_id, task_projection_fence)
+                if row.owner_instance_id != owner_instance_id or row.lease_generation != lease_generation:
+                    raise LeaseAuthorityConflictError("LEASE_FENCE_LOST", "Task heartbeat identity changed.")
             if candidate is not None and candidate.task_id is not None:
                 record = await uow.agents.renew_renewable_task_execution_lease(
                     execution_id, **fence, lease_seconds=lease_seconds)
