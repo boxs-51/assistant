@@ -189,3 +189,52 @@ Post-commit result grant RED-first: [checkpoint](AOS2_UAR01B3_POST_COMMIT_RESULT
 
 ## Separate PostgreSQL parity (a9b75b7a)
 [Checkpoint](AOS2_UAR01B3_POSTGRES_RENEWABLE_PARITY_20261206.md): real PostgreSQL 18.7 isolated, 4/4 PASS, exit 0, no skip; cluster stop/port/data cleanup verified. Production source unchanged from 8a3f88b8. SQLite manifest remains 194 tests (9 PASS, 185 NOT_RUN); exclude test_uar01b3_postgres_parity.py from SQLite-only collection and run its 4 selectors with required PostgreSQL backend separately. Frozen 191/191 at 6d88ea44 retained. Physical transport/delivery revocation and PostgreSQL live grant/epoch lock-order parity remain OPEN.
+
+## Frozen ba1c0f27 rerun (test commit 1d0a91f6)
+Collection: 194 integration tests / 43 files, exit 0, 4.75s. Exclude test_uar01b3_postgres_*.py. ASGI/PG separate. Two chains were canceled after six completed batches because of Host throughput; no canceled batch counts.
+
+| Batch | PASS | Job | Summary |
+| --- | ---: | --- | --- |
+| 1 | 5 | 0bc9abcdfa339ff68a481df2e80a73c7 | 5 passed, 1 warning in 155.28s (0:02:35) |
+| 2 | 5 | cfc380a9c7e5971faa3a129d13d7261d | 5 passed, 1 warning in 162.31s (0:02:42) |
+| 3 | 5 | 0bc9abcdfa339ff68a481df2e80a73c7 | 5 passed, 1 warning in 188.34s (0:03:08) |
+| 4 | 5 | cfc380a9c7e5971faa3a129d13d7261d | 5 passed, 1 warning in 190.74s (0:03:10) |
+| 5 | 5 | 0bc9abcdfa339ff68a481df2e80a73c7 | 5 passed, 1 warning in 234.99s (0:03:54) |
+| 6 | 5 | cfc380a9c7e5971faa3a129d13d7261d | 5 passed, 1 warning in 227.01s (0:03:47) |
+
+Exact PASS selectors (do not rerun unless source changes):
+
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_runtime_preclaim_publication_denied[retry]
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_runtime_preclaim_publication_denied[fork]
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_runtime_preclaim_publication_denied[aggregate]
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_runtime_preclaim_publication_denied[resume]
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_sql_only_descendant_requires_explicit_fixture_and_cannot_claim
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_runtime_waiting_cannot_downgrade_resume
+- se/tests/integration/test_uar01b3_awaited_preparation.py::test_awaited_preparation_drift_never_acknowledged[read]
+- se/tests/integration/test_uar01b3_awaited_preparation.py::test_awaited_preparation_drift_never_acknowledged[checkpoint]
+- se/tests/integration/test_uar01b3_awaited_preparation.py::test_awaited_preparation_drift_never_acknowledged[checkpoint_alias]
+- se/tests/integration/test_uar01b3_compensation_claim.py::test_compensation_claim_cannot_authorize_execution[grant]
+- se/tests/integration/test_uar01b3_compensation_claim.py::test_compensation_claim_cannot_authorize_execution[accounting]
+- se/tests/integration/test_uar01b3_compensation_claim.py::test_resume_prestart_compensation_releases_capacity
+- se/tests/integration/test_uar01b3_descendant_resume_claim.py::test_descendant_resume_generation_and_replay[retry-False]
+- se/tests/integration/test_uar01b3_descendant_resume_claim.py::test_descendant_resume_generation_and_replay[fork-True]
+- se/tests/integration/test_uar01b3_descendant_resume_claim.py::test_descendant_resume_generation_and_replay[aggregate-False]
+- se/tests/integration/test_uar01b3_descendant_resume_controls.py::test_delegated_resume_claim_cas_rollback
+- se/tests/integration/test_uar01b3_descendant_resume_controls.py::test_delegated_resume_race_and_second_generation
+- se/tests/integration/test_uar01b3_descendant_waiting.py::test_descendant_waiting[retry]
+- se/tests/integration/test_uar01b3_descendant_waiting.py::test_descendant_waiting[fork]
+- se/tests/integration/test_uar01b3_descendant_waiting.py::test_descendant_waiting[aggregate]
+- se/tests/integration/test_uar01b3_descendant_waiting.py::test_descendant_waiting[delegated-fork]
+- se/tests/integration/test_uar01b3_descendant_waiting_rollback.py::test_delegated_waiting_release_receipt_failure_rolls_back
+- se/tests/integration/test_uar01b3_direct_preparation.py::test_direct_preparation_cannot_mutate_renewable_claim[prepare]
+- se/tests/integration/test_uar01b3_direct_preparation.py::test_direct_preparation_cannot_mutate_renewable_claim[recover]
+- se/tests/integration/test_uar01b3_direct_preparation.py::test_direct_preparation_cannot_mutate_renewable_claim[legacy_receipt]
+- se/tests/integration/test_uar01b3_direct_preparation.py::test_direct_preparation_rejects_even_after_runner_claim
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_descendant_seed_cannot_drift_after_activation[fork]
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_descendant_seed_cannot_drift_after_activation[retry]
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_descendant_seed_cannot_drift_after_activation[aggregate]
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_resume_seed_cannot_mint_usage_or_mutate_input
+
+30/194 PASS, 164 NOT_RUN/unverified; no behavioral failure in completed batches. Remaining manifest is the collected SQLite integration node set minus the above 30. Prior frozen 191/191 at 6d88ea44 and 9/194 at 8a3f88b8 remain separate. No production changes during this rerun.
+Chain 0 redacted synthetic receipt SHA256: be4af3a065a6d5ff43a0d659b8b8d56ed3b9b1dcdc7f87a2b438559735a1ddeb
+Chain 1 redacted synthetic receipt SHA256: c9dbd68cb96e7474292ee67dcc7626ee33435115fb160b575b0f2f68cfa2dc13
