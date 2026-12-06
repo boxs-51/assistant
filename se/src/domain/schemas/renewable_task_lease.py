@@ -1,5 +1,7 @@
 """Internal renewable Task lease identity; no request-derived authority."""
 from dataclasses import dataclass
+from hashlib import sha256
+import json
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,3 +81,14 @@ class RenewableTaskLease:
                 "retry_of_execution_id", "base_execution_id", "base_checkpoint_id",
                 "admission_fingerprint", "parent_branch_id")})
         return marker
+
+
+def runner_principal_fingerprint(agent, identity) -> str:
+    """Bind the admitted definition and authenticated identity without storing their contents."""
+    if agent is None or identity is None or not identity.user_id:
+        raise ValueError("Runner principal and AgentDefinition are required.")
+    principal = identity.model_dump(mode="json")
+    principal["scopes"] = sorted(principal["scopes"])
+    payload = {"agent": agent.model_dump(mode="json"), "identity": principal}
+    return sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False,
+        separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()

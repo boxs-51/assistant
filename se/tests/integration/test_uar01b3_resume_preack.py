@@ -19,6 +19,7 @@ async def prepare(graph):
         identity=Identity(user_id=plan.target_user_id,auth_type="api_key",scopes={"*"}),
         agent=AgentDefinition(name=plan.agent_id,goal="resume",instruction="canonical-system"))
     spec=await spec_for(store,plan,owner=old.owner_instance_id)
+    spec=replace(spec,runner_principal_fingerprint=ctx.prepared_principal_fingerprint)
     return svc,store,ctx,spec
 
 @pytest.mark.asyncio

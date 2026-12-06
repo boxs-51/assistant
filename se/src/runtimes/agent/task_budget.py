@@ -3277,6 +3277,7 @@ class TaskBudgetService:
         admitted_agent: tuple[str, str, bool] | None = None,
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
+        principal_fingerprint: str | None = None,
     ) -> RootExecutionAdmission:
         """Atomically admit the one first root Branch + RUNNING execution.
 
@@ -3343,6 +3344,8 @@ class TaskBudgetService:
             execution_payload["renewable_lease"] = {
                 "owner_instance_id": lease_owner_instance_id, "lease_seconds": float(lease_seconds),
             }
+            if principal_fingerprint is not None:
+                execution_payload["runner_principal_fingerprint"] = principal_fingerprint
         execution_fingerprint = _reservation_fingerprint(
             TaskBudgetReservationKind.NEW_EXECUTION,
             execution_id,
@@ -3586,7 +3589,7 @@ class TaskBudgetService:
                         lease = RenewableTaskLease(
                             lease_owner_instance_id, 1, task_id, branch_id, expected_generation)
                         await uow.agents.save_renewable_root_execution(
-                            normalized_execution_values, lease=lease, lease_seconds=lease_seconds)
+                            normalized_execution_values, lease=lease, lease_seconds=lease_seconds, principal_fingerprint=principal_fingerprint)
                     else:
                         await uow.agents.save_execution(normalized_execution_values)
                     branch = await uow.agents.save_task_branch(

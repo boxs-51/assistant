@@ -1,6 +1,7 @@
 """Exact seed binding at the durable runner handoff, isolated SQLite."""
 from dataclasses import replace
 import pytest
+from se.src.domain.schemas.renewable_task_lease import runner_principal_fingerprint
 from se.src.runtimes.agent.persistence import LeaseAuthorityConflictError
 from se.src.runtimes.agent.contracts.inference import InferenceUsage
 from se.tests.integration.test_uar01b3_owned_runtime_handoff import graph, activate
@@ -54,7 +55,8 @@ async def test_root_seed_cannot_drift_after_admission(graph):
     values.update(state="RUNNING",revision=1,started_at=ctx.clock.now_utc())
     admitted=await svc.start_root_task_scoped_execution(ctx.task_id,
         execution_id=ctx.execution_id,execution_values=values,
-        owner_user_id=ctx.identity.user_id,lease_owner_instance_id="worker-a",lease_seconds=120)
+        owner_user_id=ctx.identity.user_id,lease_owner_instance_id="worker-a",lease_seconds=120,
+        principal_fingerprint=runner_principal_fingerprint(ctx.agent,ctx.identity))
     ctx.branch_id=admitted.branch_id
     fence=admitted.lease.projection_fence(ctx.execution_id)
     for invalid in (replace(ctx,input={"prompt":"forged"}),replace(ctx,metadata={"model":"forged"}),

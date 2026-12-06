@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 import math
 from time import monotonic
@@ -9,7 +10,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
-from ...domain.schemas.renewable_task_lease import RenewableTaskLease
+from ...domain.schemas.renewable_task_lease import RenewableTaskLease, runner_principal_fingerprint
 from ...domain.schemas.agent_execution import (
     AgentExecutionState,
     AgentExecutionWaitReason,
@@ -2373,13 +2374,14 @@ class AgentRuntime:
             raise PermissionError("Owner Agent execution denied.")
         scope = self._root_admission_scope(context)
         scope["owner_user_id"] = context.identity.user_id
+        principal = runner_principal_fingerprint(context.agent, context.identity)
         async def admit():
             values = self._new_execution_values(context)
             values.update(state="RUNNING", revision=1, started_at=context.clock.now_utc())
             return await self._task_budget_service.start_root_task_scoped_execution(
                 context.task_id, execution_id=context.execution_id, execution_values=values,
                 lease_owner_instance_id=self._fresh_lease_owner_instance_id,
-                lease_seconds=self._fresh_lease_seconds, **scope)
+                lease_seconds=self._fresh_lease_seconds, principal_fingerprint=principal, **scope)
         return await self.run_owned_task_activation(supervisor, context, admit, _root=True)
 
     async def run_owned_task_resume(self, supervisor, context, spec, *, on_ready):
@@ -2396,6 +2398,11 @@ class AgentRuntime:
                 or context.resume_revision != plan.expected_execution_revision
                 or context.resume_transcript != [item.model_dump(mode="json") for item in plan.transcript_snapshot]):
             raise ExecutionConflictError("RENEWABLE_RESUME_PREACK_UNSUPPORTED")
+        principal = runner_principal_fingerprint(context.agent, context.identity)
+        if (context.prepared_principal_fingerprint != principal
+                or spec.runner_principal_fingerprint not in (None, principal)):
+            raise ExecutionConflictError("RENEWABLE_RESUME_PRINCIPAL_CHANGED")
+        spec = replace(spec, runner_principal_fingerprint=principal)
         return await self.run_owned_task_activation(
             supervisor, context, lambda: self._durable_store.consume_resume_claim(spec),
             _resume_plan=plan, _on_ready=on_ready)

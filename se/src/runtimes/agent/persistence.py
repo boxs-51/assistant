@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 from ...domain.schemas.agent_execution import AgentExecutionLimits
 from ...domain.schemas.identity import Identity
-from ...domain.schemas.renewable_task_lease import RenewableTaskLease
+from ...domain.schemas.renewable_task_lease import RenewableTaskLease, runner_principal_fingerprint
 from ...infrastructure.storage.repositories.agent import AgentRepository, LeaseAuthorityConflictError
 from ...infrastructure.storage.repositories.capability_invocations import (
     CapabilityInvocationRepository,
@@ -930,6 +930,7 @@ class DurableAgentStore:
                 plan_fingerprint=receipt.plan_fingerprint,
                 runtime_seed_fingerprint=receipt.runtime_seed_fingerprint,
                 context=context,
+                runner_principal_fingerprint=runner_principal_fingerprint(context.agent, context.identity),
             )
             await uow.commit()
             return result
@@ -972,6 +973,9 @@ class DurableAgentStore:
 
         renewable = lease_owner_instance_id is not None or lease_seconds is not None
         if renewable:
+            if (bootstrap.runner_principal_fingerprint != runner_principal_fingerprint(context.agent, context.identity)
+                    or bootstrap.runner_principal_fingerprint != runner_principal_fingerprint(context.agent, identity)):
+                raise LeaseAuthorityConflictError("LEASE_HANDOFF_PRINCIPAL_CHANGED", "Prepared AgentDefinition or identity changed.")
             if not isinstance(lease_owner_instance_id, str) or not lease_owner_instance_id.strip():
                 raise ValueError("Renewable activation owner must be non-empty.")
             self._validate_fresh_lease_duration(lease_seconds)
@@ -1187,7 +1191,7 @@ class DurableAgentStore:
                 base_checkpoint_id=target_source.current_checkpoint_id,
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
-                    "lease_seconds": lease_seconds} if renewable else {}),
+                    "lease_seconds": lease_seconds, "principal_fingerprint": bootstrap.runner_principal_fingerprint} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -1560,6 +1564,7 @@ class DurableAgentStore:
                 retry_request_id=receipt.retry_request_id,
                 plan_fingerprint=receipt.plan_fingerprint,
                 context=context,
+                runner_principal_fingerprint=runner_principal_fingerprint(context.agent, context.identity),
             )
             await uow.commit()
             return result
@@ -1600,6 +1605,9 @@ class DurableAgentStore:
             )
         renewable = lease_owner_instance_id is not None or lease_seconds is not None
         if renewable:
+            if (bootstrap.runner_principal_fingerprint != runner_principal_fingerprint(context.agent, context.identity)
+                    or bootstrap.runner_principal_fingerprint != runner_principal_fingerprint(context.agent, identity)):
+                raise LeaseAuthorityConflictError("LEASE_HANDOFF_PRINCIPAL_CHANGED", "Prepared AgentDefinition or identity changed.")
             if not isinstance(lease_owner_instance_id, str) or not lease_owner_instance_id.strip():
                 raise ValueError("Renewable activation owner must be non-empty.")
             self._validate_fresh_lease_duration(lease_seconds)
@@ -1701,7 +1709,7 @@ class DurableAgentStore:
                 source_execution_id=source.id,
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
-                    "lease_seconds": lease_seconds} if renewable else {}),
+                    "lease_seconds": lease_seconds, "principal_fingerprint": bootstrap.runner_principal_fingerprint} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -1767,6 +1775,9 @@ class DurableAgentStore:
 
         renewable = lease_owner_instance_id is not None or lease_seconds is not None
         if renewable:
+            if (bootstrap.runner_principal_fingerprint != runner_principal_fingerprint(context.agent, context.identity)
+                    or bootstrap.runner_principal_fingerprint != runner_principal_fingerprint(context.agent, identity)):
+                raise LeaseAuthorityConflictError("LEASE_HANDOFF_PRINCIPAL_CHANGED", "Prepared AgentDefinition or identity changed.")
             if not isinstance(lease_owner_instance_id, str) or not lease_owner_instance_id.strip():
                 raise ValueError("Renewable activation owner must be non-empty.")
             self._validate_fresh_lease_duration(lease_seconds)
@@ -1968,7 +1979,7 @@ class DurableAgentStore:
                 base_checkpoint_id=receipt.source_checkpoint_id,
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
-                    "lease_seconds": lease_seconds} if renewable else {}),
+                    "lease_seconds": lease_seconds, "principal_fingerprint": bootstrap.runner_principal_fingerprint} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -2306,7 +2317,8 @@ class DurableAgentStore:
                 await self._require_exact_task_runner_seed_in_uow(uow, row, context, fresh_lease, resume_plan)
             except (ValueError, TypeError, KeyError) as exc:
                 raise LeaseAuthorityConflictError("LEASE_HANDOFF_SEED_CHANGED", "Invalid Task runner seed.") from exc
-            await uow.agents.consume_task_runner_claim(row, fresh_lease, revision)
+            await uow.agents.consume_task_runner_claim(row, fresh_lease, revision,
+                principal_fingerprint=runner_principal_fingerprint(context.agent, context.identity))
             await uow.commit()
 
     async def has_active_fresh_execution_lease(
@@ -4291,6 +4303,7 @@ class DurableAgentStore:
                 runtime_seed_fingerprint=receipt.runtime_seed_fingerprint,
                 branch_context_revision=int(branch_context.revision),
                 context=context,
+                runner_principal_fingerprint=runner_principal_fingerprint(context.agent, context.identity),
             )
             await uow.commit()
             return bootstrap
@@ -5570,7 +5583,8 @@ class DurableAgentStore:
                     updated_execution, consumed = await uow.agents.resume_renewable_task_execution(
                         plan.execution_id, plan.expected_execution_revision, plan.checkpoint_id,
                         resume_values, previous=previous_lease, lease=renewed_lease,
-                        lease_seconds=spec.lease_seconds, claim_id=claim.claim_id, claim_revision=claim.revision)
+                        lease_seconds=spec.lease_seconds, claim_id=claim.claim_id, claim_revision=claim.revision,
+                        principal_fingerprint=spec.runner_principal_fingerprint)
                 except LeaseAuthorityConflictError:
                     await uow.rollback()
                     return ResumeClaimRejected("RESUME_CONFLICT", "Renewable resume fence lost.")
@@ -6824,6 +6838,7 @@ class DurableAgentStore:
             # ordinary execute_capability() resume path.
             context.resume_pending_tool_calls = []
             context.resume_revision = plan.expected_execution_revision
+            context.prepared_principal_fingerprint = runner_principal_fingerprint(context.agent, context.identity)
             await uow.commit()
             return context
 

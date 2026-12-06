@@ -292,6 +292,7 @@ class ResumeClaimConsumeSpec:
     now_utc: datetime
     lease_owner_instance_id: str | None = None
     lease_seconds: float | None = None
+    runner_principal_fingerprint: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

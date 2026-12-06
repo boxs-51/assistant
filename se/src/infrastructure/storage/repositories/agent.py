@@ -1197,7 +1197,7 @@ class AgentRepository(BaseRepository):
         return row
 
     @staticmethod
-    def _task_runner_seed_receipt(row, lease, revision, **overrides):
+    def _task_runner_seed_receipt(row, lease, revision, *, principal_fingerprint=None, **overrides):
         def get(key):
             return overrides[key] if key in overrides else (
                 row.get(key) if isinstance(row, Mapping) else getattr(row, key))
@@ -1211,21 +1211,32 @@ class AgentRepository(BaseRepository):
         payload["remaining_active_budget_seconds"] = (
             float(payload["remaining_active_budget_seconds"])
             if payload["remaining_active_budget_seconds"] is not None else None)
-        payload.update(context_state=state, lease=lease.marker(), execution_revision=revision)
+        if principal_fingerprint is not None and (
+                not isinstance(principal_fingerprint, str) or len(principal_fingerprint) != 64
+                or any(c not in "0123456789abcdef" for c in principal_fingerprint)):
+            raise ValueError("Invalid runner principal fingerprint.")
+        payload.update(context_state=state, lease=lease.marker(), execution_revision=revision,
+                       principal_fingerprint=principal_fingerprint)
         return {"lease_generation": lease.lease_generation, "execution_revision": revision,
-                "fingerprint": sha256(canonical_json_bytes(payload)).hexdigest()}
+                "fingerprint": sha256(canonical_json_bytes(payload)).hexdigest(),
+                "principal_fingerprint": principal_fingerprint}
 
     def require_task_runner_seed(self, row, lease, revision):
-        if (row.context_state.get("_uar_runner_seed")
-                != self._task_runner_seed_receipt(row, lease, revision)):
+        receipt = row.context_state.get("_uar_runner_seed")
+        if (not isinstance(receipt, Mapping) or receipt
+                != self._task_runner_seed_receipt(row, lease, revision,
+                    principal_fingerprint=receipt.get("principal_fingerprint"))):
             self._fresh_conflict("Task runner seed receipt changed or missing.")
 
-    async def consume_task_runner_claim(self, row, fresh_lease, revision):
+    async def consume_task_runner_claim(self, row, fresh_lease, revision, *, principal_fingerprint):
         """Single-use claim under the existing Task/branch/execution writer locks."""
         row = await self.lock_task_projection_lease(row.id, fresh_lease)
         if row.revision != revision or "_uar_runner_claim" in row.context_state:
             self._fresh_conflict("Task runner handoff already consumed or stale.")
         self.require_task_runner_seed(row, self._require_task_lease_identity(row), revision)
+        if (not principal_fingerprint or row.context_state["_uar_runner_seed"].get("principal_fingerprint")
+                != principal_fingerprint):
+            self._fresh_conflict("Task runner principal snapshot changed or missing.")
         row.context_state = {**row.context_state, "_uar_runner_claim": {
             "lease_generation": row.lease_generation, "execution_revision": revision}}
         await self.session.flush()
@@ -1270,7 +1281,7 @@ class AgentRepository(BaseRepository):
     def _marked_task_lease(cls, row):
         return row is not None and row.task_id is not None and cls._fresh_marker(row.context_state)
 
-    async def save_renewable_root_execution(self, values, *, lease: RenewableTaskLease, lease_seconds: float):
+    async def save_renewable_root_execution(self, values, *, lease: RenewableTaskLease, lease_seconds: float, principal_fingerprint=None):
         """Internal R8 admission insert, after capacity and reservations are staged."""
         if (not isinstance(lease, RenewableTaskLease) or lease.lease_generation != 1
                 or values.get("task_id") != lease.task_id or values.get("branch_id") != lease.branch_id
@@ -1304,7 +1315,7 @@ class AgentRepository(BaseRepository):
             **values, **lease.fence(), "lease_expires_at": now + timedelta(seconds=lease_seconds),
             "context_state": {**(values.get("context_state") or {}), "_uar_fresh_lease": lease.marker()},
         })
-        row.context_state = {**row.context_state, "_uar_runner_seed": self._task_runner_seed_receipt(row, lease, 1)}
+        row.context_state = {**row.context_state, "_uar_runner_seed": self._task_runner_seed_receipt(row, lease, 1, principal_fingerprint=principal_fingerprint)}
         await self.session.flush()
         return row
 
@@ -1497,7 +1508,7 @@ class AgentRepository(BaseRepository):
                 self._fresh_conflict("Aggregate target source changed.")
 
     async def _descendant_activation_values(self, execution_id, task_id, branch_id,
-                                            kind, owner, lease_seconds):
+                                            kind, owner, lease_seconds, principal_fingerprint=None):
         """Build server-owned lease values inside the validated activation UoW."""
         if owner is None and lease_seconds is None:
             return {}
@@ -1527,7 +1538,7 @@ class AgentRepository(BaseRepository):
         now = datetime.now(timezone.utc)
         return {**lease.fence(), "lease_expires_at": now + timedelta(seconds=lease_seconds),
                 "context_state": {**(row.context_state or {}), "_uar_fresh_lease": lease.marker(),
-                    "_uar_runner_seed": self._task_runner_seed_receipt(row, lease, 2)}}
+                    "_uar_runner_seed": self._task_runner_seed_receipt(row, lease, 2, principal_fingerprint=principal_fingerprint)}}
 
     async def require_released_task_source(self, row):
         """Validate durable source authority before deriving a new admission seed.
@@ -1666,7 +1677,7 @@ class AgentRepository(BaseRepository):
 
     async def resume_renewable_task_execution(self, execution_id, source_revision, checkpoint_id,
                                               values, *, previous, lease, lease_seconds,
-                                              claim_id, claim_revision):
+                                              claim_id, claim_revision, principal_fingerprint=None):
         """R7 transaction primitive after claim validation and capacity staging."""
         row, budget = await self.lock_renewable_task_finish(execution_id, previous)
         if (lease != replace(previous, owner_instance_id=lease.owner_instance_id,
@@ -1725,7 +1736,7 @@ class AgentRepository(BaseRepository):
             {**values, **lease.fence(), "lease_expires_at": now + timedelta(seconds=lease_seconds),
              "context_state": {**row.context_state, "_uar_fresh_lease": lease.marker(),
                  "_uar_runner_seed": self._task_runner_seed_receipt(row, lease, source_revision + 1,
-                     bound_client_id=values["bound_client_id"], bound_connection_id=values["bound_connection_id"])}})
+                     principal_fingerprint=principal_fingerprint, bound_client_id=values["bound_client_id"], bound_connection_id=values["bound_connection_id"])}})
         if updated is None:
             self._fresh_conflict("Renewable resume execution CAS lost.")
         consumed = await self.compare_and_set_resume_claim(
@@ -2207,6 +2218,7 @@ class AgentRepository(BaseRepository):
         started_at: datetime,
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
+        principal_fingerprint: str | None = None,
     ):
         """Specialized R8-F RUNNING@1 -> RUNNING@2 activation CAS.
 
@@ -2216,7 +2228,7 @@ class AgentRepository(BaseRepository):
         """
 
         renewable_values = await self._descendant_activation_values(
-            execution_id, task_id, branch_id, "FORK", lease_owner_instance_id, lease_seconds)
+            execution_id, task_id, branch_id, "FORK", lease_owner_instance_id, lease_seconds, principal_fingerprint)
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
@@ -2257,11 +2269,12 @@ class AgentRepository(BaseRepository):
         started_at: datetime,
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
+        principal_fingerprint: str | None = None,
     ):
         """Specialized R9-F RUNNING@1 -> RUNNING@2 aggregate activation CAS."""
 
         renewable_values = await self._descendant_activation_values(
-            execution_id, task_id, branch_id, "AGGREGATE", lease_owner_instance_id, lease_seconds)
+            execution_id, task_id, branch_id, "AGGREGATE", lease_owner_instance_id, lease_seconds, principal_fingerprint)
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
@@ -2301,11 +2314,12 @@ class AgentRepository(BaseRepository):
         started_at: datetime,
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
+        principal_fingerprint: str | None = None,
     ):
         """Specialized R9-C RUNNING@1 -> RUNNING@2 retry activation CAS."""
 
         renewable_values = await self._descendant_activation_values(
-            execution_id, task_id, branch_id, "RETRY", lease_owner_instance_id, lease_seconds)
+            execution_id, task_id, branch_id, "RETRY", lease_owner_instance_id, lease_seconds, principal_fingerprint)
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(

@@ -105,6 +105,7 @@ class RetryExecutionBootstrap:
     retry_request_id: str
     plan_fingerprint: str
     context: "AgentExecutionContext"
+    runner_principal_fingerprint: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

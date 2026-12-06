@@ -89,6 +89,7 @@ class AgentExecutionContext:
     resume_transcript: list[Dict[str, Any]] = field(default_factory=list)
     resume_pending_tool_calls: list[Dict[str, Any]] = field(default_factory=list)
     resume_revision: int | None = None
+    prepared_principal_fingerprint: str | None = None
     waiting_checkpoint_transcript: list[Dict[str, Any]] = field(
         default_factory=list
     )

@@ -72,6 +72,7 @@ class ForkExecutionBootstrap:
     runtime_seed_fingerprint: str
     branch_context_revision: int
     context: "AgentExecutionContext"
+    runner_principal_fingerprint: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

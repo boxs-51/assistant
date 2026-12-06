@@ -83,6 +83,7 @@ class AggregateExecutionBootstrap:
     plan_fingerprint: str
     runtime_seed_fingerprint: str
     context: "AgentExecutionContext"
+    runner_principal_fingerprint: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

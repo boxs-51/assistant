@@ -68,7 +68,7 @@ async def test_claim_rollback_stale_and_release(graph):
     before=await svc.get_budget(ctx.task_id)
     async with store.uow_factory() as uow:
         row=await uow.agents.lock_task_projection_lease(ctx.execution_id,fence)
-        await uow.agents.consume_task_runner_claim(row,fence,2)
+        await uow.agents.consume_task_runner_claim(row,fence,2,principal_fingerprint=row.context_state["_uar_runner_seed"]["principal_fingerprint"])
         await uow.rollback()
     assert "_uar_runner_claim" not in (await store.load_execution(ctx.execution_id)).context_state
     with pytest.raises(LeaseAuthorityConflictError):
