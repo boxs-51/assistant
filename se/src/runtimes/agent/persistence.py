@@ -2124,7 +2124,7 @@ class DurableAgentStore:
     @staticmethod
     def _reject_fresh_provenance_input(values):
         state = values.get("context_state")
-        if isinstance(state, Mapping) and "_uar_runner_claim" in state:
+        if isinstance(state, Mapping) and any(k in state for k in ("_uar_runner_claim", "_uar_runner_seed")):
             raise LeaseAuthorityConflictError(
                 "LEASE_HANDOFF_RESERVED", "Task runner claim is server-owned.")
         if isinstance(state, Mapping) and "_uar_fresh_lease" in state:
@@ -2362,7 +2362,7 @@ class DurableAgentStore:
                 not isinstance(incoming, Mapping) or "_uar_fresh_lease" in incoming
             ):
                 raise ValueError("Fresh lease provenance is server-owned.")
-            if isinstance(incoming, Mapping) and "_uar_runner_claim" in incoming:
+            if isinstance(incoming, Mapping) and any(k in incoming for k in ("_uar_runner_claim", "_uar_runner_seed")):
                 raise LeaseAuthorityConflictError("LEASE_HANDOFF_RESERVED", "Task runner claim is server-owned.")
         values = _normalize_json_fields(
             values, _EXECUTION_JSON_FIELDS, path="agent_executions"

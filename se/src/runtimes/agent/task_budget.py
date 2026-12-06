@@ -207,7 +207,7 @@ def _normalize_execution_store_values(
     values: dict[str, Any],
 ) -> dict[str, Any]:
     state = values.get("context_state")
-    if isinstance(state, Mapping) and "_uar_fresh_lease" in state:
+    if isinstance(state, Mapping) and any(k in state for k in ("_uar_fresh_lease", "_uar_runner_claim", "_uar_runner_seed")):
         raise TaskBudgetConflictError("Fresh taskless lease provenance is reserved.")
     normalized = dict(values)
     for field in _EXECUTION_JSON_FIELDS:

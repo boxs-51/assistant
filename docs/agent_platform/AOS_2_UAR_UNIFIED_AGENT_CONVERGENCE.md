@@ -57,6 +57,8 @@ Status: OWNER-APPROVED DIRECTION / detailed design PROPOSED / UAR-00 DOCS ONLY /
 
 **UAR-01B3 direct preparation authority (2026-12-06):** [checkpoint](../checkpoints/current/AOS2_UAR01B3_DIRECT_PREPARATION_AUTHORITY_20261206.md) — 4 new + 38 regression PASS; expanded SQL regression incomplete; B4 and activation HOLD.
 
+**UAR-01B3 immutable runner seed (2026-12-06):** [checkpoint](../checkpoints/current/AOS2_UAR01B3_IMMUTABLE_RUNNER_SEED_20261206.md) — 5 new + 4 regression PASS, generation-bound active receipt; identity/local ownership open.
+
 ## Decision and scope
 Owner decided to remove independent DIRECT chat and converge online chat on existing AgentRuntime, then explicitly approved UAR-00 documentation and roadmap integration. This does not freeze all AOS-2 proposals. [ADR-001](AOS_2_SINGLE_SERVER_OWNED_AGENT_ARCHITECTURE_PROPOSED.md) and [ADR-002](AOS_2_AUTH_AGENT_CORE_BOUNDARY_AND_TEST_PLAN_PROPOSED.md) retain historical evidence. Preserve current Agent definitions/versioning, Task APIs, offline Client and stored data. Exact default Agent ID, policy representation and definition cardinality remain proposed. One runtime implementation does not mean one global session or execution. No new framework, store, container or microservice. [Development authority](../checkpoints/current/PS_COMPLETE_V1_DEVELOPMENT_AUTHORITY_20261125.md) applies; no push/merge/deploy/live migration/external provider calls/ENFORCED activation.
 
