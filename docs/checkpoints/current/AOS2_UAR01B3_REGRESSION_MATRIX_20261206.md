@@ -2,7 +2,7 @@
 2026-12-06 (+07) | DEVELOPMENT | B3 PARTIAL | B4 HOLD | RELEASE HOLD | ENFORCED OFF
 Historical frozen source HEAD: 1fda1e6f. Superseded by 6d88ea44 for current-source regression; historical evidence below stays intact. Docs-only follow-up does not change tested source.
 Collection: 189 tests, 41 files, exit 0 (5.30s) at mode source; replay correction added no tests.
-## Current-source evidence
+## Historical frozen-source evidence (1fda1e6f)
 | Group | Count | Job | Exit |
 | --- | ---: | --- | --- |
 | marked_retry_chain | 2 | 6ec57d607dc8ea14b9e447d8ce15c7b8 | 0 |
@@ -47,7 +47,7 @@ Collection: 189 tests, 41 files, exit 0 (5.30s) at mode source; replay correctio
 | resume_preack | 4 | 5d2902c0c13e5b3f8d979146d4601b3f | 0 |
 | root_runtime | 5 | 5d2902c0c13e5b3f8d979146d4601b3f | 0 |
 189/189 final-source direct PASS, 0 pending, 0 failures. This session: 100 NOT_RUN + 33 historical reruns, seven chains exited 0. All groups at most five exact collected test nodes, at most two concurrent jobs; no production/test source changes.
-## Remaining manifest
+## Historical remaining manifest (1fda1e6f)
 None (all 41 files verified on frozen source).
 
 ## Historical source evidence added this session
@@ -76,3 +76,57 @@ Full enumerated B3 regression PASS (189/189, 41 files, frozen source 1fda1e6f). 
 
 ## 6d88ea44 current-source continuation
 Historical WAITING: 2 new PASS; 10/189 baseline rerun PASS; 6/6 supplemental R9-C PASS (not part of B3 enumerated matrix). See [historical WAITING](AOS2_UAR01B3_HISTORICAL_WAITING_MODE_20261206.md). Current-source PASS: descendant_waiting 4, immutable_seed rotation 1, renewable_resume_claim 4, admission_publication_mode runtime downgrade 1, historical_waiting_mode 2. Total 12/191 PASS, 179 NOT_RUN. Remaining baseline rerun 179/189. Post-commit transport/revocation and isolated PostgreSQL open. Do not combine counts across source SHAs.
+
+## 6d88ea44 continuation from e65fc0fa (session 2)
+Collection: 191 tests / 42 files, exit 0 (5.71s), using venv and canonical SqlAlchemyUnitOfWork model bootstrap. Previous current-source 12 PASS retained. No production/test source changes; five chains, at most two concurrent chains, max five nodes per pytest group; all chains exited 0, output complete. Isolated SQLite; anyio assert-rewrite warning only.
+
+| New group (full file unless remaining) | PASS | Job | Pytest seconds | Exit |
+| --- | ---: | --- | ---: | ---: |
+| descendant_resume_claim | 3 | 8afbc7185c49d337eeb1e9c0c26260ce | 89.86 | 0 |
+| descendant_waiting_rollback | 1 | 8afbc7185c49d337eeb1e9c0c26260ce | 23.02 | 0 |
+| descendant_resume_controls | 2 | 8afbc7185c49d337eeb1e9c0c26260ce | 52.59 | 0 |
+| released_resume_reproof | 2 | 1996ab20d38365dd970876da7442c2ed | 61.82 | 0 |
+| resume_receipt_binding | 2 | 1996ab20d38365dd970876da7442c2ed | 49.50 | 0 |
+| task_projection_controls | 5 | 1996ab20d38365dd970876da7442c2ed | 115.63 | 0 |
+| admission_publication_mode remaining 5 (exclude runtime WAITING downgrade) | 5 | 73cd9639168908f246bd87aaef6d45f2 | 100.02 | 0 |
+| immutable_seed remaining 4 (exclude resume receipt rotation) | 4 | 73cd9639168908f246bd87aaef6d45f2 | 43.37 | 0 |
+| preclaim_publication | 2 | 64df6aa554b4377190632012d1c05505 | 21.21 | 0 |
+| marked_retry_chain | 2 | 64df6aa554b4377190632012d1c05505 | 50.29 | 0 |
+| marked_source | 5 | 64df6aa554b4377190632012d1c05505 | 114.57 | 0 |
+| renewable_task_budget | 5 | 4d5fe8dd80e5b5eb6989cafaa514bc6e | 50.42 | 0 |
+| lineage_activation | 4 | 4d5fe8dd80e5b5eb6989cafaa514bc6e | 105.06 | 0 |
+
+42 new PASS, 54/191 current-source PASS, 137 NOT_RUN, 0 FAIL/SKIP in completed runs; 16/42 files complete. Historical 189/189 at 1fda1e6f and supplemental R9-C 6/6 at 6d88ea44 retained separately. No pending jobs.
+
+### Remaining 6d88ea44 manifest (NOT_RUN)
+| File suffix | Count |
+| --- | ---: |
+| heartbeat_drain | 2 |
+| awaited_preparation | 3 |
+| compensation_claim | 3 |
+| direct_preparation | 4 |
+| fixture_authority | 3 |
+| inference_accounting_fence | 3 |
+| raw_publication | 7 |
+| publication_payload | 2 |
+| post_inference_grant | 2 |
+| result_publication | 3 |
+| task_projection | 3 |
+| task_projection_root | 1 |
+| projection_fence | 19 |
+| pending_snapshot_authority | 4 |
+| raw_authority | 11 |
+| raw_r6_authority | 8 |
+| renewable_task_finish | 8 |
+| single_use_runner | 4 |
+| exact_context_seed | 6 |
+| runner_identity_seed | 5 |
+| live_grant | 8 |
+| local_preparation | 5 |
+| owned_runtime_handoff | 9 |
+| prestart_handoff | 5 |
+| resume_preack | 4 |
+| root_runtime | 5 |
+| Total | 137 |
+
+Run `se/tests/integration/test_uar01b3_<suffix>.py`; split any group exceeding five collected nodes into exact selectors. Post-commit transport/revocation and isolated PostgreSQL remain OPEN after full regression; B4 HOLD, ENFORCED OFF.
