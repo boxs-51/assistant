@@ -4609,9 +4609,9 @@ class TaskBudgetService:
             receipt = await uow.agents.get_task_budget_reservation(
                 lease.task_id, "RELEASE_EXECUTION", key,
                 expected_incarnation_generation=lease.task_budget_incarnation_generation)
-            if publication_guard is not None:
-                await publication_guard(uow, execution)
             if receipt is not None:
+                if publication_guard is not None:
+                    await publication_guard(uow, execution, "finish", normalized)
                 self._verify_reservation(receipt, fingerprint)
                 if (execution.revision != source_revision + 1
                         or execution.state != normalized["state"]
@@ -4630,6 +4630,8 @@ class TaskBudgetService:
                     uow, execution=execution, source_revision=source_revision,
                     transition_values=normalized, checkpoint_values=checkpoint_values,
                     pending_invocations=pending_invocations, fresh_lease=lease.projection_fence(execution_id))
+            if publication_guard is not None:
+                await publication_guard(uow, execution, "finish", normalized)
             await uow.agents.finish_renewable_task_execution(
                 execution_id, source_revision, normalized, lease=lease, fingerprint=fingerprint)
             await uow.commit()

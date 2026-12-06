@@ -2499,7 +2499,7 @@ class DurableAgentStore:
             if publication_guard is not None:
                 if fresh_lease is None or "task_lease" not in fresh_lease:
                     raise ValueError("Task publication requires renewable lease.")
-                await publication_guard(uow, execution)
+                await publication_guard(uow, execution, "checkpoint", values)
             record = await uow.agents.update_execution(execution_id, values, **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}))
             await uow.commit()
             return record

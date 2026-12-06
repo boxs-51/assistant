@@ -44,13 +44,13 @@ async def test_publication_proof_is_single_use_and_transaction_local(graph):
     values={"inference_response":{"message":{"role":"assistant","content":"synthetic"}}}
     async with store.uow_factory() as uow:
         row=await uow.agents.lock_task_projection_lease(ctx.execution_id,fence)
-        await guard(uow,row)
+        await guard(uow,row,"checkpoint",values)
         await uow.agents.update_execution(ctx.execution_id,values,fresh_lease=fence)
         with pytest.raises(LeaseAuthorityConflictError):
             await uow.agents.update_execution(ctx.execution_id,{"transcript":[]},fresh_lease=fence)
         await uow.rollback()
         row=await uow.agents.lock_task_projection_lease(ctx.execution_id,fence)
-        await guard(uow,row)
+        await guard(uow,row,"checkpoint",values)
         await uow.rollback()
         with pytest.raises(LeaseAuthorityConflictError):
             await uow.agents.update_execution(ctx.execution_id,values,fresh_lease=fence)

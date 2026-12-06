@@ -365,10 +365,11 @@ class AgentRuntime:
 
     def _task_publication_guard(self, context, fresh_lease):
         """Trusted runtime callback; reuse the SQL grant check in the writer UoW."""
-        async def guard(uow, row):
+        async def guard(uow, row, operation, values):
+            fingerprint = uow.agents._task_publication_fingerprint(operation, values)
             await self._durable_store.require_live_task_runner_grant_in_uow(
                 uow, row, context, fresh_lease, catalog=self.personal_agent_catalog)
-            uow.agents._stage_task_publication_proof(row)
+            uow.agents._stage_task_publication_proof(row, fingerprint)
         return guard
 
     async def _transition_running_durable(
