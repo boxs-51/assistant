@@ -2277,7 +2277,71 @@ class DurableAgentStore:
                 or (context.agent is not None and context.agent.name != row.agent_id)):
             reject()
 
-    async def require_owned_task_handoff(self, context, revision, fresh_lease, *, resume_plan=None, consumed=None):
+    @staticmethod
+    def _needs_live_task_runner_grant(context, fresh_lease, catalog):
+        # Catalog-bound personal execution is always current-Owner scoped.
+        # SQL-only descendant API-key fixtures are not live server admission.
+        return (catalog is not None or context.identity.auth_type == "jwt"
+                or fresh_lease["task_lease"].get("activation_kind", "ROOT") == "ROOT")
+
+    async def _require_live_task_runner_grant_in_uow(self, uow, row, context, catalog):
+        """Revalidate canonical personal Owner/Session and admitted Agent."""
+        try:
+            owner = context.identity.user_id
+            if context.identity.auth_type != "jwt" or not owner:
+                raise PermissionError("Current Owner identity is required.")
+            if (row.agent_id != context.agent_id or row.session_id != context.session_id
+                    or row.task_id != context.task_id):
+                raise PermissionError("Runner grant scope changed.")
+            if catalog is not None:
+                from ...application.personal_agents import canonical_agent_values, validate_owner_agent_configuration
+                from ...application.policy.authorization import AuthorizationService
+                if not catalog.contains_definition(row.agent_id):
+                    raise PermissionError("Agent capability unavailable.")
+                definition = catalog.get_definition(row.agent_id)
+                metadata = definition.metadata or {}
+                if metadata.get("required_permissions") or definition.required_scopes:
+                    # CR-02 is the existing PostgreSQL authority. It denies
+                    # unsupported scope-backed grants rather than trust cached claims.
+                    from ...application.policy.chat_grant_epoch import ChatGrantEpochAuthority
+                    await ChatGrantEpochAuthority(catalog=catalog).lock_current(
+                        uow=uow, user_id=owner, organization_id=context.identity.organization_id,
+                        agent_id=row.agent_id)
+                elif not AuthorizationService().is_allowed(context.identity, definition):
+                    raise PermissionError("Agent capability grant changed.")
+            task = await uow.agents.get_owned_task_for_update(row.task_id, owner)
+            session = await uow.agents.get_owned_session(row.session_id, owner, for_update=True)
+            if task is None or session is None or session.status != "ACTIVE":
+                raise PermissionError("Current Owner or Session unavailable.")
+            if catalog is not None:
+                physical = await uow.agents.lock_admitted_personal_agent(owner, row.agent_id)
+                if physical is None and metadata.get("caller_owner_user_id"):
+                    raise PermissionError("Admitted Agent unavailable.")
+                if physical is not None and validate_owner_agent_configuration(
+                        physical, owner)["canonical_digest"] != canonical_agent_values(
+                        context.agent, owner)["canonical_digest"]:
+                    raise PermissionError("Admitted Agent definition changed.")
+                await uow.agents.require_personal_session_member(owner, row.session_id, row.agent_id)
+        except Exception as exc:
+            raise LeaseAuthorityConflictError("LEASE_RUNNER_GRANT_REJECTED",
+                "Current Task runner grant is unavailable.") from exc
+
+    async def require_live_task_runner_grant(self, context, fresh_lease, *, catalog=None):
+        """Reprove the active grant at an execution boundary, not a dispatch transaction."""
+        if not self._needs_live_task_runner_grant(context, fresh_lease, catalog):
+            return
+        async with self.uow_factory() as uow:
+            row = await self._lock_projection_lease_in_uow(uow, context.execution_id, fresh_lease)
+            receipt = row.context_state.get("_uar_runner_seed") or {}
+            claim = row.context_state.get("_uar_runner_claim")
+            if (claim != {"lease_generation": row.lease_generation, "execution_revision": row.revision}
+                    or receipt.get("principal_fingerprint") != runner_principal_fingerprint(context.agent, context.identity)):
+                raise LeaseAuthorityConflictError("LEASE_RUNNER_GRANT_REJECTED", "Runner principal changed.")
+            await self._require_live_task_runner_grant_in_uow(uow, row, context, catalog)
+            self._require_projection_lease_now(row, fresh_lease)
+            await uow.commit()
+
+    async def require_owned_task_handoff(self, context, revision, fresh_lease, *, resume_plan=None, consumed=None, catalog=None, compensation_only=False):
         """Validate an already acquired lease; never mint authority from a read."""
         async with self.uow_factory() as uow:
             row = await self._lock_projection_lease_in_uow(uow, context.execution_id, fresh_lease)
@@ -2317,6 +2381,8 @@ class DurableAgentStore:
                 await self._require_exact_task_runner_seed_in_uow(uow, row, context, fresh_lease, resume_plan)
             except (ValueError, TypeError, KeyError) as exc:
                 raise LeaseAuthorityConflictError("LEASE_HANDOFF_SEED_CHANGED", "Invalid Task runner seed.") from exc
+            if not compensation_only and self._needs_live_task_runner_grant(context, fresh_lease, catalog):
+                await self._require_live_task_runner_grant_in_uow(uow, row, context, catalog)
             await uow.agents.consume_task_runner_claim(row, fresh_lease, revision,
                 principal_fingerprint=runner_principal_fingerprint(context.agent, context.identity))
             await uow.commit()

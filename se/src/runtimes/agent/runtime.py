@@ -2510,7 +2510,7 @@ class AgentRuntime:
                     try:
                         # Only an unconsumed activation can be compensated.
                         await self._durable_store.require_owned_task_handoff(
-                            context, revision, fence,
+                            context, revision, fence, compensation_only=True,
                             **({"resume_plan": _resume_plan, "consumed": activation}
                                if _resume_plan is not None else {}))
                         if _resume_plan is not None:
@@ -2616,6 +2616,8 @@ class AgentRuntime:
             nonlocal ack_complete
             expected = claimed_seed
             if renewable_lease is not None:
+                await self._durable_store.require_live_task_runner_grant(
+                    context, fresh_lease, catalog=self.personal_agent_catalog)
                 self._require_local_runner_seed(context, expected)
             if resume_plan is not None:
                 owner_task = asyncio.current_task()
@@ -2627,12 +2629,16 @@ class AgentRuntime:
                     self._owned_resume_operations.pop(owner_task, None)
                 expected = self._runner_context_fingerprint(context)
                 await heartbeat.require_active()
+                await self._durable_store.require_live_task_runner_grant(
+                    context, fresh_lease, catalog=self.personal_agent_catalog)
                 self._require_local_runner_seed(context, expected)
                 if context.cancellation_event.is_set():
                     raise asyncio.CancelledError()
                 await on_ready(consumed_resume)
                 ack_complete = True
                 await heartbeat.require_active()
+                await self._durable_store.require_live_task_runner_grant(
+                    context, fresh_lease, catalog=self.personal_agent_catalog)
             if renewable_lease is not None:
                 self._require_local_runner_seed(context, expected)
             return await self._execute_loop(
@@ -2643,7 +2649,7 @@ class AgentRuntime:
                 claimed_seed = self._runner_context_fingerprint(context)
                 claim = asyncio.create_task(
                     self._durable_store.require_owned_task_handoff(
-                        context, durable_revision, fresh_lease,
+                        context, durable_revision, fresh_lease, catalog=self.personal_agent_catalog,
                         **({"resume_plan": resume_plan, "consumed": consumed_resume}
                            if resume_plan is not None else {})),
                     name=f"agent-runner-claim:{context.execution_id}")
@@ -2957,6 +2963,9 @@ class AgentRuntime:
                         **accounting_kwargs,
                     )
 
+                if fresh_lease is not None and context.task_id is not None:
+                    await self._durable_store.require_live_task_runner_grant(
+                        context, fresh_lease, catalog=self.personal_agent_catalog)
                 timeout_operation = "inference"
                 response = await self._inference.complete(
                     InferenceRequest(
