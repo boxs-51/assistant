@@ -1350,20 +1350,44 @@ class AgentRepository(BaseRepository):
         if lease.activation_kind != "ROOT":
             await self._require_descendant_lease_admission(row, lease, task, branch)
         if lease.lease_generation > 1:
-            source_revision = row.revision - 1
-            claims = (await self.session.execute(
-                select(AgentResumeClaimRecord).where(
-                    AgentResumeClaimRecord.execution_id == row.id,
-                    AgentResumeClaimRecord.expected_execution_revision == source_revision,
-                    AgentResumeClaimRecord.consumed_execution_revision == row.revision,
-                    AgentResumeClaimRecord.state == "CONSUMED",
-                ))).scalars().all()
-            if (len(claims) != 1 or claims[0].checkpoint_id != row.current_checkpoint_id
-                    or claims[0].user_id != task.created_by
-                    or claims[0].client_id != row.bound_client_id
-                    or claims[0].connection_id != row.bound_connection_id):
-                self._fresh_conflict("Renewable continuation claim identity changed.")
-            await self._require_resume_receipt(row.id, source_revision, lease, claims[0].claim_id)
+            await self._require_consumed_resume_proof(row, lease, task)
+
+    async def _require_consumed_resume_proof(self, row, lease, task, *, released=False):
+        """Reprove the latest generation without requiring a historical branch head."""
+        consumed_revision = row.revision - int(released)
+        source_revision = consumed_revision - 1
+        claims = (await self.session.execute(
+            select(AgentResumeClaimRecord).where(
+                AgentResumeClaimRecord.execution_id == row.id,
+                AgentResumeClaimRecord.expected_execution_revision == source_revision,
+                AgentResumeClaimRecord.consumed_execution_revision == consumed_revision,
+                AgentResumeClaimRecord.state == "CONSUMED",
+            ))).scalars().all()
+        if task is None or len(claims) != 1 or claims[0].user_id != task.created_by:
+            self._fresh_conflict("Renewable continuation claim identity changed.")
+        claim = claims[0]
+        checkpoint_id = row.current_checkpoint_id
+        if released and row.state == "WAITING":
+            current = await self.get_execution_checkpoint(checkpoint_id)
+            if (current is None or current.execution_id != row.id
+                    or current.execution_revision != row.revision
+                    or current.task_id != row.task_id or current.branch_id != row.branch_id
+                    or current.session_id != row.session_id):
+                self._fresh_conflict("Released continuation checkpoint identity changed.")
+            checkpoint_id = current.parent_checkpoint_id
+        if claim.checkpoint_id != checkpoint_id:
+            self._fresh_conflict("Renewable continuation checkpoint changed.")
+        if released:
+            checkpoint = await self.get_execution_checkpoint(checkpoint_id)
+            if (checkpoint is None or checkpoint.execution_id != row.id
+                    or checkpoint.execution_revision != source_revision
+                    or checkpoint.task_id != row.task_id or checkpoint.branch_id != row.branch_id
+                    or checkpoint.session_id != row.session_id
+                    or checkpoint.origin_client_id != claim.client_id):
+                self._fresh_conflict("Released continuation source checkpoint changed.")
+        elif claim.client_id != row.bound_client_id or claim.connection_id != row.bound_connection_id:
+            self._fresh_conflict("Renewable continuation binding changed.")
+        await self._require_resume_receipt(row.id, source_revision, lease, claim.claim_id)
 
     async def _require_resume_receipt(self, execution_id, source_revision, lease, claim_id):
         receipt = await self.get_task_budget_reservation(
@@ -1460,6 +1484,8 @@ class AgentRepository(BaseRepository):
                 self._fresh_conflict("Released Task source reservation missing.")
         if lease.activation_kind != "ROOT":
             await self._require_descendant_lease_admission(row, lease, task, branch)
+        if lease.lease_generation > 1:
+            await self._require_consumed_resume_proof(row, lease, task, released=True)
         return lease
 
     async def require_retry_replay_lease(self, row, receipt, budget):
@@ -1511,6 +1537,8 @@ class AgentRepository(BaseRepository):
             await self._require_task_lease_scope(row, lease, task, budget, branch)
         elif row.owner_instance_id is not None or row.lease_expires_at is not None:
             self._fresh_conflict("Released Task execution still has a lease.")
+        elif lease.lease_generation > 1:
+            await self.require_released_task_source(row)
         return row, budget
 
     async def finish_renewable_task_execution(self, execution_id, source_revision, values, *,
