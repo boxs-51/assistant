@@ -130,3 +130,42 @@ Collection: 191 tests / 42 files, exit 0 (5.71s), using venv and canonical SqlAl
 | Total | 137 |
 
 Run `se/tests/integration/test_uar01b3_<suffix>.py`; split any group exceeding five collected nodes into exact selectors. Post-commit transport/revocation and isolated PostgreSQL remain OPEN after full regression; B4 HOLD, ENFORCED OFF.
+
+## 6d88ea44 continuation from 193c15e4 (session 3, checkpoint A)
+Collection: 191 tests / 42 files, exit 0 (6.36s); canonical SqlAlchemyUnitOfWork bootstrap, isolated SQLite. No source/test changes. At most two concurrent chains, at most five exact nodes per pytest process. Split suffixes _1, _2, etc. denote consecutive collected nodes in each file (five per group except final group). Six completed chains exit 0, output complete. One overlong launch was rejected before execution, replaced by bounded selectors; no test outcome from rejected launch. Anyio assert-rewrite warning only.
+
+| Group | PASS | Job | Pytest seconds | Exit |
+| --- | ---: | --- | ---: | ---: |
+| heartbeat_drain | 2 | c5fe2b9606967739a48a799bc745d7bb | 65.76 | 0 |
+| awaited_preparation | 3 | c5fe2b9606967739a48a799bc745d7bb | 91.82 | 0 |
+| compensation_claim | 3 | c5fe2b9606967739a48a799bc745d7bb | 109.28 | 0 |
+| direct_preparation | 4 | c5fe2b9606967739a48a799bc745d7bb | 151.54 | 0 |
+| fixture_authority | 3 | c5fe2b9606967739a48a799bc745d7bb | 80.84 | 0 |
+| inference_accounting_fence | 3 | c5fe2b9606967739a48a799bc745d7bb | 81.68 | 0 |
+| post_inference_grant | 2 | 6ea50169f7c88666fea234468dce0e14 | 65.68 | 0 |
+| result_publication | 3 | 6ea50169f7c88666fea234468dce0e14 | 90.49 | 0 |
+| publication_payload | 2 | 6ea50169f7c88666fea234468dce0e14 | 85.84 | 0 |
+| task_projection | 3 | 6ea50169f7c88666fea234468dce0e14 | 137.24 | 0 |
+| task_projection_root | 1 | 6ea50169f7c88666fea234468dce0e14 | 27.39 | 0 |
+| pending_snapshot_authority | 4 | 6ea50169f7c88666fea234468dce0e14 | 116.54 | 0 |
+| raw_authority_1 | 5 | 563b445c64cf347d56a3d2a993d9be3e | 12.09 | 0 |
+| raw_authority_2 | 5 | 563b445c64cf347d56a3d2a993d9be3e | 31.10 | 0 |
+| raw_authority_3 | 1 | 563b445c64cf347d56a3d2a993d9be3e | 9.52 | 0 |
+| raw_r6_authority_1 | 5 | 563b445c64cf347d56a3d2a993d9be3e | 98.41 | 0 |
+| raw_r6_authority_2 | 3 | 563b445c64cf347d56a3d2a993d9be3e | 61.68 | 0 |
+| projection_fence_1 | 5 | d581d421829bf9c81e8b46e453c4b2cc | 18.36 | 0 |
+| projection_fence_2 | 5 | d581d421829bf9c81e8b46e453c4b2cc | 30.40 | 0 |
+| projection_fence_3 | 5 | d581d421829bf9c81e8b46e453c4b2cc | 47.68 | 0 |
+| projection_fence_4 | 4 | d581d421829bf9c81e8b46e453c4b2cc | 27.41 | 0 |
+| renewable_task_finish_1 | 5 | becf73501c7357cc2288eb631c76532f | 43.34 | 0 |
+| renewable_task_finish_2 | 3 | becf73501c7357cc2288eb631c76532f | 39.87 | 0 |
+| single_use_runner | 4 | becf73501c7357cc2288eb631c76532f | 96.35 | 0 |
+| root_runtime | 5 | becf73501c7357cc2288eb631c76532f | 132.07 | 0 |
+| resume_preack | 4 | becf73501c7357cc2288eb631c76532f | 92.49 | 0 |
+| raw_publication_1 | 5 | f9e6cb817177bb03e7ec751c5c1663ce | 118.84 | 0 |
+| raw_publication_2 | 2 | f9e6cb817177bb03e7ec751c5c1663ce | 45.58 | 0 |
+| exact_context_seed_1 | 5 | f9e6cb817177bb03e7ec751c5c1663ce | 138.63 | 0 |
+| exact_context_seed_2 | 1 | f9e6cb817177bb03e7ec751c5c1663ce | 26.39 | 0 |
+| runner_identity_seed | 5 | f9e6cb817177bb03e7ec751c5c1663ce | 157.35 | 0 |
+
+110 new PASS; 164/191 current-source PASS; 27 remaining across four files. Historical 189/189 and supplemental R9-C 6/6 unchanged. In-progress (not counted at checkpoint A): 4ab8942e94fe7189e825f16d921c234b (live_grant 8, local_preparation 5); e656c03c5b627077aba61234b1c8cddd (owned_runtime_handoff 9, prestart_handoff 5). B3 PARTIAL; B4 HOLD, ENFORCED OFF. No transport/PG acceptance yet.

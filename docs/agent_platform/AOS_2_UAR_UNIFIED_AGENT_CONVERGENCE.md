@@ -77,7 +77,7 @@ Status: OWNER-APPROVED DIRECTION / detailed design PROPOSED / UAR-00 DOCS ONLY /
 
 **UAR-01B3 explicit fixture authority (2026-12-06):** [checkpoint](../checkpoints/current/AOS2_UAR01B3_EXPLICIT_FIXTURE_AUTHORITY_20261206.md) — 3 new + 3 regression PASS; default store fail-closed.
 
-**UAR-01B3 current-source regression (2026-12-06):** [checkpoint](../checkpoints/current/AOS2_UAR01B3_REGRESSION_MATRIX_20261206.md) — 189/189 historical frozen-source regression PASS at 1fda1e6f (41 files, 0 pending on that source); [Historical WAITING](../checkpoints/current/AOS2_UAR01B3_HISTORICAL_WAITING_MODE_20261206.md) 2 RED to GREEN + 10 regression PASS at 6d88ea44; supplemental R9-C 6/6 PASS; 54/191 current-source B3 PASS, 137 NOT_RUN; B3 PARTIAL.
+**UAR-01B3 current-source regression (2026-12-06):** [checkpoint](../checkpoints/current/AOS2_UAR01B3_REGRESSION_MATRIX_20261206.md) — 189/189 historical frozen-source regression PASS at 1fda1e6f (41 files, 0 pending on that source); [Historical WAITING](../checkpoints/current/AOS2_UAR01B3_HISTORICAL_WAITING_MODE_20261206.md) 2 RED to GREEN + 10 regression PASS at 6d88ea44; supplemental R9-C 6/6 PASS; 164/191 current-source B3 PASS, 27 unverified; B3 PARTIAL.
 
 **UAR-01B3 claimed raw publication (2026-12-06):** [checkpoint](../checkpoints/current/AOS2_UAR01B3_RAW_PUBLICATION_PARITY_20261206.md) — 7 new + 9 regression PASS; unclaimed admission authority open.
 
