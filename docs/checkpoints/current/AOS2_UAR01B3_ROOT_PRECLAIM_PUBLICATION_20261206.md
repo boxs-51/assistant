@@ -9,5 +9,7 @@ Runtime-capable ROOT admission with a prepared principal cannot publish transcri
 - Corrected GREEN cd41e4faa1b6ed5726e7d0a457fbb77f: 2 PASS, 38.97s, exit 0.
 - Final release/replay regression 93ddec94c7f4c6d85e79ee0d92b268a9: 4 PASS, 34.05s, exit 0.
 - Current-source collection: 183 tests, 40 files, exit 0 (7.35s).
+- Final Root Runtime regression 2cd50199f38f9cfe4ff8b1d0a357b565: 5 PASS, 96.84s, exit 0.
+- Final raw publication regression 9f85029239bad5709644644768877854: 4 PASS, 84.61s, exit 0.
 ## Remaining
 Unclaimed descendant/resume admission needs explicit durable SQL-only versus runtime publication classification; no guessing from auth type or SQLite alone. Full B3 regression, post-commit revocation/transport, PostgreSQL and B5 remain open. No activation, provider, live migration, push/merge/deploy.
