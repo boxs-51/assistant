@@ -1649,7 +1649,13 @@ class AgentRepository(BaseRepository):
             return
         claim = (row.context_state or {}).get("_uar_runner_claim")
         if claim is None:
-            # Existing SQL-only lifecycle/projection contracts have no runner.
+            state = row.context_state or {}
+            seed = state.get("_uar_runner_seed") or {}
+            lease = state["_uar_fresh_lease"]
+            # Root admissions with a prepared principal are runtime-capable,
+            # not the principal-free SQL-only fixture contract.
+            if lease.get("activation_kind", "ROOT") == "ROOT" and seed.get("principal_fingerprint") is not None:
+                self._fresh_conflict("Runtime root publication requires a consumed runner claim.")
             return
         expected = (self.session.sync_session.get_transaction(), row.lease_generation, row.revision,
                     self._task_publication_fingerprint(operation, values))
