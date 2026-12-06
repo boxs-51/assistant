@@ -34,7 +34,7 @@ async def graph(tmp_path):
             await conn.run_sync(model.__table__.create)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     factory = lambda: _Uow(sessions)
-    store = DurableAgentStore(factory)
+    store = DurableAgentStore(factory, allow_sqlite_fixture_runner=True)
     service = TaskBudgetService(factory, default_limits=_limits(),
                                 default_policy=TaskBudgetPolicy(version="uar-lineage"))
     try:

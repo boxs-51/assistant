@@ -343,8 +343,9 @@ _TASK_TERMINAL_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
 class DurableAgentStore:
     """Adapter that persists multi-agent records through the existing UoW."""
 
-    def __init__(self, uow_factory):
+    def __init__(self, uow_factory, *, allow_sqlite_fixture_runner=False):
         self.uow_factory = uow_factory
+        self._allow_sqlite_fixture_runner = allow_sqlite_fixture_runner is True
 
     async def create_session(self, session_id: str, owner_user_id: str, agent_ids: List[str], *, personal_agent_digests=None):
         async with self.uow_factory() as uow:
@@ -2277,12 +2278,14 @@ class DurableAgentStore:
                 or (context.agent is not None and context.agent.name != row.agent_id)):
             reject()
 
-    @staticmethod
-    def _needs_live_task_runner_grant(context, fresh_lease, catalog):
-        # Catalog-bound personal execution is always current-Owner scoped.
-        # SQL-only descendant API-key fixtures are not live server admission.
-        return (catalog is not None or context.identity.auth_type == "jwt"
-                or fresh_lease["task_lease"].get("activation_kind", "ROOT") == "ROOT")
+    def _needs_live_task_runner_grant(self, uow, context, fresh_lease, catalog):
+        # An explicit development fixture opt-in is never server authority.
+        fixture = (self._allow_sqlite_fixture_runner
+                   and catalog is None
+                   and context.identity.auth_type == "api_key"
+                   and fresh_lease["task_lease"].get("activation_kind", "ROOT") != "ROOT"
+                   and uow.session.get_bind().dialect.name == "sqlite")
+        return not fixture
 
     async def _require_live_task_runner_grant_in_uow(self, uow, row, context, catalog):
         """Revalidate canonical personal Owner/Session and admitted Agent."""
@@ -2335,7 +2338,7 @@ class DurableAgentStore:
                 or claim != {"lease_generation": row.lease_generation, "execution_revision": row.revision}
                 or receipt.get("principal_fingerprint") != runner_principal_fingerprint(context.agent, context.identity)):
             raise LeaseAuthorityConflictError("LEASE_RUNNER_GRANT_REJECTED", "Runner principal changed.")
-        if self._needs_live_task_runner_grant(context, fresh_lease, catalog):
+        if self._needs_live_task_runner_grant(uow, context, fresh_lease, catalog):
             await self._require_live_task_runner_grant_in_uow(uow, row, context, catalog)
         self._require_projection_lease_now(row, fresh_lease)
 
@@ -2386,7 +2389,7 @@ class DurableAgentStore:
                 await self._require_exact_task_runner_seed_in_uow(uow, row, context, fresh_lease, resume_plan)
             except (ValueError, TypeError, KeyError) as exc:
                 raise LeaseAuthorityConflictError("LEASE_HANDOFF_SEED_CHANGED", "Invalid Task runner seed.") from exc
-            if not compensation_only and self._needs_live_task_runner_grant(context, fresh_lease, catalog):
+            if not compensation_only and self._needs_live_task_runner_grant(uow, context, fresh_lease, catalog):
                 await self._require_live_task_runner_grant_in_uow(uow, row, context, catalog)
             await uow.agents.consume_task_runner_claim(row, fresh_lease, revision,
                 principal_fingerprint=runner_principal_fingerprint(context.agent, context.identity),
