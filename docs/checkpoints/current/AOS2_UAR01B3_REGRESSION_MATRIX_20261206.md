@@ -169,3 +169,17 @@ Collection: 191 tests / 42 files, exit 0 (6.36s); canonical SqlAlchemyUnitOfWork
 | runner_identity_seed | 5 | f9e6cb817177bb03e7ec751c5c1663ce | 157.35 | 0 |
 
 110 new PASS; 164/191 current-source PASS; 27 remaining across four files. Historical 189/189 and supplemental R9-C 6/6 unchanged. In-progress (not counted at checkpoint A): 4ab8942e94fe7189e825f16d921c234b (live_grant 8, local_preparation 5); e656c03c5b627077aba61234b1c8cddd (owned_runtime_handoff 9, prestart_handoff 5). B3 PARTIAL; B4 HOLD, ENFORCED OFF. No transport/PG acceptance yet.
+
+## 6d88ea44 session 3 final regression receipt
+Both remaining chains exited 0, output complete. Live grant split 4+4; owned runtime handoff split 5+4 (exact consecutive collection order). All other groups full file.
+
+| Group | PASS | Job | Pytest seconds | Exit |
+| --- | ---: | --- | ---: | ---: |
+| live_grant_1 | 4 | 4ab8942e94fe7189e825f16d921c234b | 152.08 | 0 |
+| live_grant_2 | 4 | 4ab8942e94fe7189e825f16d921c234b | 116.39 | 0 |
+| local_preparation | 5 | 4ab8942e94fe7189e825f16d921c234b | 155.43 | 0 |
+| owned_runtime_handoff_1 | 5 | e656c03c5b627077aba61234b1c8cddd | 176.69 | 0 |
+| owned_runtime_handoff_2 | 4 | e656c03c5b627077aba61234b1c8cddd | 78.21 | 0 |
+| prestart_handoff | 5 | e656c03c5b627077aba61234b1c8cddd | 62.96 | 0 |
+
+27 additional PASS; session total 137/137 formerly NOT_RUN; cumulative 191/191 PASS across 42 files on frozen source 6d88ea44, 0 FAIL/SKIP/NOT_RUN, 8 completed chains exit 0, no pending jobs. Historical 189/189 (1fda1e6f) and supplemental R9-C 6/6 preserved separately. No source/test changes. Remaining regression manifest: NONE. B3 broader acceptance PARTIAL: Post-commit Transport/Revocation and isolated PostgreSQL OPEN; next RED-first. B4 HOLD, ENFORCED OFF; no activation, external provider, live migration, push/merge/deploy.
