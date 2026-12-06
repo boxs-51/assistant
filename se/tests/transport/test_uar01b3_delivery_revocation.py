@@ -13,6 +13,7 @@ from se.src.domain.schemas.identity import Identity
 from se.src.transport.gateway.api.v1 import chat_router
 from se.tests.architecture.test_f4_message_asset_integration import _database, _Uow
 from se.tests.architecture.test_mod01_s2_fix02c_durable_writer import input_request
+from se.tests.e2e.test_r7_j_real_network_exit_gate import _start_gateway, _stop_gateway
 
 ATTEMPT = "11111111-1111-4111-8111-111111111111"
 OWNER, ORG = "synthetic-owner", "synthetic-org"
@@ -86,9 +87,10 @@ class _DeliveryBus:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transport_mode", ["asgi", "tcp"])
 @pytest.mark.parametrize("stream", [False, True], ids=["http", "sse"])
 @pytest.mark.parametrize("revoke", [True, False], ids=["revoked", "current"])
-async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke):
+async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke, transport_mode):
     engine, sessions = await _database()
     grant = _Grant()
     factory = lambda: _Uow(sessions)
@@ -113,9 +115,14 @@ async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke
                               (chat_router.get_config, config),
                               (chat_router.get_container, container)]:
         app.dependency_overrides[dependency] = override(value)
+    server = server_task = None
     try:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                     base_url="http://test") as client:
+        if transport_mode == "tcp":
+            server, server_task, port = await _start_gateway(app)
+            options = {"base_url": f"http://127.0.0.1:{port}", "trust_env": False}
+        else:
+            options = {"transport": httpx.ASGITransport(app=app), "base_url": "http://test"}
+        async with httpx.AsyncClient(**options, timeout=20) as client:
             response = await client.post("/v1/chat/completions", json={
                 "model": "synthetic-model", "agent_enabled": True,
                 "messages": [{"role": "user", "content": "synthetic input"}],
@@ -133,5 +140,7 @@ async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke
             if stream:
                 assert "data: [DONE]" in response.text
     finally:
+        if server is not None:
+            await _stop_gateway(server, server_task)
         await asyncio.gather(*bus.tasks, return_exceptions=True)
         await engine.dispose()
