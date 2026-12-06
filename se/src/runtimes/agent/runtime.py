@@ -768,11 +768,34 @@ class AgentRuntime:
             metadata={"r7_resume_action": action.action.value},
         )
 
+    @staticmethod
+    def _require_resume_row_authority(execution, consumed, fresh_lease):
+        """Never let a marked row fall back to legacy preparation/recovery."""
+        state = getattr(execution, "context_state", None)
+        marked = isinstance(state, Mapping) and "_uar_fresh_lease" in state
+        lease = consumed.renewable_lease
+        if fresh_lease is None:
+            if marked or lease is not None:
+                raise LeaseAuthorityConflictError("RESUME_OWNED_PREPARATION_REQUIRED",
+                    "Renewable resume requires the owned runner.")
+            return
+        if (not marked or lease is None or consumed.already_consumed
+                or fresh_lease != lease.projection_fence(execution.id)
+                or state["_uar_fresh_lease"] != lease.marker()
+                or state.get("_uar_runner_claim") != {
+                    "lease_generation": lease.lease_generation,
+                    "execution_revision": consumed.consumed_execution_revision}
+                or execution.owner_instance_id != lease.owner_instance_id
+                or execution.lease_generation != lease.lease_generation):
+            raise LeaseAuthorityConflictError("RESUME_OWNED_PREPARATION_REQUIRED",
+                "Exact consumed runner claim is required.")
+
     async def _activate_claimed_resume_context(
         self,
         context: AgentExecutionContext,
         plan: ResumePlan,
         consumed: ResumeClaimConsumeResult,
+        *, fresh_lease=None,
     ) -> None:
         """Verify F3 authority and start the active monotonic budget."""
 
@@ -849,6 +872,7 @@ class AgentRuntime:
                 "STALE_RESUME_AUTHORITY",
                 "Durable RUNNING authority differs from consumed ResumeClaim.",
             )
+        self._require_resume_row_authority(execution, consumed, fresh_lease)
         durable_remaining = getattr(
             execution,
             "remaining_active_budget_seconds",
@@ -1063,7 +1087,13 @@ class AgentRuntime:
             for tool_call_id in ordered_ids
         )
 
-    async def prepare_claimed_resume_activation(
+    async def prepare_claimed_resume_activation(self, context, *, plan, consumed, fresh_lease=None):
+        """Legacy entrypoint; renewable preparation belongs to the owned loop."""
+        if fresh_lease is not None or consumed.renewable_lease is not None:
+            raise ExecutionConflictError("RENEWABLE_RESUME_OWNED_PREPARATION_REQUIRED")
+        return await self._prepare_claimed_resume_activation(context, plan=plan, consumed=consumed)
+
+    async def _prepare_claimed_resume_activation(
         self,
         context: AgentExecutionContext,
         *,
@@ -1083,9 +1113,7 @@ class AgentRuntime:
                 or plan.invocation_actions or plan.ordered_tool_call_ids):
             raise ExecutionConflictError("RENEWABLE_RESUME_PREACK_FENCE_REQUIRED")
         await self._activate_claimed_resume_context(
-            context,
-            plan,
-            consumed,
+            context, plan, consumed, fresh_lease=fresh_lease,
         )
 
         context.begin_iteration_budget()
@@ -1110,7 +1138,14 @@ class AgentRuntime:
         finally:
             context.clear_iteration_budget()
 
-    async def recover_claimed_resume(
+    async def recover_claimed_resume(self, context, *, plan, consumed, error_message, fresh_lease=None):
+        """Legacy recovery cannot release a renewable runner."""
+        if fresh_lease is not None or consumed.renewable_lease is not None:
+            raise ExecutionConflictError("RENEWABLE_RESUME_OWNED_RECOVERY_REQUIRED")
+        return await self._recover_claimed_resume(
+            context, plan=plan, consumed=consumed, error_message=error_message)
+
+    async def _recover_claimed_resume(
         self,
         context: AgentExecutionContext,
         *,
@@ -1150,6 +1185,7 @@ class AgentRuntime:
                 "Recovery no longer owns the consumed RUNNING revision.",
             )
 
+        self._require_resume_row_authority(execution, consumed, fresh_lease)
         remaining = context.freeze_active_budget()
         if remaining is None:
             remaining = consumed.remaining_active_budget_seconds
@@ -1255,6 +1291,7 @@ class AgentRuntime:
         ):
             return False
 
+        self._require_resume_row_authority(execution, consumed, None)
         context.freeze_active_budget()
         await self._transition_running_durable(
             context,
@@ -2427,7 +2464,7 @@ class AgentRuntime:
                             **({"resume_plan": _resume_plan, "consumed": activation}
                                if _resume_plan is not None else {}))
                         if _resume_plan is not None:
-                            await self.recover_claimed_resume(
+                            await self._recover_claimed_resume(
                                 context, plan=_resume_plan, consumed=activation,
                                 error_message="RESUME_HANDOFF_FAILED", fresh_lease=fence)
                         else:
@@ -2504,7 +2541,7 @@ class AgentRuntime:
         ack_complete = False
         async def cancel_or_recover(revision, error_message):
             if resume_plan is not None and not ack_complete:
-                cleanup = asyncio.create_task(self.recover_claimed_resume(
+                cleanup = asyncio.create_task(self._recover_claimed_resume(
                     context, plan=resume_plan, consumed=consumed_resume,
                     error_message=error_message, fresh_lease=fresh_lease))
                 outcome = await self._drain_fresh_owned_task(cleanup)
@@ -2516,7 +2553,7 @@ class AgentRuntime:
         async def owned_loop():
             nonlocal ack_complete
             if resume_plan is not None:
-                await self.prepare_claimed_resume_activation(
+                await self._prepare_claimed_resume_activation(
                     context, plan=resume_plan, consumed=consumed_resume, fresh_lease=fresh_lease)
                 await heartbeat.require_active()
                 if context.cancellation_event.is_set():
