@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
+from ...infrastructure.storage.repositories.capability_invocations import pending_invocation_snapshot
 from ...infrastructure.storage.transcript_representation import (
     canonical_transcript_messages,
 )
@@ -321,22 +322,7 @@ async def stage_waiting_checkpoint(
         if invocation.origin_client_id:
             origin_clients.add(str(invocation.origin_client_id))
 
-        frozen_rows.append(
-            {
-                "checkpoint_id": checkpoint_id,
-                "ordinal": ordinal,
-                "invocation_id": invocation.invocation_id,
-                "invocation_revision": invocation.revision,
-                "tool_call_id": invocation.tool_call_id,
-                "capability_id": invocation.capability_id,
-                "capability_version": invocation.capability_version,
-                "request_fingerprint": invocation.request_fingerprint,
-                "idempotency": invocation.idempotency or "UNKNOWN",
-                "observed_remote_outcome_state": invocation.remote_outcome_state,
-                "origin_client_id": invocation.origin_client_id,
-                "origin_connection_id": invocation.connection_id,
-            }
-        )
+        frozen_rows.append(pending_invocation_snapshot(checkpoint_id, ordinal, invocation))
 
     if len(origin_clients) > 1:
         raise WaitingCheckpointConflictError(

@@ -71,6 +71,23 @@ def terminal_tool_projection(values, invocation) -> dict:
 
 
 
+def pending_invocation_snapshot(checkpoint_id, ordinal, invocation) -> dict:
+    return {
+        "checkpoint_id": checkpoint_id,
+        "ordinal": ordinal,
+        "invocation_id": invocation.invocation_id,
+        "invocation_revision": invocation.revision,
+        "tool_call_id": invocation.tool_call_id,
+        "capability_id": invocation.capability_id,
+        "capability_version": invocation.capability_version,
+        "request_fingerprint": invocation.request_fingerprint,
+        "idempotency": invocation.idempotency or "UNKNOWN",
+        "observed_remote_outcome_state": invocation.remote_outcome_state,
+        "origin_client_id": invocation.origin_client_id,
+        "origin_connection_id": invocation.connection_id,
+    }
+
+
 class CapabilityInvocationRepository:
     """Transaction-scoped R6 invocation access for shared SQL UoWs."""
 

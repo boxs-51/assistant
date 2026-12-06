@@ -92,6 +92,7 @@ class AgentRepository(BaseRepository):
 
     def __init__(self, session):
         self.session = session
+        self._staged_task_checkpoints = {}
 
     async def _insert_immutable_do_nothing(
         self,
@@ -1532,6 +1533,7 @@ class AgentRepository(BaseRepository):
                     or checkpoint.session_id != row.session_id
                     or checkpoint.execution_revision != source_revision + 1
                     or checkpoint.wait_reason != values.get("wait_reason")
+                    or self._staged_task_checkpoints.get(checkpoint.checkpoint_id) is not self.session.sync_session.get_transaction()
                     or checkpoint.transcript_ref is None or values.get("completed_at") is not None):
                 self._fresh_conflict("Task WAITING requires normalized staged checkpoint.")
         elif "current_checkpoint_id" in values or values.get("wait_reason") is not None:
@@ -3125,11 +3127,18 @@ class AgentRepository(BaseRepository):
             values.get("task_id") != row.task_id or values.get("branch_id") != row.branch_id
             or values.get("session_id") != row.session_id
             or values.get("execution_revision") != row.revision + 1
+            or values.get("parent_checkpoint_id") != row.current_checkpoint_id
+            or values.get("transcript_ref") is None or values.get("transcript_version") is None
+            or values.get("transcript_snapshot") is not None or values.get("legacy_source_key") is not None
         ):
             self._fresh_conflict("Task checkpoint identity does not match lease scope.")
+        if self._marked_task_lease(row):
+            await self.materialize_transcript_representation(values["transcript_ref"], values["transcript_version"])
         record = AgentExecutionCheckpointRecord(**values)
         self.session.add(record)
         await self.session.flush()
+        if self._marked_task_lease(row):
+            self._staged_task_checkpoints[record.checkpoint_id] = self.session.sync_session.get_transaction()
         return record
 
     async def get_execution_checkpoint(self, checkpoint_id: str):
@@ -3232,6 +3241,11 @@ class AgentRepository(BaseRepository):
         transcript_ref: str,
         transcript_version: int,
     ):
+        checkpoint = await self.get_execution_checkpoint(checkpoint_id)
+        if checkpoint is not None and checkpoint.transcript_ref is None:
+            row = await self.lock_execution_mutation(checkpoint.execution_id)
+            if self._marked_task_lease(row):
+                self._fresh_conflict("Marked Task checkpoint cannot use legacy transcript binding.")
         result = await self.session.execute(
             update(AgentExecutionCheckpointRecord)
             .where(
@@ -3250,14 +3264,50 @@ class AgentRepository(BaseRepository):
             return None
         return await self.get_execution_checkpoint(checkpoint_id)
 
+    async def _guard_pending_snapshot(self, values, fresh_lease):
+        from .capability_invocations import CapabilityInvocationRepository, pending_invocation_snapshot
+
+        checkpoint = await self.get_execution_checkpoint(values["checkpoint_id"])
+        if checkpoint is None:
+            if fresh_lease is not None:
+                self._fresh_conflict("Pending snapshot checkpoint is missing.")
+            return
+        row = await self._guard_checkpoint_write(checkpoint.execution_id, fresh_lease)
+        if not self._marked_task_lease(row):
+            return
+        if (checkpoint.execution_revision != row.revision + 1
+                or checkpoint.parent_checkpoint_id != row.current_checkpoint_id
+                or checkpoint.task_id != row.task_id or checkpoint.branch_id != row.branch_id
+                or checkpoint.session_id != row.session_id
+                or self._staged_task_checkpoints.get(checkpoint.checkpoint_id) is not self.session.sync_session.get_transaction()):
+            self._fresh_conflict("Task pending snapshot is not staged in this transaction.")
+        repository = CapabilityInvocationRepository(self.session)
+        invocation = await repository.lock_invocation_gc_serialization_fence(values["invocation_id"])
+        if invocation is None:
+            self._fresh_conflict("Task pending invocation is missing.")
+        await self.session.refresh(invocation)
+        bindings = await repository.list_agent_tool_call_bindings(invocation.invocation_id)
+        if (invocation.execution_id != row.id or len(bindings) != 1
+                or bindings[0].execution_id != row.id
+                or bindings[0].tool_call_id != invocation.tool_call_id
+                or bindings[0].capability_id != invocation.capability_id
+                or (checkpoint.origin_client_id and invocation.origin_client_id
+                    and checkpoint.origin_client_id != invocation.origin_client_id)):
+            self._fresh_conflict("Task pending invocation identity changed.")
+        ordinal = values.get("ordinal")
+        if type(ordinal) is not int or ordinal < 0:
+            self._fresh_conflict("Task pending invocation ordinal is invalid.")
+        expected = pending_invocation_snapshot(checkpoint.checkpoint_id, ordinal, invocation)
+        if set(values) - set(expected) or any(values.get(k) != v for k, v in expected.items()):
+            self._fresh_conflict("Task pending snapshot differs from locked R6 revision.")
+        self._require_task_lease_row(row, row.owner_instance_id, row.lease_generation)
+
     async def save_checkpoint_pending_invocation(
         self,
         values: Dict[str, Any],
         *, fresh_lease=None,
     ):
-        checkpoint = await self.get_execution_checkpoint(values["checkpoint_id"])
-        if checkpoint is not None:
-            await self._guard_checkpoint_write(checkpoint.execution_id, fresh_lease)
+        await self._guard_pending_snapshot(values, fresh_lease)
         record = AgentCheckpointPendingInvocationRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -3277,10 +3327,16 @@ class AgentRepository(BaseRepository):
         """
         if not values:
             return
-        for checkpoint_id in {item["checkpoint_id"] for item in values}:
-            checkpoint = await self.get_execution_checkpoint(checkpoint_id)
-            if checkpoint is not None:
-                await self._guard_checkpoint_write(checkpoint.execution_id, fresh_lease)
+        if isinstance(fresh_lease, Mapping) and "task_lease" in fresh_lease:
+            for item in sorted(values, key=lambda v: (v["checkpoint_id"], v["invocation_id"])):
+                await self._guard_pending_snapshot(item, fresh_lease)
+        else:
+            for checkpoint_id in {item["checkpoint_id"] for item in values}:
+                checkpoint = await self.get_execution_checkpoint(checkpoint_id)
+                if checkpoint is not None:
+                    await self._guard_checkpoint_write(checkpoint.execution_id, fresh_lease)
+                elif fresh_lease is not None:
+                    self._fresh_conflict("Pending snapshot checkpoint is missing.")
         await self.session.execute(
             insert(AgentCheckpointPendingInvocationRecord),
             [dict(item) for item in values],
