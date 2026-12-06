@@ -12,6 +12,7 @@ from ...domain.schemas.renewable_task_lease import RenewableTaskLease
 from ...infrastructure.storage.repositories.agent import AgentRepository, LeaseAuthorityConflictError
 from ...infrastructure.storage.repositories.capability_invocations import (
     CapabilityInvocationRepository,
+    terminal_tool_projection,
 )
 from ...infrastructure.storage.transcript_representation import (
     canonical_transcript_messages,
@@ -3349,31 +3350,7 @@ class DurableAgentStore:
                     f"Tool-result {key} does not match CapabilityInvocation authority."
                 )
 
-    @staticmethod
-    def _terminal_projection_from_invocation(values, invocation) -> Dict[str, Any]:
-        projected = dict(values)
-        error = dict(invocation.error or {})
-        succeeded = str(invocation.state) == "COMPLETED"
-        projected.update(
-            {
-                "success": succeeded,
-                "output": invocation.output,
-                "error_code": None if succeeded else (
-                    error.get("error_code") or error.get("code")
-                ),
-                "error_message": None if succeeded else (
-                    error.get("error_message") or error.get("message")
-                ),
-                "retryable": False if succeeded else bool(error.get("retryable", False)),
-                "commit_state": "COMMITTED",
-                "extra_metadata": {
-                    **dict(projected.get("extra_metadata") or {}),
-                    "r7_commit_authority": "CAPABILITY_INVOCATION",
-                    "r7_invocation_revision": invocation.revision,
-                },
-            }
-        )
-        return projected
+    _terminal_projection_from_invocation = staticmethod(terminal_tool_projection)
 
     @staticmethod
     def _require_recovery_projection_fence_now(
@@ -3501,7 +3478,13 @@ class DurableAgentStore:
             else:
                 self._validate_tool_result_invocation_identity(values, invocation)
                 remote_state = getattr(invocation, "remote_outcome_state", None)
-                if remote_state is None:
+                if locked_fresh is not None and locked_fresh.task_id is not None:
+                    if (invocation.state in TERMINAL_INVOCATION_STATES
+                            and remote_state in (None, "TERMINAL_COMMITTED")):
+                        values = self._terminal_projection_from_invocation(values, invocation)
+                    else:
+                        values["commit_state"] = "PROVISIONAL"
+                elif remote_state is None:
                     values["commit_state"] = "COMMITTED"
                 elif str(remote_state) == "TERMINAL_COMMITTED":
                     values = self._terminal_projection_from_invocation(
@@ -3613,7 +3596,13 @@ class DurableAgentStore:
                 "attempt": record.attempt,
             }
             self._validate_tool_result_invocation_identity(values, invocation)
-            if str(getattr(invocation, "remote_outcome_state", None)) != "TERMINAL_COMMITTED":
+            remote_state = getattr(invocation, "remote_outcome_state", None)
+            if locked_fresh is not None and locked_fresh.task_id is not None:
+                terminal = (invocation.state in TERMINAL_INVOCATION_STATES
+                            and remote_state in (None, "TERMINAL_COMMITTED"))
+            else:
+                terminal = str(remote_state) == "TERMINAL_COMMITTED"
+            if not terminal:
                 await uow.commit()
                 return None
 

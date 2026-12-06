@@ -44,6 +44,33 @@ def _invocation_advisory_lock_key(invocation_id: str) -> int:
     return int.from_bytes(digest[:8], byteorder="big", signed=True)
 
 
+def terminal_tool_projection(values, invocation) -> dict:
+    projected = dict(values)
+    error = dict(invocation.error or {})
+    succeeded = str(invocation.state) == "COMPLETED"
+    projected.update(
+        {
+            "success": succeeded,
+            "output": invocation.output,
+            "error_code": None if succeeded else (
+                error.get("error_code") or error.get("code")
+            ),
+            "error_message": None if succeeded else (
+                error.get("error_message") or error.get("message")
+            ),
+            "retryable": False if succeeded else bool(error.get("retryable", False)),
+            "commit_state": "COMMITTED",
+            "extra_metadata": {
+                **dict(projected.get("extra_metadata") or {}),
+                "r7_commit_authority": "CAPABILITY_INVOCATION",
+                "r7_invocation_revision": invocation.revision,
+            },
+        }
+    )
+    return projected
+
+
+
 class CapabilityInvocationRepository:
     """Transaction-scoped R6 invocation access for shared SQL UoWs."""
 

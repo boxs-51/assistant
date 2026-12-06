@@ -2366,12 +2366,22 @@ class AgentRepository(BaseRepository):
         return list(result.scalars().all())
 
     async def save_tool_call(self, values: Dict[str, Any], *, fresh_lease=None):
-        await self._guard_projection_write(values["execution_id"], fresh_lease)
+        row = await self._guard_projection_write(values["execution_id"], fresh_lease)
         iteration = await self.get_iteration(values["iteration_id"])
         if (iteration is None and fresh_lease is not None) or (
             iteration is not None and iteration.execution_id != values["execution_id"]
         ):
             self._fresh_conflict("Tool projection parent does not match execution.")
+        if self._marked_task_lease(row):
+            from .capability_invocations import CapabilityInvocationRepository
+            repository = CapabilityInvocationRepository(self.session)
+            invocation_id = values["invocation_id"]
+            if not isinstance(invocation_id, str) or not invocation_id.strip():
+                self._fresh_conflict("Task ToolCall invocation identity required.")
+            if (await repository.lock_invocation_gc_serialization_fence(invocation_id) is not None
+                    or await repository.list_agent_tool_call_bindings(invocation_id)):
+                self._fresh_conflict("Task ToolCall invocation identity already bound.")
+            self._require_task_lease_row(row, row.owner_instance_id, row.lease_generation)
         record = AgentToolCallRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -2383,6 +2393,37 @@ class AgentRepository(BaseRepository):
                 "execution_id", "iteration_id", "tool_call_id", "invocation_id", "capability_id")):
             self._fresh_conflict("Task result does not match its durable ToolCall.")
 
+    async def _require_task_tool_result_outcome(self, row, values):
+        from .capability_invocations import CapabilityInvocationRepository, terminal_tool_projection
+        from ....runtimes.capability.contracts.invocation import TERMINAL_INVOCATION_STATES
+
+        repository = CapabilityInvocationRepository(self.session)
+        invocation = await repository.lock_invocation_gc_serialization_fence(values["invocation_id"])
+        bindings = await repository.list_agent_tool_call_bindings(values["invocation_id"])
+        identity = ("execution_id", "tool_call_id", "capability_id")
+        if len(bindings) != 1 or any(values.get(k) != getattr(bindings[0], k) for k in identity):
+            self._fresh_conflict("Task result invocation binding is ambiguous.")
+        metadata = values.get("extra_metadata") or {}
+        committed = values.get("commit_state", "PROVISIONAL") == "COMMITTED"
+        if invocation is None:
+            if committed and (metadata.get("r7_commit_authority") != "AGENT_PRE_DISPATCH"
+                    or values.get("success", True) is not False or values.get("output") is not None
+                    or not values.get("error_code")):
+                self._fresh_conflict("Absent invocation cannot prove committed Task outcome.")
+        else:
+            await self.session.refresh(invocation)
+            if any(values.get(k) != getattr(invocation, k) for k in identity):
+                self._fresh_conflict("Task result does not match R6 invocation identity.")
+            if committed:
+                if (invocation.state not in TERMINAL_INVOCATION_STATES
+                        or invocation.remote_outcome_state not in (None, "TERMINAL_COMMITTED")):
+                    self._fresh_conflict("Task result requires terminal R6 outcome.")
+                expected = terminal_tool_projection(values, invocation)
+                if any(values.get(k, False if k == "retryable" else None) != expected[k]
+                       for k in ("success", "output", "error_code", "error_message", "retryable", "extra_metadata")):
+                    self._fresh_conflict("Task result differs from canonical R6 outcome.")
+        self._require_task_lease_row(row, row.owner_instance_id, row.lease_generation)
+
     async def save_tool_result(self, values: Dict[str, Any], *, fresh_lease=None):
         row = await self._guard_projection_write(values["execution_id"], fresh_lease)
         iteration = await self.get_iteration(values["iteration_id"])
@@ -2392,6 +2433,7 @@ class AgentRepository(BaseRepository):
             self._fresh_conflict("Tool projection parent does not match execution.")
         if self._marked_task_lease(row):
             await self._require_task_tool_result_parent(values)
+            await self._require_task_tool_result_outcome(row, values)
         record = AgentToolResultRecord(**values)
         self.session.add(record)
         await self.session.flush()
@@ -2433,6 +2475,11 @@ class AgentRepository(BaseRepository):
             if record.commit_state == "COMMITTED" and any(
                     value != getattr(record, k, None) for k, value in values.items()):
                 self._fresh_conflict("Committed Task result is immutable.")
+            candidate = {k: getattr(record, k) for k in (
+                "execution_id", "iteration_id", "tool_call_id", "invocation_id", "capability_id",
+                "success", "output", "error_code", "error_message", "retryable", "commit_state", "extra_metadata")}
+            candidate.update(values)
+            await self._require_task_tool_result_outcome(row, candidate)
         for key, value in values.items():
             setattr(record, key, value)
         await self.session.flush()
