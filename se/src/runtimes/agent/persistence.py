@@ -2124,6 +2124,9 @@ class DurableAgentStore:
     @staticmethod
     def _reject_fresh_provenance_input(values):
         state = values.get("context_state")
+        if isinstance(state, Mapping) and "_uar_runner_claim" in state:
+            raise LeaseAuthorityConflictError(
+                "LEASE_HANDOFF_RESERVED", "Task runner claim is server-owned.")
         if isinstance(state, Mapping) and "_uar_fresh_lease" in state:
             raise LeaseAuthorityConflictError(
                 "FRESH_LEASE_PROVENANCE_RESERVED", "Fresh lease provenance is server-owned.")
@@ -2201,6 +2204,7 @@ class DurableAgentStore:
                     or any(getattr(row, k) != getattr(context, k) for k in (
                         "parent_execution_id", "retry_of_execution_id", "base_execution_id", "base_checkpoint_id"))):
                 raise LeaseAuthorityConflictError("LEASE_HANDOFF_REJECTED", "Task handoff context or revision changed.")
+            await uow.agents.consume_task_runner_claim(row, fresh_lease, revision)
             await uow.commit()
 
     async def has_active_fresh_execution_lease(
@@ -2256,6 +2260,8 @@ class DurableAgentStore:
                 not isinstance(incoming, Mapping) or "_uar_fresh_lease" in incoming
             ):
                 raise ValueError("Fresh lease provenance is server-owned.")
+            if isinstance(incoming, Mapping) and "_uar_runner_claim" in incoming:
+                raise LeaseAuthorityConflictError("LEASE_HANDOFF_RESERVED", "Task runner claim is server-owned.")
         values = _normalize_json_fields(
             values, _EXECUTION_JSON_FIELDS, path="agent_executions"
         )

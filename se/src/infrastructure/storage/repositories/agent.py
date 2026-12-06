@@ -1166,6 +1166,15 @@ class AgentRepository(BaseRepository):
             self._fresh_conflict("Task projection scope changed.")
         return row
 
+    async def consume_task_runner_claim(self, row, fresh_lease, revision):
+        """Single-use claim under the existing Task/branch/execution writer locks."""
+        row = await self.lock_task_projection_lease(row.id, fresh_lease)
+        if row.revision != revision or "_uar_runner_claim" in row.context_state:
+            self._fresh_conflict("Task runner handoff already consumed or stale.")
+        row.context_state = {**row.context_state, "_uar_runner_claim": {
+            "lease_generation": row.lease_generation, "execution_revision": revision}}
+        await self.session.flush()
+
     async def _guard_projection_write(self, execution_id, fresh_lease=None):
         if isinstance(fresh_lease, Mapping) and (
                 "task_lease" in fresh_lease or "execution_id" in fresh_lease):
@@ -1174,6 +1183,8 @@ class AgentRepository(BaseRepository):
 
     async def save_execution(self, values: Dict[str, Any], *, fresh_lease=None):
         state = values.get("context_state")
+        if isinstance(state, Mapping) and "_uar_runner_claim" in state:
+            self._fresh_conflict("Task runner claim is server-owned.")
         if fresh_lease is None:
             if self._fresh_marker(state):
                 self._fresh_conflict("Fresh provenance is server-owned.")
@@ -1215,6 +1226,7 @@ class AgentRepository(BaseRepository):
                     "current_checkpoint_id"))
                 or values.get("lease_generation", 0) != 0
                 or self._fresh_marker(values.get("context_state"))
+                or "_uar_runner_claim" in (values.get("context_state") or {})
                 or isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float))
                 or not math.isfinite(lease_seconds) or lease_seconds <= 0):
             self._fresh_conflict("Invalid renewable root admission.")
@@ -1578,8 +1590,11 @@ class AgentRepository(BaseRepository):
         if updated_budget is None:
             self._fresh_conflict("Task release budget CAS lost.")
         self._require_task_lease_row(row, lease.owner_instance_id, lease.lease_generation)
+        state = dict(row.context_state)
+        state.pop("_uar_runner_claim", None)
         updated = await self._compare_and_set_execution(execution_id, source_revision,
-            {**values, "owner_instance_id": None, "lease_expires_at": None})
+            {**values, "owner_instance_id": None, "lease_expires_at": None,
+             "context_state": state})
         if updated is None:
             self._fresh_conflict("Task release execution CAS lost.")
         await self.save_task_budget_reservation({
@@ -1971,6 +1986,8 @@ class AgentRepository(BaseRepository):
             ),
         }
         if terminal_context_state is not None:
+            if "_uar_runner_claim" in terminal_context_state:
+                self._fresh_conflict("Task runner claim is server-owned.")
             next_values["context_state"] = dict(terminal_context_state)
 
         row = await self.lock_execution_mutation(execution_id)
@@ -2560,6 +2577,12 @@ class AgentRepository(BaseRepository):
             return None
         if fresh_lease is None and self._fresh_marker(values.get("context_state")):
             self._fresh_conflict("Fresh provenance is server-owned.")
+        if "context_state" in values:
+            incoming = values["context_state"]
+            current = record.context_state or {}
+            if (("_uar_runner_claim" in (incoming or {})) != ("_uar_runner_claim" in current)
+                    or (incoming or {}).get("_uar_runner_claim") != current.get("_uar_runner_claim")):
+                self._fresh_conflict("Task runner claim cannot be replaced.")
         if fresh_lease is not None:
             if set(values) - {"context_state", "transcript", "inference_request", "inference_response"}:
                 self._fresh_conflict("Fresh checkpoint cannot change lifecycle authority.")
@@ -2596,6 +2619,8 @@ class AgentRepository(BaseRepository):
         row = await self._guard_execution_write(execution_id, fresh_lease)
         if fresh_lease is None and self._fresh_marker(values.get("context_state")):
             self._fresh_conflict("Fresh provenance is server-owned.")
+        if isinstance(values.get("context_state"), Mapping) and "_uar_runner_claim" in values["context_state"]:
+            self._fresh_conflict("Task runner claim is server-owned.")
         if fresh_lease is not None:
             allowed = {"state", "wait_reason", "wait_expires_at", "result", "error",
                        "completed_at", "remaining_active_budget_seconds", "owner_instance_id",
@@ -2649,6 +2674,8 @@ class AgentRepository(BaseRepository):
             return None
         if self._fresh_marker(values.get("context_state")):
             self._fresh_conflict("Fresh provenance is server-owned.")
+        if isinstance(values.get("context_state"), Mapping) and "_uar_runner_claim" in values["context_state"]:
+            self._fresh_conflict("Task runner claim is server-owned.")
         return await self._compare_and_set_waiting_execution(
             execution_id, expected_revision, expected_checkpoint_id, expected_wait_reason, values)
 
