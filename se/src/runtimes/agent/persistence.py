@@ -2192,7 +2192,7 @@ class DurableAgentStore:
             raise LeaseAuthorityConflictError(
                 "LEASE_FENCE_LOST", "Task projection lease is no longer active.")
 
-    async def require_owned_task_handoff(self, context, revision, fresh_lease):
+    async def require_owned_task_handoff(self, context, revision, fresh_lease, *, resume_plan=None, consumed=None):
         """Validate an already acquired lease; never mint authority from a read."""
         async with self.uow_factory() as uow:
             row = await self._lock_projection_lease_in_uow(uow, context.execution_id, fresh_lease)
@@ -2204,6 +2204,30 @@ class DurableAgentStore:
                     or any(getattr(row, k) != getattr(context, k) for k in (
                         "parent_execution_id", "retry_of_execution_id", "base_execution_id", "base_checkpoint_id"))):
                 raise LeaseAuthorityConflictError("LEASE_HANDOFF_REJECTED", "Task handoff context or revision changed.")
+            if row.lease_generation > 1:
+                claim = await uow.agents.get_resume_claim(consumed.claim_id) if consumed is not None else None
+                if (resume_plan is None or consumed is None or consumed.already_consumed
+                        or consumed.renewable_lease is None
+                        or consumed.renewable_lease.projection_fence(row.id) != fresh_lease
+                        or claim is None or claim.state != "CONSUMED"
+                        or claim.execution_id != row.id or claim.consumed_execution_revision != revision
+                        or claim.resume_request_id != consumed.resume_request_id
+                        or claim.checkpoint_id != row.current_checkpoint_id
+                        or claim.plan_fingerprint != resume_plan.plan_fingerprint
+                        or resume_plan_fingerprint(resume_plan) != claim.plan_fingerprint
+                        or resume_plan.invocation_actions or resume_plan.ordered_tool_call_ids
+                        or consumed.execution_id != row.id or consumed.checkpoint_id != claim.checkpoint_id
+                        or consumed.consumed_execution_revision != revision
+                        or consumed.source_execution_revision != claim.expected_execution_revision
+                        or consumed.bound_client_id != row.bound_client_id
+                        or consumed.bound_connection_id != row.bound_connection_id
+                        or consumed.remaining_active_budget_seconds != row.remaining_active_budget_seconds
+                        or consumed.remaining_active_budget_seconds != resume_plan.remaining_active_budget_seconds
+                        or context.resume_revision != claim.expected_execution_revision
+                        or context.resume_transcript != [item.model_dump(mode="json") for item in resume_plan.transcript_snapshot]):
+                    raise LeaseAuthorityConflictError("LEASE_HANDOFF_REJECTED", "Exact consumed resume receipt required.")
+            elif resume_plan is not None or consumed is not None:
+                raise LeaseAuthorityConflictError("LEASE_HANDOFF_REJECTED", "Unexpected resume authority.")
             await uow.agents.consume_task_runner_claim(row, fresh_lease, revision)
             await uow.commit()
 

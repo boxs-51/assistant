@@ -49,6 +49,8 @@ Status: OWNER-APPROVED DIRECTION / detailed design PROPOSED / UAR-00 DOCS ONLY /
 
 **UAR-01B3 inference accounting (2026-12-06):** [checkpoint](../checkpoints/current/AOS2_UAR01B3_INFERENCE_ACCOUNTING_FENCE_20261206.md) — scoped 12 PASS; legacy fixture regression open; ResumeClaim pre-ACK RED; B4 HOLD.
 
+**UAR-01B3 owned ResumeClaim pre-ACK (2026-12-06):** [checkpoint](../checkpoints/current/AOS2_UAR01B3_RESUME_PREACK_20261206.md) — 17 scoped PASS; readiness callback only, transport activation HOLD. Accounting R5-B rerun 9 PASS with canonical UoW registration.
+
 ## Decision and scope
 Owner decided to remove independent DIRECT chat and converge online chat on existing AgentRuntime, then explicitly approved UAR-00 documentation and roadmap integration. This does not freeze all AOS-2 proposals. [ADR-001](AOS_2_SINGLE_SERVER_OWNED_AGENT_ARCHITECTURE_PROPOSED.md) and [ADR-002](AOS_2_AUTH_AGENT_CORE_BOUNDARY_AND_TEST_PLAN_PROPOSED.md) retain historical evidence. Preserve current Agent definitions/versioning, Task APIs, offline Client and stored data. Exact default Agent ID, policy representation and definition cardinality remain proposed. One runtime implementation does not mean one global session or execution. No new framework, store, container or microservice. [Development authority](../checkpoints/current/PS_COMPLETE_V1_DEVELOPMENT_AUTHORITY_20261125.md) applies; no push/merge/deploy/live migration/external provider calls/ENFORCED activation.
 

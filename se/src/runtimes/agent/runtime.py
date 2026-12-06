@@ -1069,6 +1069,7 @@ class AgentRuntime:
         *,
         plan: ResumePlan,
         consumed: ResumeClaimConsumeResult,
+        fresh_lease=None,
     ) -> tuple[ToolExecutionResult, ...]:
         """Finish the R7-F4 activation stage under supervisor ownership.
 
@@ -1077,6 +1078,10 @@ class AgentRuntime:
         No accepted ACK is safe until this method has returned successfully.
         """
 
+        if consumed.renewable_lease is not None and (
+                fresh_lease != consumed.renewable_lease.projection_fence(context.execution_id)
+                or plan.invocation_actions or plan.ordered_tool_call_ids):
+            raise ExecutionConflictError("RENEWABLE_RESUME_PREACK_FENCE_REQUIRED")
         await self._activate_claimed_resume_context(
             context,
             plan,
@@ -1085,10 +1090,8 @@ class AgentRuntime:
 
         context.begin_iteration_budget()
         try:
-            resumed_results = await self._execute_resume_plan_actions(
-                context,
-                plan,
-            )
+            resumed_results = (() if fresh_lease is not None else
+                await self._execute_resume_plan_actions(context, plan))
             transcript = [
                 InferenceMessage.model_validate(item)
                 for item in context.resume_transcript
@@ -1101,6 +1104,7 @@ class AgentRuntime:
             await self._persist_execution_checkpoint(
                 context,
                 transcript,
+                **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}),
             )
             return resumed_results
         finally:
@@ -1113,6 +1117,7 @@ class AgentRuntime:
         plan: ResumePlan,
         consumed: ResumeClaimConsumeResult,
         error_message: str,
+        fresh_lease=None,
     ) -> tuple[str, int]:
         """Return a post-claim handoff failure to a fresh RECOVERY safe point.
 
@@ -1223,6 +1228,7 @@ class AgentRuntime:
             },
             checkpoint_values=checkpoint_values,
             pending_invocations=pending_invocations,
+            **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}),
         )
         context.resume_revision = target_revision
         context.connection_id = None
@@ -2308,7 +2314,25 @@ class AgentRuntime:
             raise ExecutionConflictError("TASK_LEASE_HANDOFF_UNSUPPORTED")
         return lease.projection_fence(context.execution_id)
 
-    async def run_owned_task_activation(self, supervisor, context: AgentExecutionContext, activate):
+    async def run_owned_task_resume(self, supervisor, context, spec, *, on_ready):
+        plan = spec.plan
+        if (spec.lease_owner_instance_id != self._fresh_lease_owner_instance_id
+                or not callable(on_ready) or plan.invocation_actions
+                or plan.ordered_tool_call_ids or context.resume_pending_tool_calls
+                or resume_plan_fingerprint(plan) != plan.plan_fingerprint
+                or context.identity.user_id != plan.target_user_id
+                or any(getattr(context, k) != getattr(plan, k) for k in (
+                    "execution_id", "session_id", "agent_id", "task_id", "branch_id",
+                    "parent_execution_id", "retry_of_execution_id", "base_execution_id",
+                    "base_checkpoint_id", "correlation_id", "iteration"))
+                or context.resume_revision != plan.expected_execution_revision
+                or context.resume_transcript != [item.model_dump(mode="json") for item in plan.transcript_snapshot]):
+            raise ExecutionConflictError("RENEWABLE_RESUME_PREACK_UNSUPPORTED")
+        return await self.run_owned_task_activation(
+            supervisor, context, lambda: self._durable_store.consume_resume_claim(spec),
+            _resume_plan=plan, _on_ready=on_ready)
+
+    async def run_owned_task_activation(self, supervisor, context: AgentExecutionContext, activate, *, _resume_plan=None, _on_ready=None):
         """Internal reserve -> renewable activation -> owned start, with exact compensation.
 
         Activation must return the durable winner, not reconstructed authority.
@@ -2329,7 +2353,10 @@ class AgentRuntime:
                 if not isinstance(outcome, BaseException):
                     activation = outcome
                 raise
-            revision = activation.activated_execution_revision
+            if _resume_plan is not None and activation.already_consumed:
+                raise ExecutionConflictError("RESUME_RUNNER_ALREADY_CONSUMED")
+            revision = (activation.activated_execution_revision if _resume_plan is None
+                        else activation.consumed_execution_revision)
             lease = activation.renewable_lease
             self._owned_task_projection_fence(context, revision, lease)
             context.restore_active_budget(activation.remaining_active_budget_seconds)
@@ -2337,7 +2364,9 @@ class AgentRuntime:
                 raise asyncio.CancelledError()
             owned_task = await supervisor.start_reserved(
                 token, context, lambda: self.execute(
-                    context, durable_revision=revision, renewable_lease=lease))
+                    context, durable_revision=revision, renewable_lease=lease,
+                    **({"resume_plan": _resume_plan, "consumed_resume": activation, "on_ready": _on_ready}
+                       if _resume_plan is not None else {})))
             return await asyncio.shield(owned_task)
         except BaseException as error:
             context.cancellation_event.set()
@@ -2346,17 +2375,26 @@ class AgentRuntime:
                 try:
                     if owned_task is not None:
                         await supervisor.cancel_execution(context.execution_id, expected_task=owned_task)
-                    if activation is None:
+                    if activation is None or (_resume_plan is not None and activation.already_consumed):
                         return
-                    revision = activation.activated_execution_revision
+                    revision = (activation.activated_execution_revision if _resume_plan is None
+                                else activation.consumed_execution_revision)
                     fence = self._owned_task_projection_fence(context, revision, activation.renewable_lease)
                     try:
                         # Only an unconsumed activation can be compensated.
-                        await self._durable_store.require_owned_task_handoff(context, revision, fence)
-                        context.freeze_active_budget()
-                        await self._cancel_durable_revision(
-                            context, revision, error_message="TASK_RUNTIME_HANDOFF_FAILED",
-                            fresh_lease=fence)
+                        await self._durable_store.require_owned_task_handoff(
+                            context, revision, fence,
+                            **({"resume_plan": _resume_plan, "consumed": activation}
+                               if _resume_plan is not None else {}))
+                        if _resume_plan is not None:
+                            await self.recover_claimed_resume(
+                                context, plan=_resume_plan, consumed=activation,
+                                error_message="RESUME_HANDOFF_FAILED", fresh_lease=fence)
+                        else:
+                            context.freeze_active_budget()
+                            await self._cancel_durable_revision(
+                                context, revision, error_message="TASK_RUNTIME_HANDOFF_FAILED",
+                                fresh_lease=fence)
                     except LeaseAuthorityConflictError:
                         pass
                 finally:
@@ -2375,8 +2413,14 @@ class AgentRuntime:
         durable_revision: int | None = None,
         initial_tool_results: Sequence[ToolExecutionResult] = (),
         renewable_lease: RenewableTaskLease | None = None,
+        resume_plan=None, consumed_resume=None, on_ready=None,
     ) -> AgentExecutionResult:
         """Run exactly one durable AgentExecution lifecycle."""
+        if any(x is not None for x in (resume_plan, consumed_resume, on_ready)):
+            if (resume_plan is None or consumed_resume is None or not callable(on_ready)
+                    or renewable_lease is None or renewable_lease.lease_generation <= 1
+                    or consumed_resume.renewable_lease != renewable_lease):
+                raise ExecutionConflictError("RENEWABLE_RESUME_PREACK_UNSUPPORTED")
         fresh_lease = None
         heartbeat = None
         handoff_key = None
@@ -2414,10 +2458,38 @@ class AgentRuntime:
                 interval_seconds=self._fresh_lease_interval_seconds)
         lease_kwargs = {"fresh_lease": fresh_lease} if fresh_lease is not None else {}
         acquired = False
+        ack_complete = False
+        async def cancel_or_recover(revision, error_message):
+            if resume_plan is not None and not ack_complete:
+                cleanup = asyncio.create_task(self.recover_claimed_resume(
+                    context, plan=resume_plan, consumed=consumed_resume,
+                    error_message=error_message, fresh_lease=fresh_lease))
+                outcome = await self._drain_fresh_owned_task(cleanup)
+                if isinstance(outcome, BaseException):
+                    raise outcome
+            else:
+                await self._cancel_durable_revision(
+                    context, revision, error_message=error_message, **lease_kwargs)
+        async def owned_loop():
+            nonlocal ack_complete
+            if resume_plan is not None:
+                await self.prepare_claimed_resume_activation(
+                    context, plan=resume_plan, consumed=consumed_resume, fresh_lease=fresh_lease)
+                await heartbeat.require_active()
+                if context.cancellation_event.is_set():
+                    raise asyncio.CancelledError()
+                await on_ready(consumed_resume)
+                ack_complete = True
+                await heartbeat.require_active()
+            return await self._execute_loop(
+                context, initial_tool_results=initial_tool_results, fresh_lease=fresh_lease)
         try:
             if renewable_lease is not None:
                 claim = asyncio.create_task(
-                    self._durable_store.require_owned_task_handoff(context, durable_revision, fresh_lease),
+                    self._durable_store.require_owned_task_handoff(
+                        context, durable_revision, fresh_lease,
+                        **({"resume_plan": resume_plan, "consumed": consumed_resume}
+                           if resume_plan is not None else {})),
                     name=f"agent-runner-claim:{context.execution_id}")
                 try:
                     await asyncio.shield(claim)
@@ -2428,10 +2500,8 @@ class AgentRuntime:
                         acquired = True
                         context.freeze_active_budget()
                         try:
-                            await self._cancel_durable_revision(
-                                context, durable_revision,
-                                error_message="Agent execution cancelled during runner claim.",
-                                fresh_lease=fresh_lease)
+                            await cancel_or_recover(
+                                durable_revision, "Agent execution cancelled during runner claim.")
                         except LeaseAuthorityConflictError:
                             pass
                     raise
@@ -2453,17 +2523,13 @@ class AgentRuntime:
                         context, initial_tool_results=initial_tool_results)
                 else:
                     result = await heartbeat.run(
-                        lambda: self._execute_loop(
-                            context, initial_tool_results=initial_tool_results,
-                            fresh_lease=fresh_lease),
+                        owned_loop,
                         cancellation_event=context.cancellation_event)
             except asyncio.CancelledError:
                 if fresh_lease is not None:
                     context.cancellation_event.set()
                 try:
-                    await self._cancel_durable_revision(
-                        context, revision, error_message="Agent execution cancelled.",
-                        **lease_kwargs)
+                    await cancel_or_recover(revision, "Agent execution cancelled.")
                 except LeaseAuthorityConflictError:
                     if fresh_lease is None:
                         raise
@@ -2473,6 +2539,9 @@ class AgentRuntime:
                     # Authority loss is not ordinary failure; leave the current
                     # durable owner untouched. Preserve LEGACY failure semantics.
                     context.cancellation_event.set()
+                    raise
+                if resume_plan is not None and not ack_complete:
+                    await cancel_or_recover(revision, str(exc))
                     raise
                 if revision is not None:
                     await self._transition_running_durable(
