@@ -618,7 +618,7 @@ class AgentRuntime:
             if recovery_fence is not None:
                 raise ExecutionConflictError("MIXED_EXECUTION_LEASE_FENCES")
             await self._durable_store.update_checkpoint(
-                context.execution_id, values, fresh_lease=fresh_lease)
+                context.execution_id, to_json_safe(values), fresh_lease=fresh_lease)
         elif recovery_fence is None:
             await self._durable_store.update_checkpoint(
                 context.execution_id,
@@ -884,9 +884,14 @@ class AgentRuntime:
                 "Prepared resume context no longer matches ResumePlan.",
             )
 
+        expected_seed = self._runner_context_fingerprint(context) if fresh_lease is not None else None
         execution = await self._durable_store.load_execution(
             plan.execution_id
         )
+        if expected_seed is not None:
+            self._require_local_runner_seed(context, expected_seed)
+            if resume_plan_fingerprint(plan) != plan.plan_fingerprint:
+                raise LeaseAuthorityConflictError("RESUME_PLAN_CHANGED", "Resume plan changed during preparation.")
         if execution is None:
             raise ResumeActivationError(
                 "RESUME_AUTHORITY_UNAVAILABLE",
@@ -1171,11 +1176,16 @@ class AgentRuntime:
                 item.model_dump(mode="json") for item in transcript
             ]
             context.resume_pending_tool_calls = []
+            expected_seed = self._runner_context_fingerprint(context) if fresh_lease is not None else None
             await self._persist_execution_checkpoint(
                 context,
                 transcript,
                 **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}),
             )
+            if expected_seed is not None:
+                self._require_local_runner_seed(context, expected_seed)
+                if resume_plan_fingerprint(plan) != plan.plan_fingerprint:
+                    raise LeaseAuthorityConflictError("RESUME_PLAN_CHANGED", "Resume plan changed during checkpoint.")
             return resumed_results
         finally:
             context.clear_iteration_budget()
