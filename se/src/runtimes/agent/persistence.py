@@ -2370,6 +2370,28 @@ class DurableAgentStore:
             await self.require_live_task_runner_grant_in_uow(uow, row, context, fresh_lease, catalog=catalog)
             await uow.commit()
 
+    async def require_committed_task_result_grant(self, context, lease, revision, result,
+                                                  *, principal_fingerprint, catalog=None):
+        """Reprove a committed result before handing it to a caller; never reacquire a lease."""
+        async with self.uow_factory() as uow:
+            row, _ = await uow.agents.lock_renewable_task_finish(context.execution_id, lease)
+            if (row.state != "COMPLETED" or row.revision != revision
+                    or row.id != context.execution_id or row.task_id != context.task_id
+                    or row.agent_id != context.agent_id or row.session_id != context.session_id
+                    or row.branch_id != context.branch_id or row.correlation_id != context.correlation_id
+                    or row.result != result.model_dump(mode="json")
+                    or "_uar_runner_claim" in row.context_state
+                    or runner_principal_fingerprint(context.agent, context.identity) != principal_fingerprint):
+                raise LeaseAuthorityConflictError("LEASE_RUNNER_GRANT_REJECTED",
+                    "Committed Task result authority changed.")
+            if await uow.agents.require_released_task_source(row) != lease:
+                raise LeaseAuthorityConflictError("LEASE_RUNNER_GRANT_REJECTED",
+                    "Committed Task release receipt changed.")
+            if self._needs_live_task_runner_grant(
+                    uow, context, lease.projection_fence(row.id), catalog):
+                await self._require_live_task_runner_grant_in_uow(uow, row, context, catalog)
+            await uow.commit()
+
     async def require_owned_task_handoff(self, context, revision, fresh_lease, *, resume_plan=None, consumed=None, catalog=None, compensation_only=False):
         """Validate an already acquired lease; never mint authority from a read."""
         async with self.uow_factory() as uow:

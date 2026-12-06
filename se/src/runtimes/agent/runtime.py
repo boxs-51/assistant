@@ -2660,8 +2660,10 @@ class AgentRuntime:
             return await self._execute_loop(
                 context, initial_tool_results=initial_tool_results, fresh_lease=fresh_lease)
         claimed_seed = None
+        claimed_principal = None
         try:
             if renewable_lease is not None:
+                claimed_principal = runner_principal_fingerprint(context.agent, context.identity)
                 claimed_seed = self._runner_context_fingerprint(context)
                 claim = asyncio.create_task(
                     self._durable_store.require_owned_task_handoff(
@@ -2738,6 +2740,9 @@ class AgentRuntime:
             result = await self._finish_durable_execution(
                 context, result, revision, **lease_kwargs)
             if renewable_lease is not None and result.state is AgentLoopState.COMPLETED:
+                await self._durable_store.require_committed_task_result_grant(
+                    context, renewable_lease, revision + 1, result,
+                    principal_fingerprint=claimed_principal, catalog=self.personal_agent_catalog)
                 await self._publish(AgentEventName.EXECUTION_COMPLETED, context,
                     payload={"state": AgentLoopState.COMPLETED.value})
             return result
