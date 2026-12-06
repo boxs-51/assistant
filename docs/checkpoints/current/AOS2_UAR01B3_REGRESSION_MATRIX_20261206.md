@@ -183,3 +183,6 @@ Both remaining chains exited 0, output complete. Live grant split 4+4; owned run
 | prestart_handoff | 5 | e656c03c5b627077aba61234b1c8cddd | 62.96 | 0 |
 
 27 additional PASS; session total 137/137 formerly NOT_RUN; cumulative 191/191 PASS across 42 files on frozen source 6d88ea44, 0 FAIL/SKIP/NOT_RUN, 8 completed chains exit 0, no pending jobs. Historical 189/189 (1fda1e6f) and supplemental R9-C 6/6 preserved separately. No source/test changes. Remaining regression manifest: NONE. B3 broader acceptance PARTIAL: Post-commit Transport/Revocation and isolated PostgreSQL OPEN; next RED-first. B4 HOLD, ENFORCED OFF; no activation, external provider, live migration, push/merge/deploy.
+
+## Superseding source 8a3f88b8
+Post-commit result grant RED-first: [checkpoint](AOS2_UAR01B3_POST_COMMIT_RESULT_GRANT_20261206.md). New source scoped 3 new + 6 baseline PASS (9/194 SQLite tests); 185 not rerun on new source. Prior 191/191 remains frozen at 6d88ea44. No physical transport or PostgreSQL acceptance claimed.
