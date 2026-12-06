@@ -23,34 +23,32 @@ Collection: 189 tests, 41 files, exit 0 (5.30s) at mode source; replay correctio
 | task_projection_controls | 5 | fe2468c9c92adc68eceea1a3022968fa | 0 |
 | task_projection_root | 1 | fe2468c9c92adc68eceea1a3022968fa | 0 |
 | renewable_task_budget | 5 | fe2468c9c92adc68eceea1a3022968fa | 0 |
-56/189 final-source direct PASS; 33 distinct historical PASS on 9a05be93; 100 not exercised on either source. 133 pending strict final-source rerun (100 new + 33 historical). All four new chains exited 0. No running jobs. Raw publication split 4+3; all other new groups at most five tests.
+| projection_fence | 19 | ad0b9ddff3c3fadf73f109fd2f620fab | 0 |
+| pending_snapshot_authority | 4 | ad0b9ddff3c3fadf73f109fd2f620fab | 0 |
+| raw_authority | 11 | 0ba3ee28c1568f4d402005f248d660da | 0 |
+| raw_r6_authority | 8 | 0ba3ee28c1568f4d402005f248d660da | 0 |
+| released_resume_reproof | 2 | 0ba3ee28c1568f4d402005f248d660da | 0 |
+| renewable_task_finish | 8 | e461dc57df6c2b7080af03004455e6b3 | 0 |
+| renewable_resume_claim | 4 | e461dc57df6c2b7080af03004455e6b3 | 0 |
+| resume_receipt_binding | 2 | e461dc57df6c2b7080af03004455e6b3 | 0 |
+| single_use_runner | 4 | e461dc57df6c2b7080af03004455e6b3 | 0 |
+| exact_context_seed | 6 | d26de4d8945cd3a71ab959a468678539 | 0 |
+| runner_identity_seed | 5 | d26de4d8945cd3a71ab959a468678539 | 0 |
+| live_grant | 8 | d26de4d8945cd3a71ab959a468678539 | 0 |
+| local_preparation | 5 | fd48d83bd80f6c73b4d86f08651cc7f4 | 0 |
+| owned_runtime_handoff | 9 | fd48d83bd80f6c73b4d86f08651cc7f4 | 0 |
+| prestart_handoff | 5 | fd48d83bd80f6c73b4d86f08651cc7f4 | 0 |
+| admission_publication_mode | 6 | a111ded4ca3adcd23c4874a126a9965f | 0 |
+| descendant_resume_claim | 3 | a111ded4ca3adcd23c4874a126a9965f | 0 |
+| descendant_waiting | 4 | a111ded4ca3adcd23c4874a126a9965f | 0 |
+| immutable_seed | 5 | a111ded4ca3adcd23c4874a126a9965f | 0 |
+| lineage_activation | 4 | 5d2902c0c13e5b3f8d979146d4601b3f | 0 |
+| preclaim_publication | 2 | 5d2902c0c13e5b3f8d979146d4601b3f | 0 |
+| resume_preack | 4 | 5d2902c0c13e5b3f8d979146d4601b3f | 0 |
+| root_runtime | 5 | 5d2902c0c13e5b3f8d979146d4601b3f | 0 |
+189/189 final-source direct PASS, 0 pending, 0 failures. This session: 100 NOT_RUN + 33 historical reruns, seven chains exited 0. All groups at most five exact collected test nodes, at most two concurrent jobs; no production/test source changes.
 ## Remaining manifest
-Suffix relative to se/tests/integration/test_uar01b3_<suffix>.py. Prioritize NOT_RUN before historical reruns. Split groups larger than 5 by exact node IDs; at most two jobs; preserve actual exit and output. Keep source frozen except confirmed regression fixes.
-| Suffix | Pending | Evidence |
-| --- | ---: | --- |
-| admission_publication_mode | 6 | Historical PASS on 9a05be93 |
-| descendant_resume_claim | 3 | Historical PASS on 9a05be93 |
-| descendant_waiting | 4 | Historical PASS on 9a05be93 |
-| exact_context_seed | 6 | NOT_RUN |
-| immutable_seed | 5 | Historical PASS on 9a05be93 |
-| lineage_activation | 4 | Historical PASS on 9a05be93 |
-| live_grant | 8 | NOT_RUN |
-| local_preparation | 5 | NOT_RUN |
-| owned_runtime_handoff | 9 | NOT_RUN |
-| pending_snapshot_authority | 4 | NOT_RUN |
-| preclaim_publication | 2 | Historical PASS on 9a05be93 |
-| prestart_handoff | 5 | NOT_RUN |
-| projection_fence | 19 | NOT_RUN |
-| raw_authority | 11 | NOT_RUN |
-| raw_r6_authority | 8 | NOT_RUN |
-| released_resume_reproof | 2 | NOT_RUN |
-| renewable_resume_claim | 4 | NOT_RUN |
-| renewable_task_finish | 8 | NOT_RUN |
-| resume_preack | 4 | Historical PASS on 9a05be93 |
-| resume_receipt_binding | 2 | NOT_RUN |
-| root_runtime | 5 | Historical PASS on 9a05be93 |
-| runner_identity_seed | 5 | NOT_RUN |
-| single_use_runner | 4 | NOT_RUN |
+None (all 41 files verified on frozen source).
 
 ## Historical source evidence added this session
 ### 9a05be93 (33/189)
@@ -74,4 +72,4 @@ Suffix relative to se/tests/integration/test_uar01b3_<suffix>.py. Prioritize NOT
 - 196f0f2b: 16 distinct scoped PASS, see AOS2_UAR01B3_RAW_PUBLICATION_PARITY_20261206.md.
 - dd02678f: 14 distinct scoped PASS, see AOS2_UAR01B3_PUBLICATION_PAYLOAD_BINDING_20261206.md.
 ## Gate
-Admission mode scoped PASS; retry replay defect corrected. Historical WAITING mode repair, supplemental R9-C fixture bootstrap timeout, post-commit transport/revocation, PostgreSQL and complete B3 regression open. No activation, provider, live migration, push/merge/deploy.
+Full enumerated B3 regression PASS (189/189, 41 files, frozen source 1fda1e6f). Admission mode scoped PASS; retry replay defect corrected. B3 broader acceptance remains PARTIAL: historical WAITING mode repair, supplemental R9-C fixture bootstrap timeout, post-commit transport/revocation and PostgreSQL remain open. No activation, provider, live migration, push/merge/deploy.
