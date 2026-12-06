@@ -363,6 +363,13 @@ class AgentRuntime:
             ],
         )
 
+    def _task_publication_guard(self, context, fresh_lease):
+        """Trusted runtime callback; reuse the SQL grant check in the writer UoW."""
+        async def guard(uow, row):
+            await self._durable_store.require_live_task_runner_grant_in_uow(
+                uow, row, context, fresh_lease, catalog=self.personal_agent_catalog)
+        return guard
+
     async def _transition_running_durable(
         self,
         context: AgentExecutionContext,
@@ -386,7 +393,9 @@ class AgentRuntime:
                     context.task_id, execution_id=context.execution_id,
                     source_revision=revision, transition_values=values,
                     delegated=lease.delegated, checkpoint_values=checkpoint_values,
-                    pending_invocations=pending_invocations, renewable_lease=lease)
+                    pending_invocations=pending_invocations, renewable_lease=lease,
+                    **({"publication_guard": self._task_publication_guard(context, fresh_lease)}
+                       if values.get("state") == "COMPLETED" else {}))
             elif checkpoint_values is not None:
                 operation = self._durable_store.commit_waiting_checkpoint(
                     context.execution_id, revision, values,
@@ -618,7 +627,9 @@ class AgentRuntime:
             if recovery_fence is not None:
                 raise ExecutionConflictError("MIXED_EXECUTION_LEASE_FENCES")
             await self._durable_store.update_checkpoint(
-                context.execution_id, to_json_safe(values), fresh_lease=fresh_lease)
+                context.execution_id, to_json_safe(values), fresh_lease=fresh_lease,
+                **({"publication_guard": self._task_publication_guard(context, fresh_lease)}
+                   if context.task_id is not None and inference_response is not None else {}))
         elif recovery_fence is None:
             await self._durable_store.update_checkpoint(
                 context.execution_id,
@@ -2724,6 +2735,9 @@ class AgentRuntime:
                 raise
             result = await self._finish_durable_execution(
                 context, result, revision, **lease_kwargs)
+            if renewable_lease is not None and result.state is AgentLoopState.COMPLETED:
+                await self._publish(AgentEventName.EXECUTION_COMPLETED, context,
+                    payload={"state": AgentLoopState.COMPLETED.value})
             return result
         except LeaseAuthorityConflictError:
             if fresh_lease is not None:
@@ -3064,11 +3078,12 @@ class AgentRuntime:
                         iteration=iteration_number,
                         payload={"state": record.state.value},
                     )
-                    await self._publish(
-                        AgentEventName.EXECUTION_COMPLETED,
-                        context,
-                        payload={"state": AgentLoopState.COMPLETED.value},
-                    )
+                    if fresh_lease is None or context.task_id is None:
+                        await self._publish(
+                            AgentEventName.EXECUTION_COMPLETED,
+                            context,
+                            payload={"state": AgentLoopState.COMPLETED.value},
+                        )
                     return AgentExecutionResult(
                         execution_id=context.execution_id,
                         agent_id=context.agent_id,

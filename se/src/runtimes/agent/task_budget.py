@@ -4503,6 +4503,7 @@ class TaskBudgetService:
         recovery_fence: Mapping[str, Any] | None = None,
         expected_incarnation_generation: int | None = None,
         renewable_lease: RenewableTaskLease | None = None,
+        publication_guard=None,
     ) -> int:
         """Atomically release one RUNNING execution's active capacity."""
         target_state = str(transition_values.get("state") or "")
@@ -4523,6 +4524,8 @@ class TaskBudgetService:
                 "checkpoint_values are only valid for WAITING transitions"
             )
 
+        if publication_guard is not None and renewable_lease is None:
+            raise ValueError("Task publication requires renewable lease.")
         if renewable_lease is not None:
             if (not isinstance(renewable_lease, RenewableTaskLease)
                     or renewable_lease.task_id != task_id
@@ -4535,7 +4538,7 @@ class TaskBudgetService:
                 raise TaskBudgetConflictError("Invalid renewable Task finish authority.")
             return await self._finish_renewable_task(
                 execution_id, source_revision, transition_values, renewable_lease,
-                checkpoint_values, pending_invocations)
+                checkpoint_values, pending_invocations, publication_guard=publication_guard)
 
         def mutate(budget: TaskBudget) -> dict[str, Any]:
             if budget.active_executions <= 0:
@@ -4593,7 +4596,7 @@ class TaskBudgetService:
         )
 
     async def _finish_renewable_task(self, execution_id, source_revision, values, lease,
-                                     checkpoint_values, pending_invocations):
+                                     checkpoint_values, pending_invocations, *, publication_guard=None):
         """Exact release receipt, scoped Task lease, one SQL transaction."""
         normalized = _normalize_execution_store_values(values)
         key = f"{execution_id}:{source_revision + 1}"
@@ -4606,6 +4609,8 @@ class TaskBudgetService:
             receipt = await uow.agents.get_task_budget_reservation(
                 lease.task_id, "RELEASE_EXECUTION", key,
                 expected_incarnation_generation=lease.task_budget_incarnation_generation)
+            if publication_guard is not None:
+                await publication_guard(uow, execution)
             if receipt is not None:
                 self._verify_reservation(receipt, fingerprint)
                 if (execution.revision != source_revision + 1

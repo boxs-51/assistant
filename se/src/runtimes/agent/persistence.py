@@ -2326,18 +2326,24 @@ class DurableAgentStore:
             raise LeaseAuthorityConflictError("LEASE_RUNNER_GRANT_REJECTED",
                 "Current Task runner grant is unavailable.") from exc
 
+    async def require_live_task_runner_grant_in_uow(self, uow, row, context, fresh_lease, *, catalog=None):
+        """Check the active claim and current grant inside the caller's locked UoW."""
+        receipt = row.context_state.get("_uar_runner_seed") or {}
+        claim = row.context_state.get("_uar_runner_claim")
+        if (row.id != context.execution_id or row.task_id != context.task_id
+                or row.agent_id != context.agent_id or row.session_id != context.session_id
+                or claim != {"lease_generation": row.lease_generation, "execution_revision": row.revision}
+                or receipt.get("principal_fingerprint") != runner_principal_fingerprint(context.agent, context.identity)):
+            raise LeaseAuthorityConflictError("LEASE_RUNNER_GRANT_REJECTED", "Runner principal changed.")
+        if self._needs_live_task_runner_grant(context, fresh_lease, catalog):
+            await self._require_live_task_runner_grant_in_uow(uow, row, context, catalog)
+        self._require_projection_lease_now(row, fresh_lease)
+
     async def require_live_task_runner_grant(self, context, fresh_lease, *, catalog=None):
         """Reprove the active grant at an execution boundary, not a dispatch transaction."""
         async with self.uow_factory() as uow:
             row = await self._lock_projection_lease_in_uow(uow, context.execution_id, fresh_lease)
-            receipt = row.context_state.get("_uar_runner_seed") or {}
-            claim = row.context_state.get("_uar_runner_claim")
-            if (claim != {"lease_generation": row.lease_generation, "execution_revision": row.revision}
-                    or receipt.get("principal_fingerprint") != runner_principal_fingerprint(context.agent, context.identity)):
-                raise LeaseAuthorityConflictError("LEASE_RUNNER_GRANT_REJECTED", "Runner principal changed.")
-            if self._needs_live_task_runner_grant(context, fresh_lease, catalog):
-                await self._require_live_task_runner_grant_in_uow(uow, row, context, catalog)
-            self._require_projection_lease_now(row, fresh_lease)
+            await self.require_live_task_runner_grant_in_uow(uow, row, context, fresh_lease, catalog=catalog)
             await uow.commit()
 
     async def require_owned_task_handoff(self, context, revision, fresh_lease, *, resume_plan=None, consumed=None, catalog=None, compensation_only=False):
@@ -2427,6 +2433,7 @@ class DurableAgentStore:
         *,
         recovery_fence: Mapping[str, Any] | None = None,
         fresh_lease: Mapping[str, Any] | None = None,
+        publication_guard=None,
     ):
         if fresh_lease is None:
             self._reject_fresh_provenance_input(values)
@@ -2486,6 +2493,10 @@ class DurableAgentStore:
                 )
             if fresh_lease is not None:
                 self._require_projection_lease_now(execution, fresh_lease)
+            if publication_guard is not None:
+                if fresh_lease is None or "task_lease" not in fresh_lease:
+                    raise ValueError("Task publication requires renewable lease.")
+                await publication_guard(uow, execution)
             record = await uow.agents.update_execution(execution_id, values, **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}))
             await uow.commit()
             return record
