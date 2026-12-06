@@ -43,6 +43,7 @@ class ChatTurnStatusService:
         self, *, owner_user_id: str, organization_id: str | None,
         key_digest: str, endpoint: str = "/v1/chat/completions",
         expected_intent_digest: str | None = None,
+        expected_delivery: tuple[str, str, str, int] | None = None,
     ) -> DurableTurnStatus | None:
         if self.grant_epoch_authority is None:
             raise MessageTurnNotReadyError("CR-02 grant authority unavailable.")
@@ -110,6 +111,14 @@ class ChatTurnStatusService:
             ):
                 raise MessageSessionAccessDeniedError(
                     "Canonical durable status is not accessible."
+                )
+            if expected_delivery is not None and expected_delivery != (
+                mapping.session_id, mapping.turn_id,
+                locked_receipt.active_execution_id,
+                locked_receipt.active_execution_epoch,
+            ):
+                raise MessageSessionAccessDeniedError(
+                    "Canonical delivery execution has changed."
                 )
             unclaimed_pending = (
                 locked_receipt.state == "REQUEST_PERSISTED"

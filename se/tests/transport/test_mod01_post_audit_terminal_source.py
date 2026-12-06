@@ -34,6 +34,11 @@ async def test_gateway_requires_same_attempt_and_monotonic_epoch_for_success(
         chat_router, "_durable_http_idempotency_preflight", preflight,
     )
 
+    async def delivery(*args, terminal=False):
+        assert args[-2:] == ("exec-new", 2) and terminal
+        return SimpleNamespace(body={"response": {"status": "canonical-committed"}})
+    monkeypatch.setattr(chat_router, "_require_durable_delivery", delivery)
+
     class _Bus:
         def __init__(self):
             self.handlers = defaultdict(list)

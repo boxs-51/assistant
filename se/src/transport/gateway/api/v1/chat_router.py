@@ -360,6 +360,33 @@ async def _durable_http_idempotency_preflight(
     }
 
 
+async def _require_durable_delivery(container, identity, server_idempotency,
+                                    session_id, turn_id, execution_id, execution_epoch,
+                                    *, terminal=False):
+    """Reprove current SQL grant at egress, outside producer callbacks."""
+    try:
+        current = await ChatTurnStatusService(
+            container.uow_factory, container.chat_grant_epoch_authority,
+        ).find(
+            owner_user_id=identity.user_id,
+            organization_id=identity.organization_id,
+            key_digest=server_idempotency["key_digest"],
+            expected_intent_digest=server_idempotency["intent_digest"],
+            expected_delivery=(session_id, turn_id, execution_id, execution_epoch),
+        )
+        if current is None or current.status_code not in ((200,) if terminal else (200, 202)):
+            raise MessageSessionAccessDeniedError("Current delivery unavailable.")
+        return current
+    except (MessageSessionAccessDeniedError, MessageTurnConflictError):
+        raise HTTPException(status_code=403, detail={
+            "error_code": "CURRENT_GRANT_REVOKED",
+        }) from None
+    except (MessageTurnNotReadyError, SQLAlchemyError, AttributeError, KeyError):
+        raise HTTPException(status_code=503, detail={
+            "error_code": "CHAT_STATUS_UNAVAILABLE",
+        }) from None
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions_proxy(
     request: Request, 
@@ -523,6 +550,7 @@ async def chat_completions_proxy(
                                 sse,
                                 _provider_chunk_has_response_progress(chunk),
                                 arrived_at,
+                                *((accepted_execution_id, accepted_execution_epoch) if durable_http else ()),
                             )
                         )
 
@@ -549,7 +577,8 @@ async def chat_completions_proxy(
 
             async def _on_committed(evt: BaseEvent):
                 if _matches_advanced_terminal(evt) or _matches_direct_terminal(evt):
-                    await queue.put(("done", None, False, time.monotonic()))
+                    await queue.put(("done", None, False, time.monotonic(),
+                        *((evt.payload["execution_id"], evt.payload["execution_epoch"]) if durable_http else ())))
 
             async def _on_durable_failed(evt: BaseEvent):
                 if _matches_advanced_terminal(evt) or _matches_direct_terminal(evt):
@@ -691,7 +720,7 @@ async def chat_completions_proxy(
                             last_heartbeat = now
                         continue
 
-                    item_kind, item, meaningful_progress, item_arrived_at = queued_item
+                    item_kind, item, meaningful_progress, item_arrived_at, *delivery = queued_item
                     deadline = _response_timeout_deadline(
                         response_started_at=response_started_at,
                         last_progress_at=last_progress_at,
@@ -717,6 +746,22 @@ async def chat_completions_proxy(
                         yield f"data: {json.dumps(payload)}\n\n"
                         yield "data: [DONE]\n\n"
                         break
+
+                    if durable_http and item_kind in {"frame", "done"}:
+                        if tuple(delivery) != (accepted_execution_id, accepted_execution_epoch):
+                            # A newer claim may arrive after the older frame was queued.
+                            continue
+                        try:
+                            await _require_durable_delivery(
+                                container, identity, server_idempotency,
+                                session_id, turn_id, *delivery,
+                                terminal=item_kind == "done",
+                            )
+                        except HTTPException as exc:
+                            yield f"data: {json.dumps(exc.detail)}\n\n"
+                            break
+                        if tuple(delivery) != (accepted_execution_id, accepted_execution_epoch):
+                            continue
 
                     if item_kind == "pending":
                         # Status is not a committed completion. Do not emit a
@@ -937,6 +982,17 @@ async def chat_completions_proxy(
                     status_code=http_status, content=response_body,
                     headers={"Retry-After": "2"} if http_status == 202 else {},
                 )
+            if durable_http:
+                witness = (response_payload.get("execution_id"), response_payload.get("execution_epoch"))
+                if witness != (accepted_execution_id, accepted_execution_epoch) or witness[0] is None:
+                    raise HTTPException(status_code=403, detail={"error_code": "CURRENT_GRANT_REVOKED"})
+                current = await _require_durable_delivery(
+                    container, identity, server_idempotency, session_id, turn_id, *witness,
+                    terminal=True,
+                )
+                if witness != (accepted_execution_id, accepted_execution_epoch):
+                    raise HTTPException(status_code=403, detail={"error_code": "CURRENT_GRANT_REVOKED"})
+                return current.body["response"]
             if requires_direct_commit and isinstance(response_body, dict):
                 # Additive DIRECT wire field: lets an API client find the
                 # newly created canonical Session even if it supplied no ID.

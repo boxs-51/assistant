@@ -27,6 +27,10 @@ async def _request(monkeypatch,events):
     async def preflight(*args):
         return None,{"attempt_id":ATTEMPT}
     monkeypatch.setattr(chat_router,"_durable_http_idempotency_preflight",preflight)
+    async def delivery(*args, terminal=False):
+        assert args[-2:] == ("new", 2) and terminal
+        return SimpleNamespace(body={"response":{"status":"committed"}})
+    monkeypatch.setattr(chat_router,"_require_durable_delivery",delivery)
     bus=_Bus(events)
     result=await chat_router.chat_completions_proxy(
         _BodyRequest(),
