@@ -1,6 +1,6 @@
 # UAR-01B3 — Split regression evidence matrix
 2026-12-06 (+07) | DEVELOPMENT | B3 PARTIAL | B4 HOLD | RELEASE HOLD | ENFORCED OFF
-Frozen source HEAD: 1fda1e6f. Docs-only follow-up does not change tested source.
+Historical frozen source HEAD: 1fda1e6f. Superseded by 6d88ea44 for current-source regression; historical evidence below stays intact. Docs-only follow-up does not change tested source.
 Collection: 189 tests, 41 files, exit 0 (5.30s) at mode source; replay correction added no tests.
 ## Current-source evidence
 | Group | Count | Job | Exit |
@@ -73,3 +73,6 @@ None (all 41 files verified on frozen source).
 - dd02678f: 14 distinct scoped PASS, see AOS2_UAR01B3_PUBLICATION_PAYLOAD_BINDING_20261206.md.
 ## Gate
 Full enumerated B3 regression PASS (189/189, 41 files, frozen source 1fda1e6f). Admission mode scoped PASS; retry replay defect corrected. B3 broader acceptance remains PARTIAL: historical WAITING mode repair, supplemental R9-C fixture bootstrap timeout, post-commit transport/revocation and PostgreSQL remain open. No activation, provider, live migration, push/merge/deploy.
+
+## 6d88ea44 current-source continuation
+Historical WAITING: 2 new PASS; 10/189 baseline rerun PASS; 6/6 supplemental R9-C PASS (not part of B3 enumerated matrix). See [historical WAITING](AOS2_UAR01B3_HISTORICAL_WAITING_MODE_20261206.md). Current-source PASS: descendant_waiting 4, immutable_seed rotation 1, renewable_resume_claim 4, admission_publication_mode runtime downgrade 1, historical_waiting_mode 2. Total 12/191 PASS, 179 NOT_RUN. Remaining baseline rerun 179/189. Post-commit transport/revocation and isolated PostgreSQL open. Do not combine counts across source SHAs.
