@@ -94,6 +94,7 @@ class AgentRepository(BaseRepository):
     def __init__(self, session):
         self.session = session
         self._staged_task_checkpoints = {}
+        self._task_publication_proofs = {}
 
     async def _insert_immutable_do_nothing(
         self,
@@ -1625,6 +1626,27 @@ class AgentRepository(BaseRepository):
             await self.require_released_task_source(row)
         return row, budget
 
+    def _stage_task_publication_proof(self, row):
+        """Internal, transaction-local proof after canonical live grant validation."""
+        claim = (row.context_state or {}).get("_uar_runner_claim")
+        if claim != {"lease_generation": row.lease_generation, "execution_revision": row.revision}:
+            self._fresh_conflict("Normal runner claim required for publication.")
+        self._task_publication_proofs[row.id] = (
+            self.session.sync_session.get_transaction(), row.lease_generation, row.revision)
+
+    def _require_task_publication_proof(self, row):
+        """A consumed runner cannot publish with only its renewable lease."""
+        if not self._marked_task_lease(row):
+            return
+        claim = (row.context_state or {}).get("_uar_runner_claim")
+        if claim is None:
+            # Existing SQL-only lifecycle/projection contracts have no runner.
+            return
+        expected = (self.session.sync_session.get_transaction(), row.lease_generation, row.revision)
+        if (claim != {"lease_generation": row.lease_generation, "execution_revision": row.revision}
+                or self._task_publication_proofs.pop(row.id, None) != expected):
+            self._fresh_conflict("Current transaction runner publication proof required.")
+
     async def finish_renewable_task_execution(self, execution_id, source_revision, values, *,
                                               lease: RenewableTaskLease, fingerprint: str):
         """Release capacity and lease together with one durable receipt."""
@@ -1638,6 +1660,8 @@ class AgentRepository(BaseRepository):
             "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "WAITING"
         }:
             self._fresh_conflict("Invalid renewable Task finish fields.")
+        if values["state"] == "COMPLETED" or values.get("result") is not None:
+            self._require_task_publication_proof(row)
         if values["state"] == "WAITING":
             checkpoint = await self.get_execution_checkpoint(values.get("current_checkpoint_id"))
             if (checkpoint is None or checkpoint.execution_id != row.id
@@ -2677,6 +2701,8 @@ class AgentRepository(BaseRepository):
             if ("context_state" in values and self._marked_task_lease(record)
                     and values["context_state"].get("continuation") != record.context_state.get("continuation")):
                 self._fresh_conflict("Legacy continuation projection is read-only.")
+        if self._marked_task_lease(record) and ("inference_response" in values or "transcript" in values):
+            self._require_task_publication_proof(record)
         for key, value in values.items():
             setattr(record, key, value)
         await self.session.flush()

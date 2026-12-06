@@ -368,6 +368,7 @@ class AgentRuntime:
         async def guard(uow, row):
             await self._durable_store.require_live_task_runner_grant_in_uow(
                 uow, row, context, fresh_lease, catalog=self.personal_agent_catalog)
+            uow.agents._stage_task_publication_proof(row)
         return guard
 
     async def _transition_running_durable(
@@ -395,7 +396,7 @@ class AgentRuntime:
                     delegated=lease.delegated, checkpoint_values=checkpoint_values,
                     pending_invocations=pending_invocations, renewable_lease=lease,
                     **({"publication_guard": self._task_publication_guard(context, fresh_lease)}
-                       if values.get("state") == "COMPLETED" else {}))
+                       if values.get("state") == "COMPLETED" or values.get("result") is not None else {}))
             elif checkpoint_values is not None:
                 operation = self._durable_store.commit_waiting_checkpoint(
                     context.execution_id, revision, values,
@@ -629,7 +630,7 @@ class AgentRuntime:
             await self._durable_store.update_checkpoint(
                 context.execution_id, to_json_safe(values), fresh_lease=fresh_lease,
                 **({"publication_guard": self._task_publication_guard(context, fresh_lease)}
-                   if context.task_id is not None and inference_response is not None else {}))
+                   if context.task_id is not None else {}))
         elif recovery_fence is None:
             await self._durable_store.update_checkpoint(
                 context.execution_id,
