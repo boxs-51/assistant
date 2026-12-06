@@ -57,6 +57,8 @@ from .contracts.resume import (
     resume_plan_fingerprint,
 )
 from .persistence import ExecutionConflictError, LeaseAuthorityConflictError
+from .contracts.retry import retry_value_fingerprint
+from .serialization import to_json_safe
 from .lease_heartbeat import FreshExecutionLeaseHeartbeat
 from .resume_claim import ResumeActivationError
 from .state_machine import AgentExecutionStateMachine
@@ -178,6 +180,7 @@ class AgentRuntime:
         self._fresh_lease_seconds = fresh_lease_seconds
         self._fresh_lease_interval_seconds = fresh_lease_interval_seconds
         self._owned_task_handoffs = set()
+        self._owned_resume_operations = {}
         self._f7t_publication_tasks: set[asyncio.Task] = set()
         self._f7t_publication_accepting = f7t_canonicalizer is not None
 
@@ -791,6 +794,40 @@ class AgentRuntime:
             raise LeaseAuthorityConflictError("RESUME_OWNED_PREPARATION_REQUIRED",
                 "Exact consumed runner claim is required.")
 
+    def _require_local_resume_operation(self, context, plan, consumed, fresh_lease, operation):
+        if fresh_lease is None and consumed.renewable_lease is None:
+            return
+        proof = self._owned_resume_operations.get(asyncio.current_task())
+        if (proof is None or proof[0] is not context or proof[1] is not plan
+                or proof[2] is not consumed or proof[3] != fresh_lease or proof[4] != operation):
+            raise LeaseAuthorityConflictError("RESUME_LOCAL_OWNER_REQUIRED",
+                "Renewable resume operation requires its owning runtime task.")
+
+    @staticmethod
+    def _runner_context_fingerprint(context):
+        fields = (
+            "execution_id", "agent_id", "session_id", "correlation_id", "task_id",
+            "branch_id", "parent_execution_id", "retry_of_execution_id", "base_execution_id",
+            "base_checkpoint_id", "request_id", "workflow_id", "trace_id", "causation_id",
+            "connection_id", "input", "metadata", "limits", "remaining_active_budget_seconds",
+            "started_monotonic", "deadline", "wait_expires_at", "iteration_deadline_monotonic",
+            "iteration", "tool_calls_used", "retry_attempts_used", "usage",
+            "branch_base_transcript", "branch_runtime_seed_fingerprint", "resume_transcript",
+            "resume_pending_tool_calls", "resume_revision", "prepared_principal_fingerprint",
+            "waiting_checkpoint_transcript", "waiting_pending_invocations", "waiting_origin_connection_id",
+        )
+        try:
+            values = {name: getattr(context, name) for name in fields}
+            values.update(principal=runner_principal_fingerprint(context.agent, context.identity),
+                          clock_identity=id(context.clock), cancellation_identity=id(context.cancellation_event))
+            return retry_value_fingerprint(to_json_safe(values))
+        except (TypeError, ValueError) as exc:
+            raise LeaseAuthorityConflictError("LEASE_HANDOFF_SEED_CHANGED", "Invalid runtime seed.") from exc
+
+    def _require_local_runner_seed(self, context, expected):
+        if self._runner_context_fingerprint(context) != expected:
+            raise LeaseAuthorityConflictError("LEASE_HANDOFF_SEED_CHANGED", "Runtime seed changed after runner claim.")
+
     async def _activate_claimed_resume_context(
         self,
         context: AgentExecutionContext,
@@ -799,6 +836,8 @@ class AgentRuntime:
         *, fresh_lease=None,
     ) -> None:
         """Verify F3 authority and start the active monotonic budget."""
+
+        self._require_local_resume_operation(context, plan, consumed, fresh_lease, "prepare")
 
         if self._durable_store is None:
             raise ResumeActivationError(
@@ -1109,6 +1148,8 @@ class AgentRuntime:
         No accepted ACK is safe until this method has returned successfully.
         """
 
+        self._require_local_resume_operation(context, plan, consumed, fresh_lease, "prepare")
+
         if consumed.renewable_lease is not None and (
                 fresh_lease != consumed.renewable_lease.projection_fence(context.execution_id)
                 or plan.invocation_actions or plan.ordered_tool_call_ids):
@@ -1161,6 +1202,8 @@ class AgentRuntime:
         RUNNING revision acquired by F3 and, for task-scoped executions,
         releases active capacity in the same UoW as the recovery checkpoint.
         """
+
+        self._require_local_resume_operation(context, plan, consumed, fresh_lease, "recover")
 
         if self._durable_store is None:
             raise ResumeActivationError(
@@ -2471,9 +2514,14 @@ class AgentRuntime:
                             **({"resume_plan": _resume_plan, "consumed": activation}
                                if _resume_plan is not None else {}))
                         if _resume_plan is not None:
-                            await self._recover_claimed_resume(
-                                context, plan=_resume_plan, consumed=activation,
-                                error_message="RESUME_HANDOFF_FAILED", fresh_lease=fence)
+                            owner_task = asyncio.current_task()
+                            self._owned_resume_operations[owner_task] = (context, _resume_plan, activation, fence, "recover")
+                            try:
+                                await self._recover_claimed_resume(
+                                    context, plan=_resume_plan, consumed=activation,
+                                    error_message="RESUME_HANDOFF_FAILED", fresh_lease=fence)
+                            finally:
+                                self._owned_resume_operations.pop(owner_task, None)
                         else:
                             context.freeze_active_budget()
                             await self._cancel_durable_revision(
@@ -2548,9 +2596,16 @@ class AgentRuntime:
         ack_complete = False
         async def cancel_or_recover(revision, error_message):
             if resume_plan is not None and not ack_complete:
-                cleanup = asyncio.create_task(self._recover_claimed_resume(
-                    context, plan=resume_plan, consumed=consumed_resume,
-                    error_message=error_message, fresh_lease=fresh_lease))
+                async def recover_owned():
+                    owner_task = asyncio.current_task()
+                    self._owned_resume_operations[owner_task] = (context, resume_plan, consumed_resume, fresh_lease, "recover")
+                    try:
+                        return await self._recover_claimed_resume(
+                            context, plan=resume_plan, consumed=consumed_resume,
+                            error_message=error_message, fresh_lease=fresh_lease)
+                    finally:
+                        self._owned_resume_operations.pop(owner_task, None)
+                cleanup = asyncio.create_task(recover_owned())
                 outcome = await self._drain_fresh_owned_task(cleanup)
                 if isinstance(outcome, BaseException):
                     raise outcome
@@ -2559,19 +2614,33 @@ class AgentRuntime:
                     context, revision, error_message=error_message, **lease_kwargs)
         async def owned_loop():
             nonlocal ack_complete
+            expected = claimed_seed
+            if renewable_lease is not None:
+                self._require_local_runner_seed(context, expected)
             if resume_plan is not None:
-                await self._prepare_claimed_resume_activation(
-                    context, plan=resume_plan, consumed=consumed_resume, fresh_lease=fresh_lease)
+                owner_task = asyncio.current_task()
+                self._owned_resume_operations[owner_task] = (context, resume_plan, consumed_resume, fresh_lease, "prepare")
+                try:
+                    await self._prepare_claimed_resume_activation(
+                        context, plan=resume_plan, consumed=consumed_resume, fresh_lease=fresh_lease)
+                finally:
+                    self._owned_resume_operations.pop(owner_task, None)
+                expected = self._runner_context_fingerprint(context)
                 await heartbeat.require_active()
+                self._require_local_runner_seed(context, expected)
                 if context.cancellation_event.is_set():
                     raise asyncio.CancelledError()
                 await on_ready(consumed_resume)
                 ack_complete = True
                 await heartbeat.require_active()
+            if renewable_lease is not None:
+                self._require_local_runner_seed(context, expected)
             return await self._execute_loop(
                 context, initial_tool_results=initial_tool_results, fresh_lease=fresh_lease)
+        claimed_seed = None
         try:
             if renewable_lease is not None:
+                claimed_seed = self._runner_context_fingerprint(context)
                 claim = asyncio.create_task(
                     self._durable_store.require_owned_task_handoff(
                         context, durable_revision, fresh_lease,
