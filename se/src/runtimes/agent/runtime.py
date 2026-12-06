@@ -1374,6 +1374,56 @@ class AgentRuntime:
             getattr(self._durable_store, "commit_waiting_checkpoint", None)
         )
 
+    @staticmethod
+    def _new_execution_values(context):
+        return {
+            "id": context.execution_id,
+            "session_id": context.session_id,
+            "agent_id": context.agent_id,
+            "task_id": context.task_id,
+            "branch_id": context.branch_id,
+            "parent_execution_id": context.parent_execution_id,
+            "retry_of_execution_id": context.retry_of_execution_id,
+            "base_execution_id": context.base_execution_id,
+            "base_checkpoint_id": context.base_checkpoint_id,
+            "correlation_id": context.correlation_id,
+            "state": AgentExecutionState.CREATED.value,
+            "wait_reason": None,
+            "revision": 0,
+            "remaining_active_budget_seconds": (
+                context.remaining_active_budget_seconds
+            ),
+            "wait_expires_at": None,
+            "request": dict(context.input),
+            "context_state": {
+                "request_id": context.request_id,
+                "parent_execution_id": context.parent_execution_id,
+                "workflow_id": context.workflow_id,
+                "metadata": dict(context.metadata),
+                "causation_id": context.causation_id,
+                "trace_id": context.trace_id,
+                "connection_id": context.connection_id,
+                "limits": context.limits.model_dump(mode="json"),
+            },
+        }
+
+    def _root_admission_scope(self, context):
+        root_scope = {}
+        if self.personal_agent_catalog is not None:
+            from ...application.personal_agents import canonical_agent_values
+            identity = context.identity
+            if identity.auth_type != "jwt" or not identity.user_id or context.agent is None:
+                raise PermissionError("Owner Agent execution denied.")
+            catalog = self.personal_agent_catalog
+            required = bool(catalog.contains_definition(context.agent_id)
+                and catalog.get_definition(context.agent_id).metadata.get("caller_owner_user_id"))
+            root_scope = {
+                "owner_user_id": identity.user_id,
+                "admitted_agent": (context.agent_id, canonical_agent_values(
+                    context.agent, identity.user_id)["canonical_digest"], required),
+            }
+        return root_scope
+
     async def _begin_durable_execution(
         self,
         context: AgentExecutionContext,
@@ -1391,36 +1441,7 @@ class AgentRuntime:
             raise ExecutionConflictError("FRESH_LEASE_EXECUTION_ALREADY_EXISTS")
         resume_remaining: float | None = None
         if record is None:
-            new_values = {
-                "id": context.execution_id,
-                "session_id": context.session_id,
-                "agent_id": context.agent_id,
-                "task_id": context.task_id,
-                "branch_id": context.branch_id,
-                "parent_execution_id": context.parent_execution_id,
-                "retry_of_execution_id": context.retry_of_execution_id,
-                "base_execution_id": context.base_execution_id,
-                "base_checkpoint_id": context.base_checkpoint_id,
-                "correlation_id": context.correlation_id,
-                "state": AgentExecutionState.CREATED.value,
-                "wait_reason": None,
-                "revision": 0,
-                "remaining_active_budget_seconds": (
-                    context.remaining_active_budget_seconds
-                ),
-                "wait_expires_at": None,
-                "request": dict(context.input),
-                "context_state": {
-                    "request_id": context.request_id,
-                    "parent_execution_id": context.parent_execution_id,
-                    "workflow_id": context.workflow_id,
-                    "metadata": dict(context.metadata),
-                    "causation_id": context.causation_id,
-                    "trace_id": context.trace_id,
-                    "connection_id": context.connection_id,
-                    "limits": context.limits.model_dump(mode="json"),
-                },
-            }
+            new_values = self._new_execution_values(context)
             if fresh_lease is not None:
                 # B1 owns the single INSERT of RUNNING + lease. Reuse the
                 # normal admission payload, not caller-supplied lease metadata.
@@ -1467,20 +1488,7 @@ class AgentRuntime:
                     context.parent_execution_id is None
                     and context.branch_id is None
                 ):
-                    root_scope = {}
-                    if self.personal_agent_catalog is not None:
-                        from ...application.personal_agents import canonical_agent_values
-                        identity = context.identity
-                        if identity.auth_type != "jwt" or not identity.user_id or context.agent is None:
-                            raise PermissionError("Owner Agent execution denied.")
-                        catalog = self.personal_agent_catalog
-                        required = bool(catalog.contains_definition(context.agent_id)
-                            and catalog.get_definition(context.agent_id).metadata.get("caller_owner_user_id"))
-                        root_scope = {
-                            "owner_user_id": identity.user_id,
-                            "admitted_agent": (context.agent_id, canonical_agent_values(
-                                context.agent, identity.user_id)["canonical_digest"], required),
-                        }
+                    root_scope = self._root_admission_scope(context)
                     admission = await (
                         self._task_budget_service
                         .start_root_task_scoped_execution(
@@ -2314,6 +2322,29 @@ class AgentRuntime:
             raise ExecutionConflictError("TASK_LEASE_HANDOFF_UNSUPPORTED")
         return lease.projection_fence(context.execution_id)
 
+    async def run_owned_root_task(self, supervisor, context: AgentExecutionContext):
+        """Development-only first-root admission under supervisor ownership."""
+        if (self._fresh_lease_owner_instance_id is None or not self._uses_task_budget(context)
+                or any(getattr(context, k) is not None for k in (
+                    "branch_id", "parent_execution_id", "retry_of_execution_id",
+                    "base_execution_id", "base_checkpoint_id", "resume_revision",
+                    "branch_base_transcript"))
+                or context.resume_pending_tool_calls or context.resume_transcript
+                or context.iteration != 0):
+            raise ExecutionConflictError("RENEWABLE_ROOT_ADMISSION_UNSUPPORTED")
+        if context.identity.auth_type != "jwt" or not context.identity.user_id:
+            raise PermissionError("Owner Agent execution denied.")
+        scope = self._root_admission_scope(context)
+        scope["owner_user_id"] = context.identity.user_id
+        async def admit():
+            values = self._new_execution_values(context)
+            values.update(state="RUNNING", revision=1, started_at=context.clock.now_utc())
+            return await self._task_budget_service.start_root_task_scoped_execution(
+                context.task_id, execution_id=context.execution_id, execution_values=values,
+                lease_owner_instance_id=self._fresh_lease_owner_instance_id,
+                lease_seconds=self._fresh_lease_seconds, **scope)
+        return await self.run_owned_task_activation(supervisor, context, admit, _root=True)
+
     async def run_owned_task_resume(self, supervisor, context, spec, *, on_ready):
         plan = spec.plan
         if (spec.lease_owner_instance_id != self._fresh_lease_owner_instance_id
@@ -2332,7 +2363,7 @@ class AgentRuntime:
             supervisor, context, lambda: self._durable_store.consume_resume_claim(spec),
             _resume_plan=plan, _on_ready=on_ready)
 
-    async def run_owned_task_activation(self, supervisor, context: AgentExecutionContext, activate, *, _resume_plan=None, _on_ready=None):
+    async def run_owned_task_activation(self, supervisor, context: AgentExecutionContext, activate, *, _resume_plan=None, _on_ready=None, _root=False):
         """Internal reserve -> renewable activation -> owned start, with exact compensation.
 
         Activation must return the durable winner, not reconstructed authority.
@@ -2341,6 +2372,16 @@ class AgentRuntime:
             raise ExecutionConflictError("TASK_LEASE_HANDOFF_UNSUPPORTED")
         token = await supervisor.reserve(context)
         activation = owned_task = None
+        def authority(result):
+            if _root:
+                if result.already_admitted or result.lease is None:
+                    raise ExecutionConflictError("ROOT_RUNNER_ALREADY_ADMITTED")
+                if result.execution_id != context.execution_id or result.task_id != context.task_id:
+                    raise ExecutionConflictError("ROOT_ADMISSION_SCOPE_CHANGED")
+                context.branch_id = result.branch_id
+                return result.execution_revision, result.lease
+            return ((result.activated_execution_revision if _resume_plan is None
+                     else result.consumed_execution_revision), result.renewable_lease)
         try:
             if context.cancellation_event.is_set():
                 raise asyncio.CancelledError()
@@ -2355,11 +2396,10 @@ class AgentRuntime:
                 raise
             if _resume_plan is not None and activation.already_consumed:
                 raise ExecutionConflictError("RESUME_RUNNER_ALREADY_CONSUMED")
-            revision = (activation.activated_execution_revision if _resume_plan is None
-                        else activation.consumed_execution_revision)
-            lease = activation.renewable_lease
+            revision, lease = authority(activation)
             self._owned_task_projection_fence(context, revision, lease)
-            context.restore_active_budget(activation.remaining_active_budget_seconds)
+            if not _root:
+                context.restore_active_budget(activation.remaining_active_budget_seconds)
             if context.cancellation_event.is_set():
                 raise asyncio.CancelledError()
             owned_task = await supervisor.start_reserved(
@@ -2375,11 +2415,11 @@ class AgentRuntime:
                 try:
                     if owned_task is not None:
                         await supervisor.cancel_execution(context.execution_id, expected_task=owned_task)
-                    if activation is None or (_resume_plan is not None and activation.already_consumed):
+                    if (activation is None or (_resume_plan is not None and activation.already_consumed)
+                            or (_root and activation.already_admitted)):
                         return
-                    revision = (activation.activated_execution_revision if _resume_plan is None
-                                else activation.consumed_execution_revision)
-                    fence = self._owned_task_projection_fence(context, revision, activation.renewable_lease)
+                    revision, lease = authority(activation)
+                    fence = self._owned_task_projection_fence(context, revision, lease)
                     try:
                         # Only an unconsumed activation can be compensated.
                         await self._durable_store.require_owned_task_handoff(
@@ -2421,6 +2461,9 @@ class AgentRuntime:
                     or renewable_lease is None or renewable_lease.lease_generation <= 1
                     or consumed_resume.renewable_lease != renewable_lease):
                 raise ExecutionConflictError("RENEWABLE_RESUME_PREACK_UNSUPPORTED")
+        if (self._fresh_lease_owner_instance_id is not None and context.task_id is not None
+                and renewable_lease is None):
+            raise ExecutionConflictError("RENEWABLE_TASK_OWNED_ENTRY_REQUIRED")
         fresh_lease = None
         heartbeat = None
         handoff_key = None
