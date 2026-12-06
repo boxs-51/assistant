@@ -2192,6 +2192,80 @@ class DurableAgentStore:
             raise LeaseAuthorityConflictError(
                 "LEASE_FENCE_LOST", "Task projection lease is no longer active.")
 
+    async def _require_exact_task_runner_seed_in_uow(self, uow, row, context, fresh_lease, resume_plan):
+        """Reprove the initial runtime seed before consuming the durable claim."""
+        def reject():
+            raise LeaseAuthorityConflictError("LEASE_HANDOFF_SEED_CHANGED", "Task runner seed differs from durable authority.")
+        state = dict(row.context_state or {})
+        lease = RenewableTaskLease(**fresh_lease["task_lease"])
+        kind = lease.activation_kind
+        expected_metadata = dict(state.get("metadata") or {})
+        expected_fields = {key: state.get(key) for key in (
+            "request_id", "workflow_id", "causation_id", "trace_id", "connection_id")}
+        expected_limits = AgentExecutionLimits.model_validate(state.get("limits", {}))
+        expected_transcript = None
+        expected_fingerprint = None
+        expected_counters = replace(context, usage=InferenceUsage(), tool_calls_used=0, retry_attempts_used=0)
+        if resume_plan is not None:
+            expected_metadata.update(client_id=resume_plan.target_client_id,
+                                     r7_resume_plan_fingerprint=resume_plan.plan_fingerprint)
+            expected_fields.update(request_id=resume_plan.request_id, trace_id=resume_plan.trace_id,
+                                   connection_id=resume_plan.target_connection_id)
+            await self._restore_resume_counters_in_uow(uow, expected_counters)
+            if (context.iteration != resume_plan.iteration or context.wait_expires_at != resume_plan.wait_expires_at):
+                reject()
+        else:
+            if (context.iteration != 0 or context.resume_revision is not None or context.resume_transcript
+                    or context.wait_expires_at is not None):
+                reject()
+            if kind != "ROOT":
+                expected_fields["connection_id"] = None
+                for key in ("client_id", "connection_id", "origin_client_id", "origin_connection_id", "routing_connection_id"):
+                    expected_metadata.pop(key, None)
+                receipt = await getattr(uow.agents, f"get_task_{kind.lower()}_admission_by_execution")(row.id)
+                if receipt is None:
+                    reject()
+                expected_fingerprint = (receipt.plan_fingerprint if kind == "RETRY" else receipt.runtime_seed_fingerprint)
+                expected_transcript = list(row.transcript or [])
+                if kind == "FORK":
+                    seed_payload = fork_runtime_seed_payload(receipt.runtime_seed_json or {})
+                    if fork_runtime_seed_fingerprint(seed_payload) != expected_fingerprint:
+                        reject()
+                    seed = ForkRuntimeSeed(**seed_payload)
+                    expected_limits = AgentExecutionLimits.model_validate(seed.limits)
+                    expected_metadata = dict(seed.metadata)
+                    expected_fields.update({k: getattr(seed,k) for k in ("request_id","workflow_id","causation_id","trace_id")})
+                    branch_context = await uow.agents.get_task_branch_context(row.branch_id)
+                    if branch_context is None or branch_context.revision != seed.branch_context_revision:
+                        reject()
+                    overlay = [InferenceMessage.model_validate(item).model_dump(mode="json")
+                               for item in (branch_context.overlay_messages or [])]
+                    transcript = [InferenceMessage.model_validate(item).model_dump(mode="json")
+                                  for item in (context.branch_base_transcript or [])]
+                    base = transcript[:-len(overlay)] if overlay else transcript
+                    tail = transcript[-len(overlay):] if overlay else []
+                    if (fork_transcript_fingerprint(base) != seed.base_transcript_fingerprint
+                            or fork_overlay_fingerprint(overlay) != seed.overlay_fingerprint or tail != overlay
+                            or context.branch_base_transcript is None):
+                        reject()
+                    expected_transcript = transcript
+        if (retry_value_fingerprint(dict(context.input)) != retry_value_fingerprint(dict(row.request or {}))
+                or retry_value_fingerprint(dict(context.metadata)) != retry_value_fingerprint(expected_metadata)
+                or context.limits != expected_limits or context.remaining_active_budget_seconds != row.remaining_active_budget_seconds
+                or row.remaining_active_budget_seconds is None
+                or not math.isfinite(float(row.remaining_active_budget_seconds))
+                or (context.deadline is not None and (
+                    not math.isfinite(context.deadline)
+                    or context.remaining_active_seconds > row.remaining_active_budget_seconds + 1e-6))
+                or any(getattr(context, k) != v for k, v in expected_fields.items())
+                or context.branch_base_transcript != expected_transcript
+                or context.branch_runtime_seed_fingerprint != expected_fingerprint
+                or context.resume_pending_tool_calls or context.iteration_deadline_monotonic is not None
+                or context.usage != expected_counters.usage or context.tool_calls_used != expected_counters.tool_calls_used
+                or context.retry_attempts_used != expected_counters.retry_attempts_used
+                or (context.agent is not None and context.agent.name != row.agent_id)):
+            reject()
+
     async def require_owned_task_handoff(self, context, revision, fresh_lease, *, resume_plan=None, consumed=None):
         """Validate an already acquired lease; never mint authority from a read."""
         async with self.uow_factory() as uow:
@@ -2228,6 +2302,10 @@ class DurableAgentStore:
                     raise LeaseAuthorityConflictError("LEASE_HANDOFF_REJECTED", "Exact consumed resume receipt required.")
             elif resume_plan is not None or consumed is not None:
                 raise LeaseAuthorityConflictError("LEASE_HANDOFF_REJECTED", "Unexpected resume authority.")
+            try:
+                await self._require_exact_task_runner_seed_in_uow(uow, row, context, fresh_lease, resume_plan)
+            except (ValueError, TypeError, KeyError) as exc:
+                raise LeaseAuthorityConflictError("LEASE_HANDOFF_SEED_CHANGED", "Invalid Task runner seed.") from exc
             await uow.agents.consume_task_runner_claim(row, fresh_lease, revision)
             await uow.commit()
 
@@ -6546,6 +6624,45 @@ class DurableAgentStore:
             await uow.commit()
             return tuple(result)
 
+    @staticmethod
+    async def _restore_resume_counters_in_uow(uow, context):
+        durable_iterations = await uow.agents.list_iterations(
+            context.execution_id
+        )
+        usage_totals: dict[str, int | float] = {}
+        for iteration in durable_iterations:
+            response = getattr(iteration, "inference_response", None)
+            raw_usage = (
+                dict(response.get("usage") or {})
+                if isinstance(response, dict)
+                else {}
+            )
+            for key, value in raw_usage.items():
+                if isinstance(value, bool) or not isinstance(
+                    value, (int, float)
+                ):
+                    continue
+                usage_totals[key] = usage_totals.get(key, 0) + value
+        context.usage = InferenceUsage.model_validate(usage_totals)
+
+        durable_tool_calls = await uow.agents.list_tool_calls(
+            context.execution_id
+        )
+        context.tool_calls_used = len(durable_tool_calls)
+        retry_attempts_used = 0
+        for tool_call in durable_tool_calls:
+            result = await uow.agents.get_tool_result(
+                context.execution_id,
+                tool_call.tool_call_id,
+            )
+            if result is None:
+                continue
+            attempt = getattr(result, "attempt", 1)
+            if isinstance(attempt, int) and not isinstance(attempt, bool):
+                retry_attempts_used += max(0, attempt - 1)
+        context.retry_attempts_used = retry_attempts_used
+
+
     async def prepare_resume_plan_context(
         self,
         plan: ResumePlan,
@@ -6697,41 +6814,7 @@ class DurableAgentStore:
             # Execution-scoped budgets/accounting survive process restart.
             # A reconnect must not mint fresh retry capacity or discard model
             # usage accumulated before the WAITING checkpoint.
-            durable_iterations = await uow.agents.list_iterations(
-                plan.execution_id
-            )
-            usage_totals: dict[str, int | float] = {}
-            for iteration in durable_iterations:
-                response = getattr(iteration, "inference_response", None)
-                raw_usage = (
-                    dict(response.get("usage") or {})
-                    if isinstance(response, dict)
-                    else {}
-                )
-                for key, value in raw_usage.items():
-                    if isinstance(value, bool) or not isinstance(
-                        value, (int, float)
-                    ):
-                        continue
-                    usage_totals[key] = usage_totals.get(key, 0) + value
-            context.usage = InferenceUsage.model_validate(usage_totals)
-
-            durable_tool_calls = await uow.agents.list_tool_calls(
-                plan.execution_id
-            )
-            context.tool_calls_used = len(durable_tool_calls)
-            retry_attempts_used = 0
-            for tool_call in durable_tool_calls:
-                result = await uow.agents.get_tool_result(
-                    plan.execution_id,
-                    tool_call.tool_call_id,
-                )
-                if result is None:
-                    continue
-                attempt = getattr(result, "attempt", 1)
-                if isinstance(attempt, int) and not isinstance(attempt, bool):
-                    retry_attempts_used += max(0, attempt - 1)
-            context.retry_attempts_used = retry_attempts_used
+            await self._restore_resume_counters_in_uow(uow, context)
 
             context.resume_transcript = [
                 item.model_dump(mode="json")
