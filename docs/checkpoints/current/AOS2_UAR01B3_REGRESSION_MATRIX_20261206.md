@@ -949,3 +949,20 @@ Starting HEAD 32b04acc, clean tree; only five documentation files differ from fr
 Thirteen distinct additional confirmed PASS; Renewable Task Budget 5/5 including four earlier PASS, Live Grant 8/8, Resume Pre-ACK 4/4. Each batch emitted one existing anyio assertion rewrite warning. Measured setup 3.32-10.06s, call 0.51-2.81s per case. No source/test edits. Next: Owned Runtime Handoff (9 cases), Pre-start Handoff (5 cases), then remaining manifest in bounded serial groups.
 
 Current SQLite 60/194 PASS, 134 without confirmed verdict; PostgreSQL 24/73 (49 outstanding) and transport 63/63 unchanged. No new PG run or background job. Historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## Frozen 0167ddc2 bounded serial continuation from d23d2a7c
+Starting HEAD d23d2a7c, clean tree; only five documentation files differ from frozen source. Existing project venv, canonical SqlAlchemyUnitOfWork bootstrap, isolated SQLite, verbose pytest with durations. Seven foreground serial subprocesses, 2-3 cases per batch, limits 75/75/75/75/65/65/65s. All seven completed exit 0, no timeout or behavioral RED.
+
+| Selector(s), relative to se/tests/integration | PASS | Exit | Pytest time |
+| --- | ---: | ---: | --- |
+| test_uar01b3_owned_runtime_handoff.py::test_owned_task_real_loop[retry-False], [fork-True], [aggregate-False] | 3 | 0 | 38.63s |
+| test_uar01b3_owned_runtime_handoff.py::test_owned_task_controls[cancel], [lost], [duplicate] | 3 | 0 | 35.56s |
+| test_uar01b3_owned_runtime_handoff.py::test_owned_task_controls[failure]; test_handoff_rejects_wrong_scope_revision_and_pending_dispatch; test_owned_task_tool_dispatch_hold (same file) | 3 | 0 | 38.18s |
+| test_uar01b3_prestart_handoff.py::test_cancel_after_runner_claim_commit_before_return; test_owned_activation_prestart_cleanup[activation_cancel], [start_failure] (same file) | 3 | 0 | 42.76s |
+| test_uar01b3_prestart_handoff.py::test_owned_activation_prestart_cleanup[cancel_before_entry]; test_owned_activation_duplicate_cannot_compensate_winner (same file) | 2 | 0 | 22.87s |
+| test_uar01b3_single_use_runner.py::test_independent_runtimes_cannot_consume_same_activation; test_claim_is_immutable_and_single_use (same file) | 2 | 0 | 23.51s |
+| test_uar01b3_single_use_runner.py::test_claim_rollback_stale_and_release; test_raw_cas_cannot_inject_reserved_runner_claim (same file) | 2 | 0 | 22.96s |
+
+Eighteen distinct additional confirmed PASS; Owned Runtime Handoff 9/9 (including Tool Dispatch HOLD control), Pre-start Handoff 5/5, Single-use Runner 4/4. Each completed batch emitted one existing anyio assertion rewrite warning. Measured setup 9.22-15.20s, call 1.46-3.68s per case. An additional Compensation Claim invocation was blocked by the tool safety check, no test result and no retry through alternative mechanisms. No source/test edits. Remaining groups are unverified until independently completed.
+
+Current SQLite 78/194 PASS, 116 without confirmed verdict; PostgreSQL 24/73 (49 outstanding) and transport 63/63 unchanged. No new PG run or background job. Historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
