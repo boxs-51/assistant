@@ -933,3 +933,19 @@ Starting HEAD 1aa17c89, clean tree; only five documentation files differ from fr
 Eleven distinct additional confirmed PASS; prior incomplete combined grant batch is now fully re-proved. Post-inference Grant 2/2, Post-commit Revocation 3/3, Result Publication 3/3, Root Runtime 5/5 including two earlier PASS. Each completed batch emitted one existing anyio assertion rewrite warning. Setup 8.43-9.42s per case, call 0.76-2.26s; split avoided previous timeout but does not establish root cause. Next: remaining renewable Task Budget legacy/forged-field control and Live Grant selectors, then remaining historical manifest nodes in bounded serial groups. No source/test edits.
 
 Current SQLite 47/194 PASS, 147 without confirmed verdict; PostgreSQL 24/73 (49 outstanding) and transport 63/63 unchanged. No new PG run or background job. Historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## Frozen 0167ddc2 bounded serial continuation from 32b04acc
+Starting HEAD 32b04acc, clean tree; only five documentation files differ from frozen source. Existing project venv, canonical SqlAlchemyUnitOfWork bootstrap, isolated SQLite, verbose pytest with durations. Six foreground serial subprocesses, 1-3 cases per batch, limits 50/70/70/60/60/60s. All completed exit 0, no timeout or behavioral RED.
+
+| Selector(s), relative to se/tests/integration | PASS | Exit | Pytest time |
+| --- | ---: | ---: | --- |
+| test_uar01b3_renewable_task_budget.py::test_task_budget_legacy_admission_and_forged_fields | 1 | 0 | 4.14s |
+| test_uar01b3_live_grant.py::test_live_owner_session_revocation[owner], [session], [after_claim] | 3 | 0 | 32.11s |
+| test_uar01b3_live_grant.py::test_live_owner_session_revocation[before_inference]; test_catalog_bound_current_personal_agent_grant[revoked], [member_removed] (same file) | 3 | 0 | 33.12s |
+| test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[admission_disabled], [scoped] | 2 | 0 | 22.60s |
+| test_uar01b3_resume_preack.py::test_owned_resume_preack[success], [cancel_preack] | 2 | 0 | 24.19s |
+| test_uar01b3_resume_preack.py::test_resume_preack_rejects_pending_tools_before_consumption; test_resume_runner_claim_requires_exact_consumed_receipt (same file) | 2 | 0 | 21.39s |
+
+Thirteen distinct additional confirmed PASS; Renewable Task Budget 5/5 including four earlier PASS, Live Grant 8/8, Resume Pre-ACK 4/4. Each batch emitted one existing anyio assertion rewrite warning. Measured setup 3.32-10.06s, call 0.51-2.81s per case. No source/test edits. Next: Owned Runtime Handoff (9 cases), Pre-start Handoff (5 cases), then remaining manifest in bounded serial groups.
+
+Current SQLite 60/194 PASS, 134 without confirmed verdict; PostgreSQL 24/73 (49 outstanding) and transport 63/63 unchanged. No new PG run or background job. Historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
