@@ -890,3 +890,17 @@ Starting HEAD 877e9b6d, clean tree; documentation-only diff from frozen source. 
 Subsequent test_uar01b3_lineage_activation.py whole-file run exceeded the subprocess limit (105s; three progress dots, no final pytest summary; wrapper exit 1). Separate test_uar01b3_renewable_task_budget.py::test_task_budget_competing_root_admission_one_winner exceeded subprocess limit (50s; no pytest output; wrapper exit 1). Neither run has a confirmed verdict; do not count progress dots or classify as behavioral RED. Both subprocess.run calls returned TimeoutExpired; no background job launched. Next: use individual bounded selectors and inspect test execution/fixture timing if timeout recurs, preserve frozen source.
 
 3 additional distinct PASS; current SQLite 26/194 PASS, 168 without confirmed verdict (including timeout groups). PG 24/73 and transport 63/63 unchanged; historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## Frozen 0167ddc2 timeout diagnostic from cb473a8f
+Read back current action, development authority, UAR roadmap, grant continuity checkpoint and regression matrix. Starting HEAD cb473a8f, clean tree; only five documentation files differ from frozen source. Historical receipt at 24128acf contains 65 batches; related batches 3, 11 and 12 completed in 12.37s, 33.65s and 35.13s respectively, retained as historical evidence only.
+
+Two individual existing SQLite lifecycle cases rerun with canonical bootstrap, verbose pytest and --durations=0; no application/test source edits.
+
+| Selector (relative to se/tests/integration) | Setup s | Call s | Teardown s | Pytest total s | Host total s | Exit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| test_uar01b3_renewable_task_budget.py::test_task_budget_competing_root_admission_one_winner | 8.13 | 1.39 | 0.00 | 15.09 | 39.266 | 0 |
+| test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[delegated-fork] | 19.63 | 3.44 | 0.00 | 24.09 | 25.811 | 0 |
+
+Both runs collected exactly one case and completed with 1 passed, 1 existing anyio rewrite warning. Setup dominates measured phases; first run also has 24.176s host-versus-pytest elapsed difference (not attributed to any specific cause). Earlier timeouts did not reproduce in these individual runs. Root cause of earlier timeout remains unproven; no behavioral RED, no justification for code changes. Continue bounded serial batches, split slower fixture groups and retain phase timings; no credit for incomplete runs.
+
+2 distinct additional PASS; current SQLite 28/194 PASS, 166 without confirmed verdict. PG 24/73, transport 63/63 unchanged. No new PG run or background job. Historical evidence retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
