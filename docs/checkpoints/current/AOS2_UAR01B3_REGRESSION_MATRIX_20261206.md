@@ -493,3 +493,13 @@ Additional exact PASS selectors:
 
 116 new PASS; cumulative 194/194 PASS, 0 FAIL/SKIP/NOT_RUN. All 194 unique selectors on frozen production ba1c0f27, 43 files. Remaining regression manifest: NONE. No production/test changes. Historical 189/189, frozen 191/191, prior post-commit 9/194, ASGI/TCP 8/8 plus 13 transport regression, PG SQL 4/4 and grant 6/6 remain separate evidence. B3 regression complete; broader acceptance PARTIAL (cross-path lock ordering and transport acceptance scope remain open). B4 HOLD; ENFORCED OFF; no activation/push/merge/deploy.
 Serial receipt SHA256: 826f8fa50222aae161b53350aabe4fb70df97e60ad1e54114a71ee51971516f1
+
+## Superseding production f0877d2c (2026-12-07)
+After frozen 194/194 at ba1c0f27 (checkpoint 24bc61da), behavioral RED prompted 846cd93e, 6614ba4f, f0877d2c. Test-only a35e4065. No changes to the 43-file SQLite B3 selector set; two PG-only files excluded as before.
+Current-source scoped SQLite job 70260811c6586477a19e645467c31321 exited 0, complete, 158047 ms.
+| Whole-file selector (se/tests/integration/) | PASS | Exit |
+| --- | ---: | ---: |
+| test_uar01b3_post_commit_revocation.py | 3/3 (33.92s) | 0 |
+| test_uar01b3_post_inference_grant.py | 2/2 (25.66s) | 0 |
+| test_uar01b3_live_grant.py | 8/8 (92.62s) | 0 |
+13/194 PASS; 181 NOT_RUN/unverified on f0877d2c. Remaining manifest: collect same 194 nodes, subtract all selectors from the three whole files above. Historical 194/194 and all prior evidence unchanged. 51 transport and 13 PG/TCP PASS on current source, separately scoped. B3 PARTIAL, B4 HOLD, ENFORCED OFF.
