@@ -1002,3 +1002,21 @@ Clean starting HEAD, existing venv and canonical SqlAlchemyUnitOfWork bootstrap,
 Exact coverage: all 5 nodes in test_uar01b3_runner_identity_seed.py, all 4 in test_uar01b3_pending_snapshot_authority.py, all 18 in test_uar01b3_projection_fence.py except test_legacy_writer_compatibility (already PASS; excluded from batch ordering). Files relative to se/tests/integration. No overlap with earlier frozen-source evidence. Group totals 5/5, 4/4, 19/19 respectively. Setup 1.51-9.77s; call 0.01-2.78s. No timeout, behavioral RED or source/test edits. Previous Compensation Claim tool safety blocker retained; no retry. Broader persistence acceptance partial.
 
 27 additional distinct PASS. SQLite 120/194 PASS, 74 without confirmed verdict; PG 24/73 and transport 63/63 unchanged. No PG run or background job. Historical baselines preserved. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD. Next: remaining Task Projection, Admission Publication Mode and other unverified manifest groups, subject to tool authorization.
+
+## Frozen 0167ddc2 continuation from d89d5528
+Clean starting HEAD, existing venv and canonical SqlAlchemyUnitOfWork bootstrap, isolated SQLite. Eight foreground serial batches of 2-3 cases, subprocess limits 65-75s. All exit 0 with complete pytest summaries and one existing anyio rewrite warning per batch.
+
+| Group / batch | PASS | Pytest seconds |
+| --- | ---: | ---: |
+| Task Projection: entire file | 3 | 41.18 |
+| Task Projection Controls: cross execution, stale generation | 2 | 25.06 |
+| Task Projection Controls: tool projection integrity | 3 | 51.80 |
+| Admission Publication Mode: retry, fork | 2 | 22.72 |
+| Admission Publication Mode: aggregate, resume | 2 | 24.30 |
+| Admission Publication Mode: SQL-only fixture, runtime waiting | 2 | 24.71 |
+| Root Preclaim Publication: entire file | 2 | 23.65 |
+| Publication Payload: entire file | 2 | 24.54 |
+
+Exact coverage: all nodes in test_uar01b3_task_projection.py (3), test_uar01b3_task_projection_controls.py (5), test_uar01b3_admission_publication_mode.py (6), test_uar01b3_preclaim_publication.py (2), test_uar01b3_publication_payload.py (2), relative to se/tests/integration. No overlap with previous evidence; Task Projection Root previously PASS and not rerun. Setup 9.27-27.78s; call 1.07-3.03s. No timeout, behavioral RED or source/test edits. Prior Compensation Claim tool safety blocker retained without retry. Broader B3 remains partial.
+
+18 distinct additional PASS. SQLite 138/194 PASS, 56 without confirmed verdict; PG 24/73 and transport 63/63 unchanged. No PG run or background job. Historical baselines preserved. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD. Next: remaining historical manifest groups subject to tool authorization.
