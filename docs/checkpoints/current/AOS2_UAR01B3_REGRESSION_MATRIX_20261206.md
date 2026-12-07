@@ -918,3 +918,18 @@ Starting HEAD b17e2d94, clean tree; only five documentation files differ from fr
 Eight distinct additional confirmed PASS; lineage activation now 4/4 including prior delegated-fork; renewable task finish 8/8 and renewable resume claim 4/4. Each completed batch has one existing anyio assertion rewrite warning. Setup dominated measured durations (3.53-9.62s per case); no observed behavioral RED. A subsequent combined post_inference_grant (2) and post_commit_revocation (3) batch exceeded its 50s subprocess limit, wrapper exit 124. Four progress PASS markers and fifth incomplete, no final summary; none of those five counted. Next split these into 2 and 1-2 selectors, retain phase timings; no application change justified by timeout alone.
 
 Current SQLite 36/194 PASS, 158 without confirmed verdict; PostgreSQL 24/73 (49 outstanding) and transport 63/63 unchanged. No new PG run or background job. Historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## Frozen 0167ddc2 bounded serial continuation from 1aa17c89
+Starting HEAD 1aa17c89, clean tree; only five documentation files differ from frozen source. Existing project venv, canonical SqlAlchemyUnitOfWork bootstrap, isolated SQLite, verbose pytest with durations. Five foreground serial subprocesses with 1-3 cases per batch, limits 60/60/45/75/70s. Every batch completed, exit 0; no timeout or behavioral RED.
+
+| Selector(s), relative to se/tests/integration | PASS | Exit | Pytest time |
+| --- | ---: | ---: | --- |
+| test_uar01b3_post_inference_grant.py::test_post_inference_revocation_preserves_usage[response]; test_post_inference_revocation_preserves_usage[accounting] (same file) | 2 | 0 | 23.22s |
+| test_uar01b3_post_commit_revocation.py::test_post_commit_result_boundary[owner]; test_post_commit_result_boundary[session] (same file) | 2 | 0 | 21.52s |
+| test_uar01b3_post_commit_revocation.py::test_post_commit_result_boundary[none] | 1 | 0 | 11.30s |
+| test_uar01b3_result_publication.py (all three: test_result_publication_rechecks_grant_in_writer[checkpoint], [terminal], test_completion_event_follows_durable_commit) | 3 | 0 | 34.07s |
+| test_uar01b3_root_runtime.py (test_root_runtime_cancel_after_admission_commit, test_root_runtime_rejects_foreign_and_unowned_entry, test_root_runtime_duplicate_cannot_release_winner) | 3 | 0 | 32.08s |
+
+Eleven distinct additional confirmed PASS; prior incomplete combined grant batch is now fully re-proved. Post-inference Grant 2/2, Post-commit Revocation 3/3, Result Publication 3/3, Root Runtime 5/5 including two earlier PASS. Each completed batch emitted one existing anyio assertion rewrite warning. Setup 8.43-9.42s per case, call 0.76-2.26s; split avoided previous timeout but does not establish root cause. Next: remaining renewable Task Budget legacy/forged-field control and Live Grant selectors, then remaining historical manifest nodes in bounded serial groups. No source/test edits.
+
+Current SQLite 47/194 PASS, 147 without confirmed verdict; PostgreSQL 24/73 (49 outstanding) and transport 63/63 unchanged. No new PG run or background job. Historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
