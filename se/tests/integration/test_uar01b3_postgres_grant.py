@@ -49,14 +49,15 @@ async def test_pg_post_commit_result_grant(pg_grant_graph, revocation):
     sessions, _, store = pg_grant_graph
     await _post_commit((sessions, service_for(store), store), revocation)
 
-async def _seed(sessions):
+async def _seed(sessions, *, owner="pg-owner", existing_user=False):
     async with sessions() as db:
-        await db.execute(insert(User), dict(id="pg-owner", email="pg@qa.invalid", password_hash="disabled"))
-        await db.execute(insert(Organization), dict(id="pg-org", owner_id="pg-owner", name="QA"))
-        await db.execute(insert(Member), dict(user_id="pg-owner", organization_id="pg-org"))
+        if not existing_user:
+            await db.execute(insert(User), dict(id=owner, email="pg@qa.invalid", password_hash="disabled"))
+        await db.execute(insert(Organization), dict(id="pg-org", owner_id=owner, name="QA"))
+        await db.execute(insert(Member), dict(user_id=owner, organization_id="pg-org"))
         await db.execute(insert(Role), dict(id="pg-role", name="QA role", organization_id="pg-org"))
         await db.execute(insert(Permission), dict(id="pg-permission", name="agent:qa"))
-        await db.execute(insert(member_role_association), dict(member_user_id="pg-owner",
+        await db.execute(insert(member_role_association), dict(member_user_id=owner,
             member_organization_id="pg-org", role_id="pg-role"))
         await db.execute(insert(role_permission_association), dict(role_id="pg-role", permission_id="pg-permission"))
         await db.commit()
@@ -158,6 +159,42 @@ async def test_pg_user_lock_precedes_membership(pg_grant_graph):
             await writer.commit()
             with pytest.raises(PermissionError):
                 await asyncio.wait_for(pending, 5)
+        finally:
+            if not pending.done():
+                pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_pg_task_chat_owner_lock_upgrade(pg_grant_graph):
+    """Real Task fence -> grant -> owned Task/Session versus Chat grant."""
+    from se.tests.integration.test_uar01b3_root_runtime import root_context
+    sessions, factory, store = pg_grant_graph
+    _, _, ctx = await root_context((sessions, service_for(store), store))
+    owner = ctx.identity.user_id
+    await _seed(sessions, owner=owner, existing_user=True)
+    authority = _authority()
+    async def grant(uow):
+        return await authority.lock_current(uow=uow, user_id=owner,
+            organization_id="pg-org", agent_id="qa-agent")
+    async with factory() as task, factory() as chat:
+        tpid, cpid = await _pid(task.session), await _pid(chat.session)
+        await task.session.execute(text("SET LOCAL lock_timeout = '5s'"))
+        await chat.session.execute(text("SET LOCAL lock_timeout = '5s'"))
+        await task.agents.lock_task_gc_serialization_fence(ctx.task_id)
+        assert (await grant(task)).epoch == 2
+        async def chat_read():
+            witness = await grant(chat)
+            await chat.commit()
+            return witness
+        pending = asyncio.create_task(chat_read())
+        try:
+            await _blocked(sessions, cpid, tpid)
+            assert not pending.done()
+            assert await task.agents.get_owned_task_for_update(ctx.task_id, owner)
+            assert await task.agents.get_owned_session(ctx.session_id, owner, for_update=True)
+            await task.commit()
+            assert (await asyncio.wait_for(pending, 8)).epoch == 2
         finally:
             if not pending.done():
                 pending.cancel()

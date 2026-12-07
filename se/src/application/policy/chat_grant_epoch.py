@@ -60,11 +60,15 @@ class ChatGrantEpochAuthority:
 
         # Lock the persisted account first. A user disable/delete then
         # cannot commit while a durable output is committing.
+        # Match the exclusive Owner fence used by Task/Session writers.
+        # A shared User lock followed by Member FOR UPDATE can deadlock
+        # when the Task path later upgrades User and Chat holds a shared
+        # User lock while waiting for that same Member.
         # Fetch only the status column, not password/contact fields.
         user_status = (await uow.session.execute(
             select(User.status).where(
                 User.id == user_id
-            ).with_for_update(read=True)
+            ).with_for_update()
         )).scalar_one_or_none()
         if user_status != "active":
             raise PermissionError("Canonical user is unavailable.")
