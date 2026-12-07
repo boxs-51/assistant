@@ -546,3 +546,78 @@ Exact current-source PASS selectors:
 
 23/194 PASS; 171 NOT_RUN/unverified on 3da9674a. Remaining manifest: collect same 194 nodes and subtract these 23 exact selectors only. Separate 53 PG grant/TCP and 61 transport PASS; historical 194/194 at ba1c0f27 retained. B3 PARTIAL; lineage ABA and recovery capacity OPEN; B4 HOLD, ENFORCED OFF.
 Receipt SHA256: 863956612b5e38f623f0d9c151ac8a093374d7093404221408ab9fd09b2b247c
+
+## Superseding production 24128acf (2026-12-07)
+Historical 194/194 at ba1c0f27, 23/194 at 3da9674a retained. Production commits 6cc3a09e, 56f9a4e8, 24128acf; test-only 7fe23f08. 194 unique collected nodes, PG-only files excluded. Serial job 11aa2ecb5f4a735089ca2f7de0992920, max batch 3. Intermediate receipt batches 1-16 exit 0 (job still running at this evidence cut).
+
+| Batch | PASS | Exit | Summary |
+| --- | ---: | ---: | --- |
+| 1 | 3 | 0 | 3 passed, 1 warning in 31.92s |
+| 2 | 3 | 0 | 3 passed, 1 warning in 29.05s |
+| 3 | 3 | 0 | 3 passed, 1 warning in 12.37s |
+| 4 | 3 | 0 | 3 passed, 1 warning in 24.79s |
+| 5 | 3 | 0 | 3 passed, 1 warning in 34.26s |
+| 6 | 3 | 0 | 3 passed, 1 warning in 37.35s |
+| 7 | 3 | 0 | 3 passed, 1 warning in 34.98s |
+| 8 | 3 | 0 | 3 passed, 1 warning in 33.89s |
+| 9 | 3 | 0 | 3 passed, 1 warning in 36.07s |
+| 10 | 3 | 0 | 3 passed, 1 warning in 36.44s |
+| 11 | 3 | 0 | 3 passed, 1 warning in 33.65s |
+| 12 | 3 | 0 | 3 passed, 1 warning in 35.13s |
+| 13 | 3 | 0 | 3 passed, 1 warning in 36.48s |
+| 14 | 3 | 0 | 3 passed, 1 warning in 33.32s |
+| 15 | 3 | 0 | 3 passed, 1 warning in 29.05s |
+| 16 | 3 | 0 | 3 passed, 1 warning in 26.19s |
+
+Exact current-source PASS selectors (batches 1-16):
+
+- se/tests/integration/test_uar01b3_root_runtime.py::test_owned_root_runtime_completion
+- se/tests/integration/test_uar01b3_root_runtime.py::test_root_runtime_cancel_after_admission_commit
+- se/tests/integration/test_uar01b3_root_runtime.py::test_root_runtime_rejects_foreign_and_unowned_entry
+- se/tests/integration/test_uar01b3_root_runtime.py::test_root_runtime_rollback_and_retry
+- se/tests/integration/test_uar01b3_root_runtime.py::test_root_runtime_duplicate_cannot_release_winner
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_atomic_lease_admission_and_replay
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_atomic_admission_rollback
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_renewable_lease_scope_and_no_raw_finish
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_competing_root_admission_one_winner
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_legacy_admission_and_forged_fields
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[owner]
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[session]
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[after_claim]
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[before_inference]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[revoked]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[member_removed]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[admission_disabled]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[scoped]
+- se/tests/integration/test_uar01b3_post_commit_revocation.py::test_post_commit_result_boundary[owner]
+- se/tests/integration/test_uar01b3_post_commit_revocation.py::test_post_commit_result_boundary[session]
+- se/tests/integration/test_uar01b3_post_commit_revocation.py::test_post_commit_result_boundary[none]
+- se/tests/integration/test_uar01b3_post_inference_grant.py::test_post_inference_revocation_preserves_usage[response]
+- se/tests/integration/test_uar01b3_post_inference_grant.py::test_post_inference_revocation_preserves_usage[accounting]
+- se/tests/integration/test_uar01b3_descendant_resume_claim.py::test_descendant_resume_generation_and_replay[retry-False]
+- se/tests/integration/test_uar01b3_descendant_resume_claim.py::test_descendant_resume_generation_and_replay[fork-True]
+- se/tests/integration/test_uar01b3_descendant_resume_claim.py::test_descendant_resume_generation_and_replay[aggregate-False]
+- se/tests/integration/test_uar01b3_resume_preack.py::test_owned_resume_preack[success]
+- se/tests/integration/test_uar01b3_resume_preack.py::test_owned_resume_preack[cancel_preack]
+- se/tests/integration/test_uar01b3_resume_preack.py::test_resume_preack_rejects_pending_tools_before_consumption
+- se/tests/integration/test_uar01b3_resume_preack.py::test_resume_runner_claim_requires_exact_consumed_receipt
+- se/tests/integration/test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[retry]
+- se/tests/integration/test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[fork]
+- se/tests/integration/test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[aggregate]
+- se/tests/integration/test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[delegated-fork]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_real_loop[retry-False]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_real_loop[fork-True]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_real_loop[aggregate-False]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_controls[cancel]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_controls[lost]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_controls[duplicate]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_controls[failure]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_handoff_rejects_wrong_scope_revision_and_pending_dispatch
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_tool_dispatch_hold
+- se/tests/integration/test_uar01b3_renewable_resume_claim.py::test_task_budget_waiting_resume_claim_atomic_and_replay
+- se/tests/integration/test_uar01b3_renewable_resume_claim.py::test_task_budget_waiting_resume_claim_rollback
+- se/tests/integration/test_uar01b3_renewable_resume_claim.py::test_task_budget_waiting_resume_claim_competing_claims
+- se/tests/integration/test_uar01b3_renewable_resume_claim.py::test_task_budget_waiting_resume_claim_requires_explicit_authority
+- se/tests/integration/test_uar01b3_descendant_waiting.py::test_descendant_waiting[retry]
+
+48/194 PASS, 146 NOT_RUN at this evidence cut. Separate PG/TCP 70/70 and transport 61/61. B3 PARTIAL; B4 HOLD; ENFORCED OFF.
