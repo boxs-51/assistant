@@ -202,6 +202,22 @@ async def parse_and_validate_request(request: Request) -> GatewayChatRequest:
         raise HTTPException(status_code=400, detail="Malformed JSON.")
 
 
+class _DurableReplayResponse(JSONResponse):
+    """Reprove cached HTTP results before sending response headers."""
+    def __init__(self, *, revalidate, **kwargs):
+        super().__init__(**kwargs)
+        self._revalidate = revalidate
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await self._revalidate()
+        except HTTPException as exc:
+            await JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})(
+                scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 def _durable_replay_sse(prior, revalidate):
     """Semantic replay via SSE; no Agent/Tool or provider re-execution.
 
@@ -232,7 +248,6 @@ def _durable_replay_sse(prior, revalidate):
                 }],
             }
             yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
-            yield "data: [DONE]\n\n"
         elif prior.status_code == 202:
             yield f"data: {json.dumps(prior.body, ensure_ascii=False)}\n\n"
         else:
@@ -241,6 +256,12 @@ def _durable_replay_sse(prior, revalidate):
                 + json.dumps(prior.body["detail"], ensure_ascii=False)
                 + "\n\n"
             )
+        if prior.status_code != 202:
+            try:
+                await revalidate()
+            except HTTPException as exc:
+                yield f"data: {json.dumps(exc.detail)}\n\n"
+                return
             yield "data: [DONE]\n\n"
 
     return StreamingResponse(
@@ -324,6 +345,15 @@ async def _durable_http_idempotency_preflight(
             detail={"error_code": failure.error_code},
         ) from None
     if prior is not None:
+        async def revalidate():
+            current = await _read_durable_delivery(
+                container, identity,
+                {"key_digest": key_hash, "intent_digest": intent_hash},
+            )
+            if current != prior:
+                raise HTTPException(status_code=403, detail={
+                    "error_code": "CURRENT_GRANT_REVOKED",
+                })
         if (
             chat_request.config is not None
             and chat_request.config.stream
@@ -335,15 +365,6 @@ async def _durable_http_idempotency_preflight(
                 )
             )
         ):
-            async def revalidate():
-                current = await _read_durable_delivery(
-                    container, identity,
-                    {"key_digest": key_hash, "intent_digest": intent_hash},
-                )
-                if current != prior:
-                    raise HTTPException(status_code=403, detail={
-                        "error_code": "CURRENT_GRANT_REVOKED",
-                    })
             return _durable_replay_sse(prior, revalidate), None
         if prior.status_code == 200:
             # The identical object already sent by the committed outbox.
@@ -359,7 +380,8 @@ async def _durable_http_idempotency_preflight(
             response_content = {"detail": prior.body["detail"]}
         else:
             response_content = prior.body
-        return JSONResponse(
+        return _DurableReplayResponse(
+            revalidate=revalidate,
             status_code=prior.status_code,
             content=response_content,
             headers=(

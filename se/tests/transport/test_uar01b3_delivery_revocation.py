@@ -226,12 +226,12 @@ async def test_replay_sse_rechecks_grant_before_first_body(revoke, outcome):
         await engine.dispose()
 
 
-async def assert_replay_sse_boundary(sessions, grant, revoke_grant, outcome):
+async def assert_replay_sse_boundary(sessions, grant, revoke_grant, outcome, *, boundary="start", monkeypatch=None):
     """Shared real preflight/TCP oracle, synthetic or physical SQL grant."""
     factory = lambda: _Uow(sessions)
     payload = {"model": "synthetic-model", "agent_enabled": True,
                "messages": [{"role": "user", "content": "synthetic input"}],
-               "config": {"stream": True}}
+               "config": {"stream": boundary != "http_before_send"}}
     key = "synthetic-replay-key-0001"
     bus = _DeliveryBus(CanonicalMessageService(factory, grant_epoch_authority=grant),
                        grant, False, False, outcome,
@@ -254,34 +254,69 @@ async def assert_replay_sse_boundary(sessions, grant, revoke_grant, outcome):
                               (chat_router.get_container, container)]:
         app.dependency_overrides[dependency] = override(value)
     seen_start = []
-    async def boundary(scope, receive, send):
+    sent_first = False
+    if boundary == "http_before_send" and revoke_grant is not None:
+        original = chat_router._durable_http_idempotency_preflight
+        async def preflight(*args, **kwargs):
+            cached, witness = await original(*args, **kwargs)
+            assert cached is not None and witness is None
+            await revoke_grant()
+            return cached, witness
+        monkeypatch.setattr(chat_router, "_durable_http_idempotency_preflight", preflight)
+    async def intercept_app(scope, receive, send):
         async def intercept(message):
+            nonlocal sent_first
             if message["type"] == "http.response.start":
                 seen_start.append(message["status"])
-                if revoke_grant is not None:
+                if boundary == "start" and revoke_grant is not None:
                     await revoke_grant()
             await send(message)
+            if (boundary == "after_frame" and not sent_first
+                    and message["type"] == "http.response.body" and message.get("body")):
+                sent_first = True
+                if revoke_grant is not None:
+                    await revoke_grant()
         await app(scope, receive, intercept)
     server = server_task = None
     try:
         await bus.dispatch(BaseEvent(event_name="transport.event.request_received",
                                       session_id="replay-session", turn_id="replay-turn", payload={}))
-        server, server_task, port = await _start_gateway(boundary)
+        server, server_task, port = await _start_gateway(intercept_app)
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}",
                                      trust_env=False, timeout=20) as client:
             response = await client.post("/v1/chat/completions", json=payload,
                                          headers={"Idempotency-Key": key})
-        assert seen_start == [200] and response.status_code == 200
+        status = (403 if revoke_grant is not None else {"completed":200,"waiting":202,"failed":409}[outcome]) if boundary == "http_before_send" else 200
+        assert seen_start == [status] and response.status_code == status
         assert not bus.tasks, "Replay must not dispatch execution"
         expected = {"completed": CONTENT, "waiting": "WAITING_FOR_CONNECTION",
                     "failed": FAILURE}[outcome]
         if revoke_grant is not None:
-            assert expected not in response.text
+            assert (expected in response.text) == (boundary == "after_frame")
             assert "CURRENT_GRANT_REVOKED" in response.text
             assert "data: [DONE]" not in response.text
         else:
             assert expected in response.text
-            assert ("data: [DONE]" in response.text) == (outcome != "waiting")
+            assert ("data: [DONE]" in response.text) == (boundary != "http_before_send" and outcome != "waiting")
     finally:
         if server is not None:
             await _stop_gateway(server, server_task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary,outcome", [
+    ("http_before_send","completed"), ("http_before_send","waiting"),
+    ("http_before_send","failed"), ("after_frame","completed"),
+    ("after_frame","failed"),
+])
+@pytest.mark.parametrize("revoke", [True, False], ids=["revoked", "current"])
+async def test_replay_egress_remaining_boundaries(monkeypatch, boundary, outcome, revoke):
+    engine, sessions = await _database()
+    grant = _Grant()
+    async def revoke_grant():
+        grant.epoch += 1
+    try:
+        await assert_replay_sse_boundary(sessions, grant, revoke_grant if revoke else None,
+            outcome, boundary=boundary, monkeypatch=monkeypatch)
+    finally:
+        await engine.dispose()

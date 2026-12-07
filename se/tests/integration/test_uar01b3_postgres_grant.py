@@ -391,3 +391,29 @@ async def test_pg_root_admission_grant_epoch_aba(pg_grant_graph, change):
             conn = await db.connection()
             await conn.run_sync(table.drop)
             await db.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary,outcome", [
+    ("http_before_send","completed"), ("http_before_send","waiting"),
+    ("http_before_send","failed"), ("after_frame","completed"),
+    ("after_frame","failed"),
+])
+@pytest.mark.parametrize("revoke", [True, False], ids=["revoked", "current"])
+async def test_pg_tcp_replay_remaining_boundaries(pg_chat_grant_graph, monkeypatch, boundary, outcome, revoke):
+    from se.tests.transport.test_uar01b3_delivery_revocation import (
+        OWNER, ORG, assert_replay_sse_boundary,
+    )
+    sessions = pg_chat_grant_graph
+    await _seed(sessions, owner=OWNER, organization=ORG)
+    authority = _authority("agent-coordinator")
+    async def revoke_grant():
+        async with sessions() as db:
+            await _revoke(db)
+            await db.commit()
+        async with sessions() as db:
+            epoch = (await db.execute(select(Member.auth_grant_epoch).where(
+                Member.user_id == OWNER, Member.organization_id == ORG))).scalar_one()
+            assert epoch == 3
+    await assert_replay_sse_boundary(sessions, authority, revoke_grant if revoke else None,
+        outcome, boundary=boundary, monkeypatch=monkeypatch)
