@@ -49,24 +49,24 @@ async def test_pg_post_commit_result_grant(pg_grant_graph, revocation):
     sessions, _, store = pg_grant_graph
     await _post_commit((sessions, service_for(store), store), revocation)
 
-async def _seed(sessions, *, owner="pg-owner", existing_user=False):
+async def _seed(sessions, *, owner="pg-owner", existing_user=False, organization="pg-org"):
     async with sessions() as db:
         if not existing_user:
             await db.execute(insert(User), dict(id=owner, email="pg@qa.invalid", password_hash="disabled"))
-        await db.execute(insert(Organization), dict(id="pg-org", owner_id=owner, name="QA"))
-        await db.execute(insert(Member), dict(user_id=owner, organization_id="pg-org"))
-        await db.execute(insert(Role), dict(id="pg-role", name="QA role", organization_id="pg-org"))
+        await db.execute(insert(Organization), dict(id=organization, owner_id=owner, name="QA"))
+        await db.execute(insert(Member), dict(user_id=owner, organization_id=organization))
+        await db.execute(insert(Role), dict(id="pg-role", name="QA role", organization_id=organization))
         await db.execute(insert(Permission), dict(id="pg-permission", name="agent:qa"))
         await db.execute(insert(member_role_association), dict(member_user_id=owner,
-            member_organization_id="pg-org", role_id="pg-role"))
+            member_organization_id=organization, role_id="pg-role"))
         await db.execute(insert(role_permission_association), dict(role_id="pg-role", permission_id="pg-permission"))
         await db.commit()
 
-def _authority():
-    definition = SimpleNamespace(capability_id="qa-agent", require_auth=True,
+def _authority(agent_id="qa-agent"):
+    definition = SimpleNamespace(capability_id=agent_id, require_auth=True,
         required_scopes=[], metadata={"required_permissions": ["agent:qa"]})
     return ChatGrantEpochAuthority(catalog=SimpleNamespace(
-        contains_definition=lambda name: name == "qa-agent",
+        contains_definition=lambda name: name == agent_id,
         get_definition=lambda name: definition))
 
 async def _lock(authority, uow):
@@ -199,3 +199,49 @@ async def test_pg_task_chat_owner_lock_upgrade(pg_grant_graph):
             if not pending.done():
                 pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
+
+
+CHAT_TABLES = ("projects", "sessions", "messages", "chat_request_idempotency",
+               "chat_turn_receipts", "chat_turn_outputs", "chat_turn_outbox")
+
+
+@pytest_asyncio.fixture
+async def pg_chat_grant_graph(pg_grant_graph):
+    sessions, _, _ = pg_grant_graph
+    tables = [Base.metadata.tables[name] for name in CHAT_TABLES]
+    allowed = set(CHAT_TABLES) | set(AUTH_TABLES)
+    assert all(t.schema is None and all(fk.column.table.name in allowed
+               for fk in t.foreign_keys) for t in tables)
+    async with sessions() as db:
+        assert db.get_bind().dialect.name == "postgresql"
+        conn = await db.connection()
+        await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=tables))
+        await db.commit()
+    try:
+        yield sessions
+    finally:
+        async with sessions() as db:
+            conn = await db.connection()
+            await conn.run_sync(lambda c: Base.metadata.drop_all(c, tables=tables))
+            await db.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "waiting", "failed"])
+@pytest.mark.parametrize("revoke", [True, False], ids=["revoked", "current"])
+async def test_pg_tcp_replay_grant_boundary(pg_chat_grant_graph, outcome, revoke):
+    from se.tests.transport.test_uar01b3_delivery_revocation import (
+        OWNER, ORG, assert_replay_sse_boundary,
+    )
+    sessions = pg_chat_grant_graph
+    await _seed(sessions, owner=OWNER, organization=ORG)
+    authority = _authority("agent-coordinator")
+    async def revoke_grant():
+        async with sessions() as db:
+            await _revoke(db)
+            await db.commit()
+        async with sessions() as db:
+            epoch = (await db.execute(select(Member.auth_grant_epoch).where(
+                Member.user_id == OWNER, Member.organization_id == ORG))).scalar_one()
+            assert epoch == 3
+    await assert_replay_sse_boundary(sessions, authority, revoke_grant if revoke else None, outcome)

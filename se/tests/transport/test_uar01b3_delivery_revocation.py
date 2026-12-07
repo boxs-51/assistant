@@ -193,9 +193,18 @@ async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke
 @pytest.mark.parametrize("outcome", ["completed", "waiting", "failed"])
 @pytest.mark.parametrize("revoke", [True, False], ids=["revoked", "current"])
 async def test_replay_sse_rechecks_grant_before_first_body(revoke, outcome):
-    """Real preflight + TCP, with revocation at ASGI response-start boundary."""
     engine, sessions = await _database()
     grant = _Grant()
+    async def revoke_grant():
+        grant.epoch += 1
+    try:
+        await assert_replay_sse_boundary(sessions, grant, revoke_grant if revoke else None, outcome)
+    finally:
+        await engine.dispose()
+
+
+async def assert_replay_sse_boundary(sessions, grant, revoke_grant, outcome):
+    """Shared real preflight/TCP oracle, synthetic or physical SQL grant."""
     factory = lambda: _Uow(sessions)
     payload = {"model": "synthetic-model", "agent_enabled": True,
                "messages": [{"role": "user", "content": "synthetic input"}],
@@ -226,8 +235,8 @@ async def test_replay_sse_rechecks_grant_before_first_body(revoke, outcome):
         async def intercept(message):
             if message["type"] == "http.response.start":
                 seen_start.append(message["status"])
-                if revoke:
-                    grant.epoch += 1
+                if revoke_grant is not None:
+                    await revoke_grant()
             await send(message)
         await app(scope, receive, intercept)
     server = server_task = None
@@ -243,7 +252,7 @@ async def test_replay_sse_rechecks_grant_before_first_body(revoke, outcome):
         assert not bus.tasks, "Replay must not dispatch execution"
         expected = {"completed": CONTENT, "waiting": "WAITING_FOR_CONNECTION",
                     "failed": FAILURE}[outcome]
-        if revoke:
+        if revoke_grant is not None:
             assert expected not in response.text
             assert "CURRENT_GRANT_REVOKED" in response.text
             assert "data: [DONE]" not in response.text
@@ -253,4 +262,3 @@ async def test_replay_sse_rechecks_grant_before_first_body(revoke, outcome):
     finally:
         if server is not None:
             await _stop_gateway(server, server_task)
-        await engine.dispose()
