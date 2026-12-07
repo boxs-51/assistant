@@ -868,3 +868,15 @@ Starting HEAD 6e6cb803, clean tree; diff from 0167ddc2 contains documentation on
 | test_uar01b3_root_runtime.py::test_root_runtime_rollback_and_retry; test_uar01b3_projection_fence.py::test_legacy_writer_compatibility | 2 | 0 | 14.27s |
 
 Both runs emitted only the existing anyio assertion rewrite warning; no timeout or truncation. Three distinct additional cases, not in prior six. SQLite 9/194 PASS, 185 NOT_RUN; PG 24/73 and transport 63/63 unchanged. Historical 24128acf baseline retained separately. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## Frozen 0167ddc2 continuation from 2761baae
+Starting HEAD 2761baae, clean tree; only documentation differs from 0167ddc2. Four completed serial foreground SQLite runs with existing venv and SqlAlchemyUnitOfWork bootstrap; no application or test changes. All selectors below are relative to se/tests/integration.
+
+| Selector(s) | PASS | Exit | Pytest time |
+| --- | ---: | ---: | --- |
+| test_uar01b3_renewable_task_finish.py::test_task_budget_finish_releases_once; test_uar01b3_renewable_task_finish.py::test_task_budget_waiting_release_and_replay | 5 | 0 | 21.10s |
+| test_uar01b3_renewable_task_finish.py::test_task_budget_waiting_rollback_after_stage; test_uar01b3_heartbeat_drain.py (whole file) | 3 | 0 | 30.42s |
+| test_uar01b3_renewable_resume_claim.py::test_task_budget_waiting_resume_claim_atomic_and_replay; test_uar01b3_renewable_resume_claim.py::test_task_budget_waiting_resume_claim_rollback | 2 | 0 | 12.68s |
+| test_uar01b3_descendant_waiting.py (whole file) | 4 | 0 | 44.56s |
+
+14 additional distinct PASS, no overlap with previous nine. Each run exit 0, complete output, no timeout; one existing anyio rewrite warning per run. Current SQLite 23/194 PASS, 171 NOT_RUN. PG 24/73 and transport 63/63 unchanged; PG not rerun this session. Historical baselines retained separately. No background jobs started. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.

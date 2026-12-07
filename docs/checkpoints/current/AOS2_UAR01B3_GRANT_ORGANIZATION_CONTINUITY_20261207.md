@@ -18,3 +18,6 @@ Historical 24128acf SQLite 194/194, PG/TCP 70/70, transport 61/61 retained separ
 
 ## Frozen 0167ddc2 regression continuation
 Three additional isolated SQLite cases passed in two foreground runs (1 passed in 12.65s; 2 passed in 14.27s; both exit 0). Root completion, rollback/retry and legacy writer compatibility. Exact selectors and evidence in regression matrix. Current SQLite 9/194, 185 NOT_RUN; no source changes. PG 24/73, transport 63/63 unchanged. No pending job started in this continuation.
+
+## Frozen 0167ddc2 continuation from 2761baae
+14 additional SQLite functional cases PASS in four foreground runs (5/3/2/4, all exit 0), covering Task finish/release, WAITING rollback/replay, heartbeat drain, ResumeClaim lifecycle and descendant WAITING. Exact selectors and durations in regression matrix. SQLite 23/194 PASS, 171 NOT_RUN; PG 24/73 and transport 63/63 unchanged. No production/test changes or pending jobs. B3 PARTIAL, B4 HOLD, ENFORCED OFF.
