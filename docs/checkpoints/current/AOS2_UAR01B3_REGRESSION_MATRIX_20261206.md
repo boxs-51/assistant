@@ -1020,3 +1020,36 @@ Clean starting HEAD, existing venv and canonical SqlAlchemyUnitOfWork bootstrap,
 Exact coverage: all nodes in test_uar01b3_task_projection.py (3), test_uar01b3_task_projection_controls.py (5), test_uar01b3_admission_publication_mode.py (6), test_uar01b3_preclaim_publication.py (2), test_uar01b3_publication_payload.py (2), relative to se/tests/integration. No overlap with previous evidence; Task Projection Root previously PASS and not rerun. Setup 9.27-27.78s; call 1.07-3.03s. No timeout, behavioral RED or source/test edits. Prior Compensation Claim tool safety blocker retained without retry. Broader B3 remains partial.
 
 18 distinct additional PASS. SQLite 138/194 PASS, 56 without confirmed verdict; PG 24/73 and transport 63/63 unchanged. No PG run or background job. Historical baselines preserved. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD. Next: remaining historical manifest groups subject to tool authorization.
+
+## Frozen 0167ddc2 continuation from 75fcc416
+Clean starting HEAD; existing venv, canonical SqlAlchemyUnitOfWork bootstrap, isolated SQLite. Historical manifest reconciled: 194 unique nodes, 43 files, 138 previously confirmed PASS across 30 files, 56 remaining across 13 files. Compensation Claim (3) retained as tool safety blocker, no retry. All other remaining 53 nodes completed in 20 foreground serial batches of 2-3 cases, subprocess limits 65-75s, each exit 0 with full summary and existing anyio rewrite warning.
+
+| Group / batch | PASS | Pytest seconds |
+| --- | ---: | ---: |
+| Descendant Resume Controls + WAITING Rollback | 3 | 38.86 |
+| Historical WAITING Mode | 2 | 24.53 |
+| Awaited Preparation | 3 | 36.42 |
+| Direct Preparation first 3 | 3 | 37.10 |
+| Direct Preparation last + Local first 2 | 3 | 36.40 |
+| Local Preparation last 3 | 3 | 35.19 |
+| Inference Accounting Fence | 3 | 35.72 |
+| Marked Retry Chain | 2 | 23.36 |
+| Marked Source first 3 | 3 | 33.98 |
+| Marked Source last 2 | 2 | 21.76 |
+| Raw Authority first 3 | 3 | 6.66 |
+| Raw Authority next 3 | 3 | 8.61 |
+| Raw Authority next 3 | 3 | 6.32 |
+| Raw Authority last 2 | 2 | 12.65 |
+| Raw Publication first 2 | 2 | 26.21 |
+| Raw Publication next 2 | 2 | 25.22 |
+| Raw Publication last 3 | 3 | 44.83 |
+| Raw R6 Authority first 3 | 3 | 31.84 |
+| Raw R6 Authority next 3 | 3 | 33.42 |
+| Raw R6 Authority last 2 | 2 | 30.84 |
+
+All 12 previously unverified non-blocked files now fully PASS. No behavioral RED, timeout or application/test edits. SQLite 191/194 PASS, remaining 3 without confirmed verdict (BLOCKED, not FAIL or SKIP):
+- se/tests/integration/test_uar01b3_compensation_claim.py::test_compensation_claim_cannot_authorize_execution[grant]
+- se/tests/integration/test_uar01b3_compensation_claim.py::test_compensation_claim_cannot_authorize_execution[accounting]
+- se/tests/integration/test_uar01b3_compensation_claim.py::test_resume_prestart_compensation_releases_capacity
+
+PG 24/73 (49 outstanding), transport 63/63 unchanged. Historical baselines preserved. No new PG run or background job. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD. Next: authorized remaining PG regression and owner review of outstanding blocked SQLite evidence; no retry of blocked invocation.
