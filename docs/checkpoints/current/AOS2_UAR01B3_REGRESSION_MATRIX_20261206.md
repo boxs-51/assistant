@@ -880,3 +880,13 @@ Starting HEAD 2761baae, clean tree; only documentation differs from 0167ddc2. Fo
 | test_uar01b3_descendant_waiting.py (whole file) | 4 | 0 | 44.56s |
 
 14 additional distinct PASS, no overlap with previous nine. Each run exit 0, complete output, no timeout; one existing anyio rewrite warning per run. Current SQLite 23/194 PASS, 171 NOT_RUN. PG 24/73 and transport 63/63 unchanged; PG not rerun this session. Historical baselines retained separately. No background jobs started. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## Frozen 0167ddc2 continuation from 877e9b6d
+Starting HEAD 877e9b6d, clean tree; documentation-only diff from frozen source. Existing venv and canonical SqlAlchemyUnitOfWork bootstrap; serial isolated SQLite, no source/test changes. Confirmed run: 3 passed, 1 existing anyio rewrite warning in 23.82s, exit 0, complete output.
+- se/tests/integration/test_uar01b3_renewable_task_finish.py::test_task_budget_waiting_expiry_after_stage
+- se/tests/integration/test_uar01b3_renewable_resume_claim.py::test_task_budget_waiting_resume_claim_competing_claims
+- se/tests/integration/test_uar01b3_task_projection_root.py (whole file, one case)
+
+Subsequent test_uar01b3_lineage_activation.py whole-file run exceeded the subprocess limit (105s; three progress dots, no final pytest summary; wrapper exit 1). Separate test_uar01b3_renewable_task_budget.py::test_task_budget_competing_root_admission_one_winner exceeded subprocess limit (50s; no pytest output; wrapper exit 1). Neither run has a confirmed verdict; do not count progress dots or classify as behavioral RED. Both subprocess.run calls returned TimeoutExpired; no background job launched. Next: use individual bounded selectors and inspect test execution/fixture timing if timeout recurs, preserve frozen source.
+
+3 additional distinct PASS; current SQLite 26/194 PASS, 168 without confirmed verdict (including timeout groups). PG 24/73 and transport 63/63 unchanged; historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.

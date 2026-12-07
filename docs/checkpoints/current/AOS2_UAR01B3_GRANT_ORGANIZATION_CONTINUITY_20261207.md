@@ -21,3 +21,6 @@ Three additional isolated SQLite cases passed in two foreground runs (1 passed i
 
 ## Frozen 0167ddc2 continuation from 2761baae
 14 additional SQLite functional cases PASS in four foreground runs (5/3/2/4, all exit 0), covering Task finish/release, WAITING rollback/replay, heartbeat drain, ResumeClaim lifecycle and descendant WAITING. Exact selectors and durations in regression matrix. SQLite 23/194 PASS, 171 NOT_RUN; PG 24/73 and transport 63/63 unchanged. No production/test changes or pending jobs. B3 PARTIAL, B4 HOLD, ENFORCED OFF.
+
+## Frozen 0167ddc2 continuation from 877e9b6d
+3 additional SQLite functional cases PASS (23.82s, exit 0). Two subsequent subprocess timeouts (105s lineage group; 50s competing root admission); no final verdict or established behavioral RED, no PASS credit. Current SQLite 26/194, 168 without confirmed verdict. PG 24/73 and transport 63/63 unchanged. Exact selectors and timeout evidence in matrix. Frozen source preserved; B3 PARTIAL, B4 HOLD, ENFORCED OFF.
