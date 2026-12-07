@@ -966,3 +966,19 @@ Starting HEAD d23d2a7c, clean tree; only five documentation files differ from fr
 Eighteen distinct additional confirmed PASS; Owned Runtime Handoff 9/9 (including Tool Dispatch HOLD control), Pre-start Handoff 5/5, Single-use Runner 4/4. Each completed batch emitted one existing anyio assertion rewrite warning. Measured setup 9.22-15.20s, call 1.46-3.68s per case. An additional Compensation Claim invocation was blocked by the tool safety check, no test result and no retry through alternative mechanisms. No source/test edits. Remaining groups are unverified until independently completed.
 
 Current SQLite 78/194 PASS, 116 without confirmed verdict; PostgreSQL 24/73 (49 outstanding) and transport 63/63 unchanged. No new PG run or background job. Historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## Frozen 0167ddc2 bounded serial continuation from 5c39e598
+Starting HEAD 5c39e598, clean tree; only five documentation files differ from frozen source. Existing project venv, canonical SqlAlchemyUnitOfWork bootstrap, isolated SQLite, verbose pytest with durations. Six foreground serial subprocesses, 2-3 cases per batch, limits 75/75/75/65/65/65s. All six completed exit 0, no timeout or behavioral RED.
+
+| Selector(s), relative to se/tests/integration | PASS | Exit | Pytest time |
+| --- | ---: | ---: | --- |
+| test_uar01b3_exact_context_seed.py::test_descendant_seed_cannot_drift_after_activation[fork], [retry], [aggregate] | 3 | 0 | 34.61s |
+| test_uar01b3_exact_context_seed.py::test_resume_seed_cannot_mint_usage_or_mutate_input; test_root_seed_cannot_drift_after_admission; test_runner_seed_cannot_extend_active_deadline (same file) | 3 | 0 | 33.16s |
+| test_uar01b3_immutable_seed.py::test_projection_and_context_cannot_rewrite_seed[retry], [aggregate]; test_seed_receipt_is_reserved (same file) | 3 | 0 | 33.01s |
+| test_uar01b3_immutable_seed.py::test_resume_receipt_rotates_with_generation; test_root_receipt_rejects_rewritten_metadata (same file) | 2 | 0 | 23.44s |
+| test_uar01b3_released_resume_reproof.py (both collected WAITING and COMPLETED cases) | 2 | 0 | 24.12s |
+| test_uar01b3_resume_receipt_binding.py (both collected staged rollback and committed receipt cases) | 2 | 0 | 22.38s |
+
+Fifteen distinct additional confirmed PASS; Exact Context Seed 6/6, Immutable Seed 5/5, Released Resume Reproof 2/2, Resume Receipt Binding 2/2. Each batch emitted one existing anyio assertion rewrite warning. Setup 8.82-9.83s, call 1.12-3.03s per case. Prior Compensation Claim tool safety blocker remains unresolved; no retry. Persistence Authority broader group remains partial; remaining manifest cases require completed evidence. Next: remaining runner identity and persistence regression cases, subject to tool authorization. No source/test edits.
+
+Current SQLite 93/194 PASS, 101 without confirmed verdict; PostgreSQL 24/73 (49 outstanding) and transport 63/63 unchanged. No new PG run or background job. Historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
