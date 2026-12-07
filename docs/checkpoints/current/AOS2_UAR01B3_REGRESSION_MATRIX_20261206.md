@@ -849,3 +849,12 @@ Additional exact current-source PASS selectors:
 - se/tests/integration/test_uar01b3_task_projection_root.py::test_task_root_projection_and_remote_promotion
 
 Final SQLite: 194/194 PASS, 43 files, 65 batches, 0 FAIL/SKIP/NOT_RUN; anyio assert-rewrite warning only. Separate PG/TCP 70/70, transport 61/61 and corrected R7 oracle 1/1 retained. B3 enumerated regression gate PASS; broader B3 acceptance PARTIAL pending residual scope review (cross-organization identity continuity not independently certified; historical Alembic-head assertion outside matrix). B4 HOLD, ENFORCED OFF, RELEASE HOLD. No activation, source changes, push, merge or deployment.
+
+## Superseding production 0167ddc2 (2026-12-07)
+Grant organization continuity: 3 PG behavioral RED to GREEN; 24/73 scoped PG PASS. Full PG attempt timed out; no additional verdict. Transport 63/63 (48 delivery/revocation + 15 Agent Chat Foundation). Historical 24128acf 194/194 SQLite, 70/70 PG/TCP, 61/61 transport retained separately. See AOS2_UAR01B3_GRANT_ORGANIZATION_CONTINUITY_20261207.md.
+Current SQLite receipt e5794f43f9b6473c5e93f08588ad20db, exit 0:
+- se/tests/integration/test_uar01b3_descendant_resume_claim.py (all 3 collected cases).
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_atomic_lease_admission_and_replay
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_atomic_admission_rollback
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_renewable_lease_scope_and_no_raw_finish
+6/194 PASS, 188 NOT_RUN. B3 PARTIAL; B4 HOLD; ENFORCED OFF.

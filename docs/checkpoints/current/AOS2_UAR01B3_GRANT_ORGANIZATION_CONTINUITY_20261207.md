@@ -9,3 +9,9 @@ Base b82a490c; prior frozen production 24128acf; development only. B3 PARTIAL; B
 
 ## Regression and next
 Historical 24128acf SQLite 194/194, PG/TCP 70/70, transport 61/61 retained separately. New source scoped PG 24/73 PASS, 49 NOT_RUN; new-source SQLite and transport rerun pending. Freeze exact source and complete regression; no activation, no B4 tool dispatch, no live DB/provider, no push/merge/deploy.
+
+## Frozen 0167ddc2 regression receipt
+- Job e5794f43f9b6473c5e93f08588ad20db exited 0, complete. Transport 63/63 (48 delivery/revocation + 15 Agent Chat Foundation), 71.30s; SQLite descendant ResumeClaim 3/3, 59.12s; root admission/replay, rollback, scope/no raw finish 3/3, 25.69s. Anyio rewrite warning only. SQLite 6/194 PASS, 188 NOT_RUN. Transport set not asserted identical to historical 61.
+- Full PG job 923651cdc4dde2c44f869d83e681bb2f hit pytest timeout (225s), no complete verdict. Fast stop timed out, exit 98. Independent late pg_ctl status 3 and port 55432 free; owned ephemeral data removed. No active test cluster or pending job. Scoped 24/73 remains confirmed, 49 without current-source verdict. Split remaining PG cases into serial bounded groups without concurrent SQLite load. No behavioral RED established by timeout.
+- Read-only Alembic graph: single head 33e_personal_memory_state, 49 revisions, historical 32h present in ancestry. No migration/config diff. Historical assertion outside B3 behavioral matrix.
+- Freeze 0167ddc2; finish PG and SQLite matrix. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
