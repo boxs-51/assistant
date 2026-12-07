@@ -274,3 +274,55 @@ Additional exact PASS selectors:
 
 18 new PASS; cumulative 48/194 PASS, 146 NOT_RUN/unverified, no behavioral failure or skip in completed batches. Remaining manifest is collection minus all 48 exact PASS selectors in frozen ba1c0f27 sections. No source/test changes. Historical evidence and transport/PG scope preserved. B3 PARTIAL; B4 HOLD; ENFORCED OFF.
 Serial receipt SHA256: 81206adf4de74f3e8ec0207c87e75879e8bc8253339703ab735f12d46c928279
+
+## ba1c0f27 continuation from f213bca6 (2026-12-07)
+Serial collection exit 0: 194 nodes, exactly 48 excluded and 146 remaining; both PG-only files excluded. Host free RAM 3655 MB / 8045 MB at start. Serial job 333c1dbd30be513b75d8c71614360a87 exited 0, output complete, all ten bounded batches exited 0; no timeout or canceled batch.
+
+| Batch | PASS | Exit | Pytest summary |
+| --- | ---: | ---: | --- |
+| 1 | 3 | 0 | 3 passed, 1 warning in 34.31s |
+| 2 | 3 | 0 | 3 passed, 1 warning in 31.70s |
+| 3 | 3 | 0 | 3 passed, 1 warning in 32.17s |
+| 4 | 3 | 0 | 3 passed, 1 warning in 34.47s |
+| 5 | 3 | 0 | 3 passed, 1 warning in 34.81s |
+| 6 | 3 | 0 | 3 passed, 1 warning in 36.07s |
+| 7 | 3 | 0 | 3 passed, 1 warning in 33.12s |
+| 8 | 3 | 0 | 3 passed, 1 warning in 33.44s |
+| 9 | 3 | 0 | 3 passed, 1 warning in 37.95s |
+| 10 | 3 | 0 | 3 passed, 1 warning in 34.56s |
+
+Additional exact PASS selectors:
+
+- se/tests/integration/test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[fork]
+- se/tests/integration/test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[aggregate]
+- se/tests/integration/test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[delegated-fork]
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[owner]
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[session]
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[after_claim]
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[before_inference]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[revoked]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[member_removed]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[admission_disabled]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[scoped]
+- se/tests/integration/test_uar01b3_local_preparation.py::test_private_resume_method_requires_local_owner[prepare]
+- se/tests/integration/test_uar01b3_local_preparation.py::test_private_resume_method_requires_local_owner[recover]
+- se/tests/integration/test_uar01b3_local_preparation.py::test_private_resume_method_requires_local_owner[activate]
+- se/tests/integration/test_uar01b3_local_preparation.py::test_post_claim_seed_drift_cannot_start_loop
+- se/tests/integration/test_uar01b3_local_preparation.py::test_ack_callback_cannot_rewrite_runner_seed
+- se/tests/integration/test_uar01b3_marked_retry_chain.py::test_retry_identity_replay_from_marked_root
+- se/tests/integration/test_uar01b3_marked_retry_chain.py::test_retry_from_marked_fork_seed
+- se/tests/integration/test_uar01b3_marked_source.py::test_marked_source_admission[retry]
+- se/tests/integration/test_uar01b3_marked_source.py::test_marked_source_admission[fork]
+- se/tests/integration/test_uar01b3_marked_source.py::test_marked_source_admission[aggregate]
+- se/tests/integration/test_uar01b3_marked_source.py::test_marked_retry_source_denied[missing-release]
+- se/tests/integration/test_uar01b3_marked_source.py::test_marked_retry_source_denied[changed-marker]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_real_loop[retry-False]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_real_loop[fork-True]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_real_loop[aggregate-False]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_controls[cancel]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_controls[lost]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_controls[duplicate]
+- se/tests/integration/test_uar01b3_owned_runtime_handoff.py::test_owned_task_controls[failure]
+
+30 new PASS; cumulative 78/194 PASS, 116 NOT_RUN/unverified, no behavioral failure or skip in completed batches. Remaining manifest is collection minus all 78 exact PASS selectors in frozen ba1c0f27 sections. No source/test changes. Historical evidence and transport/PG scope preserved. B3 PARTIAL; B4 HOLD; ENFORCED OFF.
+Serial receipt SHA256: 1a03e1dc55080bcc52c76c0fafbb3e84e8fd1cea8fd0ff15f6e10a9af738d64f
