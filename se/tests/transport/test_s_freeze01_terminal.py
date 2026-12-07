@@ -27,8 +27,13 @@ async def _request(monkeypatch,events):
     async def preflight(*args):
         return None,{"attempt_id":ATTEMPT}
     monkeypatch.setattr(chat_router,"_durable_http_idempotency_preflight",preflight)
-    async def delivery(*args, terminal=False):
-        assert args[-2:] == ("new", 2) and terminal
+    async def delivery(*args, terminal=False, outcome=None):
+        if outcome == "pending":
+            expected = [payload for name,payload in events if name == "chat.request.pending"][-1]
+            assert args[-2:] == (expected["execution_id"], expected["execution_epoch"])
+            assert not terminal
+            return SimpleNamespace(status_code=202, body={"status":"WAITING_FOR_CONNECTION"})
+        assert args[-2:] == ("new", 2) and terminal and outcome is None
         return SimpleNamespace(body={"response":{"status":"committed"}})
     monkeypatch.setattr(chat_router,"_require_durable_delivery",delivery)
     bus=_Bus(events)

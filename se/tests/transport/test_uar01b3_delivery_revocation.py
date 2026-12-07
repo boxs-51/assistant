@@ -6,7 +6,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from se.src.application.messages import CanonicalMessageService
-from se.src.application.messages.response import committed_response
+from se.src.application.messages.response import committed_response, failed_detail
 from se.src.application.policy.chat_grant_epoch import GrantEpochWitness
 from se.src.domain.schemas.event import BaseEvent
 from se.src.domain.schemas.identity import Identity
@@ -19,6 +19,7 @@ ATTEMPT = "11111111-1111-4111-8111-111111111111"
 OWNER, ORG = "synthetic-owner", "synthetic-org"
 KEY, INTENT = "b"*64, "c"*64
 CONTENT = "synthetic-delivery-result"
+FAILURE = "SYNTHETIC_DELIVERY_FAILURE"
 
 
 class _Grant:
@@ -28,9 +29,11 @@ class _Grant:
 
 
 class _DeliveryBus:
-    def __init__(self, service, grant, stream, revoke):
+    def __init__(self, service, grant, stream, revoke, outcome="completed", *, key=KEY, intent=INTENT):
         self.service, self.grant = service, grant
         self.stream, self.revoke = stream, revoke
+        self.outcome = outcome
+        self.key, self.intent = key, intent
         self.handlers = defaultdict(list)
         self.tasks = []
 
@@ -54,7 +57,7 @@ class _DeliveryBus:
     async def dispatch(self, inbound):
         request = {**input_request(), "session_id": inbound.session_id,
                    "turn_id": inbound.turn_id, "organization_id": ORG,
-                   "idempotency_key_digest": KEY, "client_intent_digest": INTENT,
+                   "idempotency_key_digest": self.key, "client_intent_digest": self.intent,
                    "idempotency_endpoint": "/v1/chat/completions",
                    "require_grant_epoch": True}
         await self.service.persist_request_messages(**request)
@@ -65,6 +68,26 @@ class _DeliveryBus:
         claim = {"attempt_id": ATTEMPT, "execution_id": "exec-delivery",
                  "execution_epoch": epoch}
         await self.send("chat.execution.claimed", inbound, claim)
+        if self.outcome != "completed":
+            failed = self.outcome == "failed"
+            await self.service.persist_execution_terminal(
+                session_id=inbound.session_id, turn_id=inbound.turn_id,
+                owner_user_id=OWNER, execution_id="exec-delivery", execution_epoch=epoch,
+                terminal_state="FAILED" if failed else "WAITING_FOR_CONNECTION",
+                attempt_id=ATTEMPT, failure_code=FAILURE if failed else None,
+                failure_status_code=409 if failed else None)
+            if failed:
+                await self.send("chat.output.failed", inbound,
+                                {**claim, **failed_detail(FAILURE, "exec-delivery"),
+                                 "status_code": 409})
+            else:
+                await self.send("chat.request.pending", inbound,
+                                {**claim, "status": "WAITING_FOR_CONNECTION",
+                                 "session_id": inbound.session_id, "turn_id": inbound.turn_id,
+                                 "retryable": True})
+            if self.revoke:
+                self.grant.epoch += 1
+            return
         message = await self.service.persist_message(
             session_id=inbound.session_id, turn_id=inbound.turn_id,
             role="assistant", content=CONTENT, durable_output=True,
@@ -87,15 +110,16 @@ class _DeliveryBus:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "waiting", "failed"])
 @pytest.mark.parametrize("transport_mode", ["asgi", "tcp"])
 @pytest.mark.parametrize("stream", [False, True], ids=["http", "sse"])
 @pytest.mark.parametrize("revoke", [True, False], ids=["revoked", "current"])
-async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke, transport_mode):
+async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke, transport_mode, outcome):
     engine, sessions = await _database()
     grant = _Grant()
     factory = lambda: _Uow(sessions)
     bus = _DeliveryBus(CanonicalMessageService(factory, grant_epoch_authority=grant),
-                       grant, stream, revoke)
+                       grant, stream, revoke, outcome)
     async def preflight(*args):
         return None, {"attempt_id": ATTEMPT, "key_digest": KEY, "intent_digest": INTENT}
     monkeypatch.setattr(chat_router, "_durable_http_idempotency_preflight", preflight)
@@ -131,16 +155,88 @@ async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke
         await asyncio.gather(*bus.tasks)
         assert "foreign-result" not in response.text
         assert not any(bus.handlers.values())
+        expected = {"completed": CONTENT, "waiting": "WAITING_FOR_CONNECTION",
+                    "failed": FAILURE}[outcome]
         if revoke:
-            assert CONTENT not in response.text
+            assert expected not in response.text
             assert "CURRENT_GRANT_REVOKED" in response.text
             assert response.status_code == (200 if stream else 403)
+            assert "data: [DONE]" not in response.text
         else:
-            assert response.status_code == 200 and CONTENT in response.text
+            assert response.status_code == (200 if stream else {"completed": 200,
+                       "waiting": 202, "failed": 409}[outcome])
+            assert expected in response.text
             if stream:
-                assert "data: [DONE]" in response.text
+                assert ("data: [DONE]" in response.text) == (outcome != "waiting")
     finally:
         if server is not None:
             await _stop_gateway(server, server_task)
         await asyncio.gather(*bus.tasks, return_exceptions=True)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "waiting", "failed"])
+@pytest.mark.parametrize("revoke", [True, False], ids=["revoked", "current"])
+async def test_replay_sse_rechecks_grant_before_first_body(revoke, outcome):
+    """Real preflight + TCP, with revocation at ASGI response-start boundary."""
+    engine, sessions = await _database()
+    grant = _Grant()
+    factory = lambda: _Uow(sessions)
+    payload = {"model": "synthetic-model", "agent_enabled": True,
+               "messages": [{"role": "user", "content": "synthetic input"}],
+               "config": {"stream": True}}
+    key = "synthetic-replay-key-0001"
+    bus = _DeliveryBus(CanonicalMessageService(factory, grant_epoch_authority=grant),
+                       grant, False, False, outcome,
+                       key=chat_router.digest_idempotency_key(key),
+                       intent=chat_router.fingerprint_client_intent(payload))
+    app = FastAPI()
+    app.include_router(chat_router.router)
+    identity = Identity(auth_type="jwt", user_id=OWNER, organization_id=ORG)
+    config = SimpleNamespace(agent=SimpleNamespace(
+        selection_policy=SimpleNamespace(mode="ENFORCED"),
+        durable_turn_writer_enabled=True, post_audit_lifecycle_enabled=True))
+    container = SimpleNamespace(uow_factory=factory, chat_grant_epoch_authority=grant)
+    def override(value):
+        def dependency():
+            return value
+        return dependency
+    for dependency, value in [(chat_router.get_current_identity, identity),
+                              (chat_router.get_event_bus, bus),
+                              (chat_router.get_config, config),
+                              (chat_router.get_container, container)]:
+        app.dependency_overrides[dependency] = override(value)
+    seen_start = []
+    async def boundary(scope, receive, send):
+        async def intercept(message):
+            if message["type"] == "http.response.start":
+                seen_start.append(message["status"])
+                if revoke:
+                    grant.epoch += 1
+            await send(message)
+        await app(scope, receive, intercept)
+    server = server_task = None
+    try:
+        await bus.dispatch(BaseEvent(event_name="transport.event.request_received",
+                                      session_id="replay-session", turn_id="replay-turn", payload={}))
+        server, server_task, port = await _start_gateway(boundary)
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}",
+                                     trust_env=False, timeout=20) as client:
+            response = await client.post("/v1/chat/completions", json=payload,
+                                         headers={"Idempotency-Key": key})
+        assert seen_start == [200] and response.status_code == 200
+        assert not bus.tasks, "Replay must not dispatch execution"
+        expected = {"completed": CONTENT, "waiting": "WAITING_FOR_CONNECTION",
+                    "failed": FAILURE}[outcome]
+        if revoke:
+            assert expected not in response.text
+            assert "CURRENT_GRANT_REVOKED" in response.text
+            assert "data: [DONE]" not in response.text
+        else:
+            assert expected in response.text
+            assert ("data: [DONE]" in response.text) == (outcome != "waiting")
+    finally:
+        if server is not None:
+            await _stop_gateway(server, server_task)
         await engine.dispose()

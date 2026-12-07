@@ -202,7 +202,7 @@ async def parse_and_validate_request(request: Request) -> GatewayChatRequest:
         raise HTTPException(status_code=400, detail="Malformed JSON.")
 
 
-def _durable_replay_sse(prior):
+def _durable_replay_sse(prior, revalidate):
     """Semantic replay via SSE; no Agent/Tool or provider re-execution.
 
     Original chunk timing cannot be reconstructed from canonical Message.
@@ -210,6 +210,11 @@ def _durable_replay_sse(prior):
     frame WITHOUT DONE, or the same sanitized failure frame as live SSE.
     """
     async def frames():
+        try:
+            await revalidate()
+        except HTTPException as exc:
+            yield f"data: {json.dumps(exc.detail)}\n\n"
+            return
         if prior.status_code == 200:
             original = prior.body["response"]
             choice = original["choices"][0]
@@ -330,7 +335,16 @@ async def _durable_http_idempotency_preflight(
                 )
             )
         ):
-            return _durable_replay_sse(prior), None
+            async def revalidate():
+                current = await _read_durable_delivery(
+                    container, identity,
+                    {"key_digest": key_hash, "intent_digest": intent_hash},
+                )
+                if current != prior:
+                    raise HTTPException(status_code=403, detail={
+                        "error_code": "CURRENT_GRANT_REVOKED",
+                    })
+            return _durable_replay_sse(prior, revalidate), None
         if prior.status_code == 200:
             # The identical object already sent by the committed outbox.
             response_content = prior.body["response"]
@@ -360,9 +374,8 @@ async def _durable_http_idempotency_preflight(
     }
 
 
-async def _require_durable_delivery(container, identity, server_idempotency,
-                                    session_id, turn_id, execution_id, execution_epoch,
-                                    *, terminal=False):
+async def _read_durable_delivery(container, identity, server_idempotency,
+                                 *, expected_delivery=None):
     """Reprove current SQL grant at egress, outside producer callbacks."""
     try:
         current = await ChatTurnStatusService(
@@ -372,9 +385,9 @@ async def _require_durable_delivery(container, identity, server_idempotency,
             organization_id=identity.organization_id,
             key_digest=server_idempotency["key_digest"],
             expected_intent_digest=server_idempotency["intent_digest"],
-            expected_delivery=(session_id, turn_id, execution_id, execution_epoch),
+            expected_delivery=expected_delivery,
         )
-        if current is None or current.status_code not in ((200,) if terminal else (200, 202)):
+        if current is None:
             raise MessageSessionAccessDeniedError("Current delivery unavailable.")
         return current
     except (MessageSessionAccessDeniedError, MessageTurnConflictError):
@@ -385,6 +398,24 @@ async def _require_durable_delivery(container, identity, server_idempotency,
         raise HTTPException(status_code=503, detail={
             "error_code": "CHAT_STATUS_UNAVAILABLE",
         }) from None
+
+
+async def _require_durable_delivery(container, identity, server_idempotency,
+                                    session_id, turn_id, execution_id, execution_epoch,
+                                    *, terminal=False, outcome=None):
+    current = await _read_durable_delivery(
+        container, identity, server_idempotency,
+        expected_delivery=(session_id, turn_id, execution_id, execution_epoch),
+    )
+    if outcome == "pending":
+        valid = current.status_code == 202 and current.body.get("status") == "WAITING_FOR_CONNECTION"
+    elif outcome == "failure":
+        valid = current.body.get("status") == "FAILED" and current.status_code >= 400
+    else:
+        valid = current.status_code in ((200,) if terminal else (200, 202))
+    if not valid:
+        raise HTTPException(status_code=403, detail={"error_code": "CURRENT_GRANT_REVOKED"})
+    return current
 
 
 @router.post("/v1/chat/completions")
@@ -583,17 +614,20 @@ async def chat_completions_proxy(
             async def _on_durable_failed(evt: BaseEvent):
                 if _matches_advanced_terminal(evt) or _matches_direct_terminal(evt):
                     await queue.put((
-                        "error",
+                        "durable_error" if durable_http else "error",
                         _transport_failure_payload(
                             evt.payload, default_error="Durable output failed"
                         ),
                         False, time.monotonic(),
+                        *((evt.payload["execution_id"], evt.payload["execution_epoch"]) if durable_http else ()),
                     ))
 
             async def _on_pending(evt: BaseEvent):
                 if _matches_pending(evt):
                     await queue.put((
                         "pending", evt.payload, False, time.monotonic(),
+                        *((evt.payload["execution_id"], evt.payload["execution_epoch"])
+                          if durable_http and accepted_execution_epoch is not None else ()),
                     ))
 
             async def _on_agent_event(evt: BaseEvent):
@@ -747,15 +781,18 @@ async def chat_completions_proxy(
                         yield "data: [DONE]\n\n"
                         break
 
-                    if durable_http and item_kind in {"frame", "done"}:
+                    if durable_http and (item_kind in {"frame", "done", "durable_error"}
+                                         or (item_kind == "pending" and delivery)):
                         if tuple(delivery) != (accepted_execution_id, accepted_execution_epoch):
                             # A newer claim may arrive after the older frame was queued.
                             continue
                         try:
-                            await _require_durable_delivery(
+                            current = await _require_durable_delivery(
                                 container, identity, server_idempotency,
                                 session_id, turn_id, *delivery,
                                 terminal=item_kind == "done",
+                                **({"outcome": "pending" if item_kind == "pending" else "failure"}
+                                   if item_kind in {"pending", "durable_error"} else {}),
                             )
                         except HTTPException as exc:
                             yield f"data: {json.dumps(exc.detail)}\n\n"
@@ -763,6 +800,8 @@ async def chat_completions_proxy(
                         if tuple(delivery) != (accepted_execution_id, accepted_execution_epoch):
                             continue
 
+                    if item_kind == "durable_error":
+                        item = current.body["detail"]
                     if item_kind == "pending":
                         # Status is not a committed completion. Do not emit a
                         # successful SSE [DONE] for the losing attempt.
@@ -777,7 +816,7 @@ async def chat_completions_proxy(
                         )
                         yield "data: [DONE]\n\n"
                         break
-                    if item_kind == "error":
+                    if item_kind in {"error", "durable_error"}:
                         duration = round(time.perf_counter() - start_time, 4)
                         logger.error(
                             "Chat completion stream failed",
@@ -845,10 +884,14 @@ async def chat_completions_proxy(
 
         async def _on_durable_failure_response(evt: BaseEvent):
             if (_matches_advanced_terminal(evt) or _matches_direct_terminal(evt)) and not future.done():
-                future.set_exception(HTTPException(
-                    status_code=evt.payload.get("status_code", 503),
-                    detail=_transport_failure_detail(evt.payload),
-                ))
+                if durable_http:
+                    future.set_result({"_http_status": 503, "_durable_failure": True,
+                                       "response": evt.payload})
+                else:
+                    future.set_exception(HTTPException(
+                        status_code=evt.payload.get("status_code", 503),
+                        detail=_transport_failure_detail(evt.payload),
+                    ))
 
         async def _on_failure(evt: BaseEvent):
             if _matches_raw_failure(evt) and not future.done():
@@ -977,22 +1020,28 @@ async def chat_completions_proxy(
 
             response_body = response_payload.get("response", response_payload)
             http_status = int(response_payload.get("_http_status", 200))
+            if durable_http and (http_status == 200 or accepted_execution_epoch is not None):
+                failure = response_payload.get("_durable_failure") is True
+                witness_payload = response_payload if http_status == 200 else response_body
+                witness = (witness_payload.get("execution_id"), witness_payload.get("execution_epoch"))
+                if witness != (accepted_execution_id, accepted_execution_epoch) or witness[0] is None:
+                    raise HTTPException(status_code=403, detail={"error_code": "CURRENT_GRANT_REVOKED"})
+                current = await _require_durable_delivery(
+                    container, identity, server_idempotency, session_id, turn_id, *witness,
+                    terminal=http_status == 200,
+                    **({"outcome": "failure" if failure else "pending"} if http_status != 200 else {}),
+                )
+                if witness != (accepted_execution_id, accepted_execution_epoch):
+                    raise HTTPException(status_code=403, detail={"error_code": "CURRENT_GRANT_REVOKED"})
+                if failure:
+                    raise HTTPException(status_code=current.status_code, detail=current.body["detail"])
+                if http_status == 200:
+                    return current.body["response"]
             if http_status != 200:
                 return JSONResponse(
                     status_code=http_status, content=response_body,
                     headers={"Retry-After": "2"} if http_status == 202 else {},
                 )
-            if durable_http:
-                witness = (response_payload.get("execution_id"), response_payload.get("execution_epoch"))
-                if witness != (accepted_execution_id, accepted_execution_epoch) or witness[0] is None:
-                    raise HTTPException(status_code=403, detail={"error_code": "CURRENT_GRANT_REVOKED"})
-                current = await _require_durable_delivery(
-                    container, identity, server_idempotency, session_id, turn_id, *witness,
-                    terminal=True,
-                )
-                if witness != (accepted_execution_id, accepted_execution_epoch):
-                    raise HTTPException(status_code=403, detail={"error_code": "CURRENT_GRANT_REVOKED"})
-                return current.body["response"]
             if requires_direct_commit and isinstance(response_body, dict):
                 # Additive DIRECT wire field: lets an API client find the
                 # newly created canonical Session even if it supplied no ID.
