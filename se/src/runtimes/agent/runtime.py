@@ -2433,6 +2433,12 @@ class AgentRuntime:
             raise PermissionError("Owner Agent execution denied.")
         scope = self._root_admission_scope(context)
         scope["owner_user_id"] = context.identity.user_id
+        catalog = self.personal_agent_catalog
+        if catalog is not None and catalog.contains_definition(context.agent_id):
+            definition = catalog.get_definition(context.agent_id)
+            if definition.metadata.get("required_permissions") or definition.required_scopes:
+                from ...application.policy.chat_grant_epoch import ChatGrantEpochAuthority
+                scope["grant_scope"] = (ChatGrantEpochAuthority(catalog=catalog), context.identity.organization_id)
         principal = runner_principal_fingerprint(context.agent, context.identity)
         async def admit():
             values = self._new_execution_values(context)

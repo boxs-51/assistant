@@ -19,6 +19,7 @@ class RenewableTaskLease:
     base_checkpoint_id: str | None = None
     admission_fingerprint: str | None = None
     parent_branch_id: str | None = None
+    grant_epoch: int | None = None
 
     def __post_init__(self):
         for value in (self.owner_instance_id, self.task_id, self.branch_id):
@@ -27,6 +28,9 @@ class RenewableTaskLease:
         for value in (self.lease_generation, self.task_budget_incarnation_generation):
             if type(value) is not int or value <= 0:
                 raise ValueError("Task lease generation must be positive.")
+
+        if self.grant_epoch is not None and (type(self.grant_epoch) is not int or self.grant_epoch < 0):
+            raise ValueError("Invalid Task grant epoch.")
 
         lineage = (self.execution_id, self.parent_execution_id, self.retry_of_execution_id,
                    self.base_execution_id, self.base_checkpoint_id,
@@ -75,6 +79,8 @@ class RenewableTaskLease:
     def marker(self) -> dict:
         marker = {**self.fence(), "task_id": self.task_id, "branch_id": self.branch_id,
                   "task_budget_incarnation_generation": self.task_budget_incarnation_generation}
+        if self.grant_epoch is not None:
+            marker["grant_epoch"] = self.grant_epoch
         if self.activation_kind != "ROOT":
             marker.update({name: getattr(self, name) for name in (
                 "activation_kind", "execution_id", "parent_execution_id",

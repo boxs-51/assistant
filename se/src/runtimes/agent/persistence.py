@@ -2317,6 +2317,10 @@ class DurableAgentStore:
             if (row.agent_id != context.agent_id or row.session_id != context.session_id
                     or row.task_id != context.task_id):
                 raise PermissionError("Runner grant scope changed.")
+            marker = row.context_state.get("_uar_fresh_lease") or {}
+            expected_epoch = marker.get("grant_epoch")
+            if expected_epoch is not None and catalog is None:
+                raise PermissionError("Bound Task grant authority unavailable.")
             if catalog is not None:
                 from ...application.personal_agents import canonical_agent_values, validate_owner_agent_configuration
                 from ...application.policy.authorization import AuthorizationService
@@ -2324,13 +2328,15 @@ class DurableAgentStore:
                     raise PermissionError("Agent capability unavailable.")
                 definition = catalog.get_definition(row.agent_id)
                 metadata = definition.metadata or {}
-                if metadata.get("required_permissions") or definition.required_scopes:
+                if expected_epoch is not None or metadata.get("required_permissions") or definition.required_scopes:
                     # CR-02 is the existing PostgreSQL authority. It denies
                     # unsupported scope-backed grants rather than trust cached claims.
                     from ...application.policy.chat_grant_epoch import ChatGrantEpochAuthority
-                    await ChatGrantEpochAuthority(catalog=catalog).lock_current(
+                    witness = await ChatGrantEpochAuthority(catalog=catalog).lock_current(
                         uow=uow, user_id=owner, organization_id=context.identity.organization_id,
                         agent_id=row.agent_id)
+                    if (expected_epoch is not None or marker.get("activation_kind", "ROOT") == "ROOT") and witness.epoch != expected_epoch:
+                        raise PermissionError("Task admission grant epoch changed.")
                 elif not AuthorizationService().is_allowed(context.identity, definition):
                     raise PermissionError("Agent capability grant changed.")
             task = await uow.agents.get_owned_task_for_update(row.task_id, owner)

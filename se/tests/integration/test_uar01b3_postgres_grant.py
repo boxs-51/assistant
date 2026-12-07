@@ -303,3 +303,91 @@ async def test_pg_tcp_live_queue_grant_boundary(pg_chat_grant_graph, monkeypatch
     await assert_live_delivery_boundary(monkeypatch, sessions, authority, stream,
         change != "current", "tcp", outcome,
         revoke_grant=revoke_grant if change != "current" else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["current", "regrant", "after_claim", "post_commit"])
+async def test_pg_root_admission_grant_epoch_aba(pg_grant_graph, change):
+    from se.src.application.personal_agents import canonical_agent_values, owner_agent_definition
+    from se.src.infrastructure.storage.models.sql.agent.definition import PersonalAgentDefinitionRecord
+    from se.src.infrastructure.storage.models.sql.agent.session import AgentSessionMemberRecord
+    from se.src.runtimes.agent.contracts import AgentLoopState
+    from se.src.runtimes.agent.persistence import LeaseAuthorityConflictError
+    from se.src.runtimes.agent.supervisor import AgentExecutionSupervisor
+    from se.src.runtimes.capability.catalog import CapabilityCatalog
+    from se.tests.integration.test_uar01b3_root_runtime import root_context
+    from se.tests.integration.test_uar01b3_owned_runtime_handoff import runtime
+    sessions, _, store = pg_grant_graph
+    svc, _, ctx = await root_context((sessions, service_for(store), store))
+    owner = ctx.identity.user_id
+    await _seed(sessions, owner=owner, existing_user=True)
+    ctx.identity = ctx.identity.model_copy(update={"organization_id":"pg-org", "permissions":["agent:qa"]})
+    table = PersonalAgentDefinitionRecord.__table__
+    assert {fk.column.table.name for fk in table.foreign_keys} == {"users"}
+    async with sessions() as db:
+        conn = await db.connection()
+        await conn.run_sync(table.create)
+        await db.execute(insert(PersonalAgentDefinitionRecord), canonical_agent_values(ctx.agent, owner))
+        await db.execute(insert(AgentSessionMemberRecord), dict(session_id=ctx.session_id, agent_id=ctx.agent_id))
+        await db.commit()
+    rt = runtime(svc, store)
+    definition = owner_agent_definition(ctx.agent, owner)
+    catalog = CapabilityCatalog()
+    catalog.register_definition(definition.model_copy(update={"metadata":{
+        **definition.metadata, "required_permissions":["agent:qa"]}}))
+    rt.personal_agent_catalog = catalog
+    async def regrant():
+        async with sessions() as db:
+            await _revoke(db)
+            await db.commit()
+        async with sessions() as db:
+            await db.execute(insert(role_permission_association),
+                dict(role_id="pg-role", permission_id="pg-permission"))
+            await db.commit()
+        async with store.uow_factory() as uow:
+            witness = await ChatGrantEpochAuthority(catalog=catalog).lock_current(
+                uow=uow, user_id=owner, organization_id="pg-org", agent_id=ctx.agent_id)
+            assert witness.epoch == 4
+
+    if change != "current":
+        target, name = {
+            "regrant": (svc, "start_root_task_scoped_execution"),
+            "after_claim": (store, "require_owned_task_handoff"),
+            "post_commit": (svc, "finish_task_scoped_execution"),
+        }[change]
+        original = getattr(target, name)
+        changed = False
+        async def boundary(*args, **kwargs):
+            nonlocal changed
+            result = await original(*args, **kwargs)
+            if not changed:
+                changed = True
+                await regrant()
+            return result
+        setattr(target, name, boundary)
+    sup = AgentExecutionSupervisor()
+    try:
+        if change != "current":
+            with pytest.raises(LeaseAuthorityConflictError):
+                await rt.run_owned_root_task(sup, ctx)
+            assert rt._inference.calls == int(change == "post_commit")
+            row = await store.load_execution(ctx.execution_id)
+            if change == "after_claim":
+                # Existing runtime authority-loss contract preserves the durable
+                # owner; never force-release an acquired claim on policy denial.
+                assert row.state == "RUNNING" and row.owner_instance_id is not None
+                assert row.result is None
+            else:
+                assert row.state == ("COMPLETED" if change == "post_commit" else "CANCELLED")
+                assert row.owner_instance_id is None
+        else:
+            assert (await rt.run_owned_root_task(sup, ctx)).state is AgentLoopState.COMPLETED
+            assert rt._inference.calls == 1
+        assert (await svc.get_budget(ctx.task_id)).active_executions == int(change == "after_claim")
+        assert (await store.load_execution(ctx.execution_id)).context_state["_uar_fresh_lease"]["grant_epoch"] == 2
+    finally:
+        await sup.shutdown()
+        async with sessions() as db:
+            conn = await db.connection()
+            await conn.run_sync(table.drop)
+            await db.commit()

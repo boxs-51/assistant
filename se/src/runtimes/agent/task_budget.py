@@ -3278,6 +3278,7 @@ class TaskBudgetService:
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
         principal_fingerprint: str | None = None,
+        grant_scope: tuple[Any, str] | None = None,
     ) -> RootExecutionAdmission:
         """Atomically admit the one first root Branch + RUNNING execution.
 
@@ -3292,6 +3293,8 @@ class TaskBudgetService:
             or not math.isfinite(lease_seconds) or lease_seconds <= 0
         ):
             raise ValueError("Renewable root admission requires a trusted owner and positive duration.")
+        if grant_scope is not None and (not renewable or not owner_user_id or not principal_fingerprint):
+            raise ValueError("Grant epoch requires a runtime renewable root admission.")
         if (execution_values.get("owner_instance_id") is not None
                 or execution_values.get("lease_expires_at") is not None
                 or execution_values.get("lease_generation", 0) != 0):
@@ -3363,6 +3366,15 @@ class TaskBudgetService:
                 async with self._uow_factory() as uow:
                     if renewable or owner_user_id is not None:
                         await uow.agents.lock_task_gc_serialization_fence(task_id)
+                    grant_epoch = None
+                    if grant_scope is not None:
+                        authority, organization_id = grant_scope
+                        witness = await authority.lock_current(uow=uow, user_id=owner_user_id,
+                            organization_id=organization_id, agent_id=execution_values.get("agent_id"))
+                        grant_epoch = witness.epoch
+                        execution_fingerprint = _reservation_fingerprint(
+                            TaskBudgetReservationKind.NEW_EXECUTION, execution_id,
+                            {**execution_payload, "grant_epoch": grant_epoch})
                     if owner_user_id is not None:
                         task = await uow.agents.get_owned_task_for_update(task_id, owner_user_id)
                         if not owner_user_id or task is None:
@@ -3477,7 +3489,8 @@ class TaskBudgetService:
                             )
                         if renewable:
                             expected_lease = RenewableTaskLease(
-                                lease_owner_instance_id, 1, task_id, branch_id, expected_generation)
+                                lease_owner_instance_id, 1, task_id, branch_id, expected_generation,
+                                grant_epoch=grant_epoch)
                             state = existing_execution.context_state or {}
                             if state.get("_uar_fresh_lease") != expected_lease.marker():
                                 raise TaskBudgetConflictError("Root lease admission provenance changed.")
@@ -3587,7 +3600,8 @@ class TaskBudgetService:
                                 or task.assigned_agent_id != normalized_execution_values["agent_id"]):
                             raise TaskBudgetConflictError("Task lease assignment changed.")
                         lease = RenewableTaskLease(
-                            lease_owner_instance_id, 1, task_id, branch_id, expected_generation)
+                            lease_owner_instance_id, 1, task_id, branch_id, expected_generation,
+                                grant_epoch=grant_epoch)
                         await uow.agents.save_renewable_root_execution(
                             normalized_execution_values, lease=lease, lease_seconds=lease_seconds, principal_fingerprint=principal_fingerprint)
                     else:
