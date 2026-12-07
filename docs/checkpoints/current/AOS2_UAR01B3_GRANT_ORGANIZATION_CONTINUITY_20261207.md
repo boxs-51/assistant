@@ -27,3 +27,5 @@ Three additional isolated SQLite cases passed in two foreground runs (1 passed i
 
 ## Frozen 0167ddc2 timeout diagnostic from cb473a8f
 Two isolated existing SQLite lifecycle cases PASS, both exit 0. Individual reruns of competing root admission (15.09s pytest, setup 8.13s) and delegated fork lifecycle (24.09s pytest, setup 19.63s); phase timing and host elapsed evidence in regression matrix. Setup is the largest measured phase, but historical timeout cause remains unproven. Current SQLite 28/194, 166 without confirmed verdict. PG 24/73 and transport 63/63 unchanged. No application/test changes or background jobs started. B3 PARTIAL; B4 HOLD; ENFORCED OFF.
+
+Bounded serial continuation from b17e2d94: 8 additional distinct SQLite PASS across four completed batches, exit 0; combined five-case grant publication batch timeout (exit 124), no credit. Current SQLite 36/194, 158 without confirmed verdict. PG 24/73 and transport 63/63 unchanged. See regression matrix for exact selectors and durations. B3 PARTIAL; B4 HOLD; ENFORCED OFF.

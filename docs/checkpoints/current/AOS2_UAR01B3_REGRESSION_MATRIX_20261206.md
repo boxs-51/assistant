@@ -904,3 +904,17 @@ Two individual existing SQLite lifecycle cases rerun with canonical bootstrap, v
 Both runs collected exactly one case and completed with 1 passed, 1 existing anyio rewrite warning. Setup dominates measured phases; first run also has 24.176s host-versus-pytest elapsed difference (not attributed to any specific cause). Earlier timeouts did not reproduce in these individual runs. Root cause of earlier timeout remains unproven; no behavioral RED, no justification for code changes. Continue bounded serial batches, split slower fixture groups and retain phase timings; no credit for incomplete runs.
 
 2 distinct additional PASS; current SQLite 28/194 PASS, 166 without confirmed verdict. PG 24/73, transport 63/63 unchanged. No new PG run or background job. Historical evidence retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## Frozen 0167ddc2 bounded serial continuation from b17e2d94
+Starting HEAD b17e2d94, clean tree; only five documentation files differ from frozen source. Existing project venv, canonical SqlAlchemyUnitOfWork bootstrap, isolated SQLite, verbose pytest with durations. No application/test changes. Foreground serial subprocesses, individual limits 75/55/50s; each completed batch below returned exit 0.
+
+| Selector(s), relative to se/tests/integration | PASS | Exit | Pytest time |
+| --- | ---: | ---: | --- |
+| test_uar01b3_renewable_resume_claim.py::test_task_budget_waiting_resume_claim_requires_explicit_authority; test_uar01b3_renewable_task_finish.py::test_task_budget_finish_wrong_scope_and_no_raw_bypass | 2 | 0 | 12.10s |
+| test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[retry]; test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[fork] | 2 | 0 | 20.99s |
+| test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[aggregate] | 1 | 0 | 11.62s |
+| test_uar01b3_fixture_authority.py (all three collected cases: test_default_store_rejects_sql_only_descendant_runner, test_explicit_fixture_opt_in_still_requires_normal_claim, test_fixture_opt_in_does_not_bypass_root_owner) | 3 | 0 | 32.32s |
+
+Eight distinct additional confirmed PASS; lineage activation now 4/4 including prior delegated-fork; renewable task finish 8/8 and renewable resume claim 4/4. Each completed batch has one existing anyio assertion rewrite warning. Setup dominated measured durations (3.53-9.62s per case); no observed behavioral RED. A subsequent combined post_inference_grant (2) and post_commit_revocation (3) batch exceeded its 50s subprocess limit, wrapper exit 124. Four progress PASS markers and fifth incomplete, no final summary; none of those five counted. Next split these into 2 and 1-2 selectors, retain phase timings; no application change justified by timeout alone.
+
+Current SQLite 36/194 PASS, 158 without confirmed verdict; PostgreSQL 24/73 (49 outstanding) and transport 63/63 unchanged. No new PG run or background job. Historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
