@@ -238,3 +238,39 @@ Exact PASS selectors (do not rerun unless source changes):
 30/194 PASS, 164 NOT_RUN/unverified; no behavioral failure in completed batches. Remaining manifest is the collected SQLite integration node set minus the above 30. Prior frozen 191/191 at 6d88ea44 and 9/194 at 8a3f88b8 remain separate. No production changes during this rerun.
 Chain 0 redacted synthetic receipt SHA256: be4af3a065a6d5ff43a0d659b8b8d56ed3b9b1dcdc7f87a2b438559735a1ddeb
 Chain 1 redacted synthetic receipt SHA256: c9dbd68cb96e7474292ee67dcc7626ee33435115fb160b575b0f2f68cfa2dc13
+
+## ba1c0f27 continuation from ac242a71 (2026-12-07)
+Two parallel collections (8a2395949ba9ca85878f54d59477f503, 3dea4cda71584af1a1230f67cf75f338) timed out at 60s before tests; excluded. Serial collection exit 0: 194 nodes, 164 remaining, excludes both PG-only files. Host free RAM observed 405 MB / 8045 MB, later 1059 MB; no other processes modified. Serial job baeee4ecdffc5adb6fe6577cb41e49d1 canceled after six completed batches; each pytest subprocess exit 0. No canceled batch counts.
+
+| Batch | PASS | Exit | Pytest summary |
+| --- | ---: | ---: | --- |
+| 1 | 3 | 0 | 3 passed, 1 warning in 71.54s (0:01:11) |
+| 2 | 3 | 0 | 3 passed, 1 warning in 107.67s (0:01:47) |
+| 3 | 3 | 0 | 3 passed, 1 warning in 64.70s (0:01:04) |
+| 4 | 3 | 0 | 3 passed, 1 warning in 48.98s |
+| 5 | 3 | 0 | 3 passed, 1 warning in 48.47s |
+| 6 | 3 | 0 | 3 passed, 1 warning in 45.27s |
+
+Additional exact PASS selectors:
+
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_root_seed_cannot_drift_after_admission
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_runner_seed_cannot_extend_active_deadline
+- se/tests/integration/test_uar01b3_fixture_authority.py::test_default_store_rejects_sql_only_descendant_runner
+- se/tests/integration/test_uar01b3_fixture_authority.py::test_explicit_fixture_opt_in_still_requires_normal_claim
+- se/tests/integration/test_uar01b3_fixture_authority.py::test_fixture_opt_in_does_not_bypass_root_owner
+- se/tests/integration/test_uar01b3_heartbeat_drain.py::test_cancel_drains_locked_renewal_before_return[False]
+- se/tests/integration/test_uar01b3_heartbeat_drain.py::test_cancel_drains_locked_renewal_before_return[True]
+- se/tests/integration/test_uar01b3_historical_waiting_mode.py::test_historical_waiting_without_seed_requires_principal
+- se/tests/integration/test_uar01b3_historical_waiting_mode.py::test_sql_only_waiting_retains_mode_and_resumes
+- se/tests/integration/test_uar01b3_immutable_seed.py::test_projection_and_context_cannot_rewrite_seed[retry]
+- se/tests/integration/test_uar01b3_immutable_seed.py::test_projection_and_context_cannot_rewrite_seed[aggregate]
+- se/tests/integration/test_uar01b3_immutable_seed.py::test_seed_receipt_is_reserved
+- se/tests/integration/test_uar01b3_immutable_seed.py::test_resume_receipt_rotates_with_generation
+- se/tests/integration/test_uar01b3_immutable_seed.py::test_root_receipt_rejects_rewritten_metadata
+- se/tests/integration/test_uar01b3_inference_accounting_fence.py::test_lease_loss_at_accounting_boundary[reserve_inference]
+- se/tests/integration/test_uar01b3_inference_accounting_fence.py::test_lease_loss_at_accounting_boundary[account_usage]
+- se/tests/integration/test_uar01b3_inference_accounting_fence.py::test_accounting_exact_request_claim_and_replay
+- se/tests/integration/test_uar01b3_lineage_activation.py::test_lineage_activation_and_release[retry]
+
+18 new PASS; cumulative 48/194 PASS, 146 NOT_RUN/unverified, no behavioral failure or skip in completed batches. Remaining manifest is collection minus all 48 exact PASS selectors in frozen ba1c0f27 sections. No source/test changes. Historical evidence and transport/PG scope preserved. B3 PARTIAL; B4 HOLD; ENFORCED OFF.
+Serial receipt SHA256: 81206adf4de74f3e8ec0207c87e75879e8bc8253339703ab735f12d46c928279
