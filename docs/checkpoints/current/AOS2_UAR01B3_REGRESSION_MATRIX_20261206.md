@@ -503,3 +503,46 @@ Current-source scoped SQLite job 70260811c6586477a19e645467c31321 exited 0, comp
 | test_uar01b3_post_inference_grant.py | 2/2 (25.66s) | 0 |
 | test_uar01b3_live_grant.py | 8/8 (92.62s) | 0 |
 13/194 PASS; 181 NOT_RUN/unverified on f0877d2c. Remaining manifest: collect same 194 nodes, subtract all selectors from the three whole files above. Historical 194/194 and all prior evidence unchanged. 51 transport and 13 PG/TCP PASS on current source, separately scoped. B3 PARTIAL, B4 HOLD, ENFORCED OFF.
+
+## Superseding production 3da9674a (2026-12-07)
+After f0877d2c 13/194, confirmed behavioral RED led to a1685d99 (R12 authority), 01a740b1 (root admission epoch), 3da9674a (HTTP/SSE replay egress); cd009524 test-only. Historical evidence unchanged. Collection 194, both PG-only files excluded. Priority job eaab9ccf7720bd4ae427f157e87256f7 exited 0, output complete, duration 248108 ms. Eight serial batches, no timeout or cancel.
+
+| Batch | PASS | Exit | Summary |
+| --- | ---: | ---: | --- |
+| 1 | 3 | 0 | 3 passed, 1 warning in 33.63s |
+| 2 | 3 | 0 | 3 passed, 1 warning in 26.94s |
+| 3 | 3 | 0 | 3 passed, 1 warning in 12.69s |
+| 4 | 3 | 0 | 3 passed, 1 warning in 26.17s |
+| 5 | 3 | 0 | 3 passed, 1 warning in 36.10s |
+| 6 | 3 | 0 | 3 passed, 1 warning in 34.62s |
+| 7 | 3 | 0 | 3 passed, 1 warning in 34.80s |
+| 8 | 2 | 0 | 2 passed, 1 warning in 23.30s |
+
+Exact current-source PASS selectors:
+
+- se/tests/integration/test_uar01b3_root_runtime.py::test_owned_root_runtime_completion
+- se/tests/integration/test_uar01b3_root_runtime.py::test_root_runtime_cancel_after_admission_commit
+- se/tests/integration/test_uar01b3_root_runtime.py::test_root_runtime_rejects_foreign_and_unowned_entry
+- se/tests/integration/test_uar01b3_root_runtime.py::test_root_runtime_rollback_and_retry
+- se/tests/integration/test_uar01b3_root_runtime.py::test_root_runtime_duplicate_cannot_release_winner
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_atomic_lease_admission_and_replay
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_atomic_admission_rollback
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_renewable_lease_scope_and_no_raw_finish
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_competing_root_admission_one_winner
+- se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_legacy_admission_and_forged_fields
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[owner]
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[session]
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[after_claim]
+- se/tests/integration/test_uar01b3_live_grant.py::test_live_owner_session_revocation[before_inference]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[revoked]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[member_removed]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[admission_disabled]
+- se/tests/integration/test_uar01b3_live_grant.py::test_catalog_bound_current_personal_agent_grant[scoped]
+- se/tests/integration/test_uar01b3_post_commit_revocation.py::test_post_commit_result_boundary[owner]
+- se/tests/integration/test_uar01b3_post_commit_revocation.py::test_post_commit_result_boundary[session]
+- se/tests/integration/test_uar01b3_post_commit_revocation.py::test_post_commit_result_boundary[none]
+- se/tests/integration/test_uar01b3_post_inference_grant.py::test_post_inference_revocation_preserves_usage[response]
+- se/tests/integration/test_uar01b3_post_inference_grant.py::test_post_inference_revocation_preserves_usage[accounting]
+
+23/194 PASS; 171 NOT_RUN/unverified on 3da9674a. Remaining manifest: collect same 194 nodes and subtract these 23 exact selectors only. Separate 53 PG grant/TCP and 61 transport PASS; historical 194/194 at ba1c0f27 retained. B3 PARTIAL; lineage ABA and recovery capacity OPEN; B4 HOLD, ENFORCED OFF.
+Receipt SHA256: 863956612b5e38f623f0d9c151ac8a093374d7093404221408ab9fd09b2b247c
