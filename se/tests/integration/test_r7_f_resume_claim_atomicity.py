@@ -1634,7 +1634,7 @@ async def test_r8_f_resume_consume_retries_transient_activity_deferred_same_clai
         original = store._consume_resume_claim_once
         attempts = 0
 
-        async def transient_once(inner_spec):
+        async def transient_once(inner_spec, **kwargs):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
@@ -1643,7 +1643,7 @@ async def test_r8_f_resume_consume_retries_transient_activity_deferred_same_clai
                     "simulated Task activity epoch loss",
                     retryable=True,
                 )
-            return await original(inner_spec)
+            return await original(inner_spec, **kwargs)
 
         monkeypatch.setattr(
             store,
