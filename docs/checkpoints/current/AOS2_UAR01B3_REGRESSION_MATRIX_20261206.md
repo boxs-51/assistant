@@ -621,3 +621,78 @@ Exact current-source PASS selectors (batches 1-16):
 - se/tests/integration/test_uar01b3_descendant_waiting.py::test_descendant_waiting[retry]
 
 48/194 PASS, 146 NOT_RUN at this evidence cut. Separate PG/TCP 70/70 and transport 61/61. B3 PARTIAL; B4 HOLD; ENFORCED OFF.
+
+## 24128acf intermediate regression batches 17-32
+Same serial job 11aa2ecb5f4a735089ca2f7de0992920. Additional 16 batches exited 0. Job still running at this evidence cut.
+
+| Batch | PASS | Exit | Summary |
+| --- | ---: | ---: | --- |
+| 17 | 3 | 0 | 3 passed, 1 warning in 33.37s |
+| 18 | 3 | 0 | 3 passed, 1 warning in 33.66s |
+| 19 | 3 | 0 | 3 passed, 1 warning in 36.84s |
+| 20 | 3 | 0 | 3 passed, 1 warning in 35.73s |
+| 21 | 3 | 0 | 3 passed, 1 warning in 33.64s |
+| 22 | 3 | 0 | 3 passed, 1 warning in 38.37s |
+| 23 | 3 | 0 | 3 passed, 1 warning in 37.03s |
+| 24 | 3 | 0 | 3 passed, 1 warning in 34.41s |
+| 25 | 3 | 0 | 3 passed, 1 warning in 32.67s |
+| 26 | 3 | 0 | 3 passed, 1 warning in 33.17s |
+| 27 | 3 | 0 | 3 passed, 1 warning in 32.78s |
+| 28 | 3 | 0 | 3 passed, 1 warning in 34.03s |
+| 29 | 3 | 0 | 3 passed, 1 warning in 35.41s |
+| 30 | 3 | 0 | 3 passed, 1 warning in 33.21s |
+| 31 | 3 | 0 | 3 passed, 1 warning in 35.90s |
+| 32 | 3 | 0 | 3 passed, 1 warning in 36.68s |
+
+Additional exact current-source PASS selectors:
+
+- se/tests/integration/test_uar01b3_descendant_waiting.py::test_descendant_waiting[fork]
+- se/tests/integration/test_uar01b3_descendant_waiting.py::test_descendant_waiting[aggregate]
+- se/tests/integration/test_uar01b3_descendant_waiting.py::test_descendant_waiting[delegated-fork]
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_runtime_preclaim_publication_denied[retry]
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_runtime_preclaim_publication_denied[fork]
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_runtime_preclaim_publication_denied[aggregate]
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_runtime_preclaim_publication_denied[resume]
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_sql_only_descendant_requires_explicit_fixture_and_cannot_claim
+- se/tests/integration/test_uar01b3_admission_publication_mode.py::test_runtime_waiting_cannot_downgrade_resume
+- se/tests/integration/test_uar01b3_awaited_preparation.py::test_awaited_preparation_drift_never_acknowledged[read]
+- se/tests/integration/test_uar01b3_awaited_preparation.py::test_awaited_preparation_drift_never_acknowledged[checkpoint]
+- se/tests/integration/test_uar01b3_awaited_preparation.py::test_awaited_preparation_drift_never_acknowledged[checkpoint_alias]
+- se/tests/integration/test_uar01b3_compensation_claim.py::test_compensation_claim_cannot_authorize_execution[grant]
+- se/tests/integration/test_uar01b3_compensation_claim.py::test_compensation_claim_cannot_authorize_execution[accounting]
+- se/tests/integration/test_uar01b3_compensation_claim.py::test_resume_prestart_compensation_releases_capacity
+- se/tests/integration/test_uar01b3_descendant_resume_controls.py::test_delegated_resume_claim_cas_rollback
+- se/tests/integration/test_uar01b3_descendant_resume_controls.py::test_delegated_resume_race_and_second_generation
+- se/tests/integration/test_uar01b3_descendant_waiting_rollback.py::test_delegated_waiting_release_receipt_failure_rolls_back
+- se/tests/integration/test_uar01b3_direct_preparation.py::test_direct_preparation_cannot_mutate_renewable_claim[prepare]
+- se/tests/integration/test_uar01b3_direct_preparation.py::test_direct_preparation_cannot_mutate_renewable_claim[recover]
+- se/tests/integration/test_uar01b3_direct_preparation.py::test_direct_preparation_cannot_mutate_renewable_claim[legacy_receipt]
+- se/tests/integration/test_uar01b3_direct_preparation.py::test_direct_preparation_rejects_even_after_runner_claim
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_descendant_seed_cannot_drift_after_activation[fork]
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_descendant_seed_cannot_drift_after_activation[retry]
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_descendant_seed_cannot_drift_after_activation[aggregate]
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_resume_seed_cannot_mint_usage_or_mutate_input
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_root_seed_cannot_drift_after_admission
+- se/tests/integration/test_uar01b3_exact_context_seed.py::test_runner_seed_cannot_extend_active_deadline
+- se/tests/integration/test_uar01b3_fixture_authority.py::test_default_store_rejects_sql_only_descendant_runner
+- se/tests/integration/test_uar01b3_fixture_authority.py::test_explicit_fixture_opt_in_still_requires_normal_claim
+- se/tests/integration/test_uar01b3_fixture_authority.py::test_fixture_opt_in_does_not_bypass_root_owner
+- se/tests/integration/test_uar01b3_heartbeat_drain.py::test_cancel_drains_locked_renewal_before_return[False]
+- se/tests/integration/test_uar01b3_heartbeat_drain.py::test_cancel_drains_locked_renewal_before_return[True]
+- se/tests/integration/test_uar01b3_historical_waiting_mode.py::test_historical_waiting_without_seed_requires_principal
+- se/tests/integration/test_uar01b3_historical_waiting_mode.py::test_sql_only_waiting_retains_mode_and_resumes
+- se/tests/integration/test_uar01b3_immutable_seed.py::test_projection_and_context_cannot_rewrite_seed[retry]
+- se/tests/integration/test_uar01b3_immutable_seed.py::test_projection_and_context_cannot_rewrite_seed[aggregate]
+- se/tests/integration/test_uar01b3_immutable_seed.py::test_seed_receipt_is_reserved
+- se/tests/integration/test_uar01b3_immutable_seed.py::test_resume_receipt_rotates_with_generation
+- se/tests/integration/test_uar01b3_immutable_seed.py::test_root_receipt_rejects_rewritten_metadata
+- se/tests/integration/test_uar01b3_inference_accounting_fence.py::test_lease_loss_at_accounting_boundary[reserve_inference]
+- se/tests/integration/test_uar01b3_inference_accounting_fence.py::test_lease_loss_at_accounting_boundary[account_usage]
+- se/tests/integration/test_uar01b3_inference_accounting_fence.py::test_accounting_exact_request_claim_and_replay
+- se/tests/integration/test_uar01b3_local_preparation.py::test_private_resume_method_requires_local_owner[prepare]
+- se/tests/integration/test_uar01b3_local_preparation.py::test_private_resume_method_requires_local_owner[recover]
+- se/tests/integration/test_uar01b3_local_preparation.py::test_private_resume_method_requires_local_owner[activate]
+- se/tests/integration/test_uar01b3_local_preparation.py::test_post_claim_seed_drift_cannot_start_loop
+- se/tests/integration/test_uar01b3_local_preparation.py::test_ack_callback_cannot_rewrite_runner_seed
+
+96/194 PASS; 98 NOT_RUN at interim cut. All unique selectors. No source changes. B3 PARTIAL; B4 HOLD; ENFORCED OFF.
