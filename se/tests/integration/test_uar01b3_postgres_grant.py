@@ -417,3 +417,81 @@ async def test_pg_tcp_replay_remaining_boundaries(pg_chat_grant_graph, monkeypat
             assert epoch == 3
     await assert_replay_sse_boundary(sessions, authority, revoke_grant if revoke else None,
         outcome, boundary=boundary, monkeypatch=monkeypatch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,delegated", [("retry",False),("fork",True),("aggregate",False)])
+@pytest.mark.parametrize("change", ["current","regrant"])
+async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegated, change):
+    from se.src.application.personal_agents import canonical_agent_values, owner_agent_definition
+    from se.src.infrastructure.storage.models.sql.agent.definition import PersonalAgentDefinitionRecord
+    from se.src.infrastructure.storage.models.sql.agent.session import AgentSessionRecord, AgentSessionMemberRecord
+    from se.src.runtimes.agent.contracts import AgentLoopState
+    from se.src.runtimes.agent.persistence import LeaseAuthorityConflictError
+    from se.src.runtimes.agent.supervisor import AgentExecutionSupervisor
+    from se.src.runtimes.capability.catalog import CapabilityCatalog
+    from se.tests.integration.test_uar01b3_lineage_activation import prepare
+    from se.tests.integration.test_uar01b3_owned_runtime_handoff import runtime
+    sessions, _, store = pg_grant_graph
+    svc = service_for(store)
+    owner = "user-r9" if kind == "retry" else "user-r8-d"
+    await _seed(sessions, owner=owner)
+    async with sessions() as db:
+        await db.execute(insert(AgentSessionRecord), dict(id="session-task-lineage", owner_user_id=owner))
+        await db.commit()
+    task, eid, boot, identity = await prepare((sessions,svc,store),kind,delegated)
+    identity = identity.model_copy(update={"auth_type":"jwt","organization_id":"pg-org",
+                                          "permissions":["agent:qa"],"scopes":set()})
+    boot = await getattr(store,"prepare_"+kind+"_execution_context")(eid,identity=identity,agent=boot.context.agent)
+    ctx = boot.context
+    table = PersonalAgentDefinitionRecord.__table__
+    async with sessions() as db:
+        conn = await db.connection()
+        await conn.run_sync(table.create)
+        await db.execute(insert(PersonalAgentDefinitionRecord),canonical_agent_values(ctx.agent,owner))
+        await db.execute(insert(AgentSessionMemberRecord),dict(session_id=ctx.session_id,agent_id=ctx.agent_id))
+        await db.commit()
+    catalog = CapabilityCatalog()
+    definition = owner_agent_definition(ctx.agent,owner)
+    catalog.register_definition(definition.model_copy(update={"metadata":{
+        **definition.metadata,"required_permissions":["agent:qa"]}}))
+    rt = runtime(svc,store)
+    rt.personal_agent_catalog = catalog
+    sup = AgentExecutionSupervisor()
+    before = await svc.get_budget(task)
+    async def activate():
+        result = await getattr(store,"activate_"+kind+"_execution")(boot,identity=identity,
+            require_active_owner=True,lease_owner_instance_id="worker-a",lease_seconds=120,catalog=catalog)
+        if change == "regrant":
+            async with sessions() as db:
+                await _revoke(db)
+                await db.commit()
+            async with sessions() as db:
+                await db.execute(insert(role_permission_association),
+                    dict(role_id="pg-role",permission_id="pg-permission"))
+                await db.commit()
+            async with store.uow_factory() as uow:
+                witness = await ChatGrantEpochAuthority(catalog=catalog).lock_current(
+                    uow=uow,user_id=owner,organization_id="pg-org",agent_id=ctx.agent_id)
+                assert witness.epoch == 4
+        return result
+    try:
+        if change == "regrant":
+            with pytest.raises(LeaseAuthorityConflictError):
+                await rt.run_owned_task_activation(sup,ctx,activate)
+            assert rt._inference.calls == 0
+        else:
+            assert (await rt.run_owned_task_activation(sup,ctx,activate)).state is AgentLoopState.COMPLETED
+            assert rt._inference.calls == 1
+        row = await store.load_execution(eid)
+        assert row.state == ("CANCELLED" if change == "regrant" else "COMPLETED")
+        assert row.owner_instance_id is None
+        after = await svc.get_budget(task)
+        assert after.active_executions == before.active_executions-1
+        assert after.active_parallel_agents == before.active_parallel_agents-int(delegated)
+    finally:
+        await sup.shutdown()
+        async with sessions() as db:
+            conn = await db.connection()
+            await conn.run_sync(table.drop)
+            await db.commit()

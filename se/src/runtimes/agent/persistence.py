@@ -946,6 +946,7 @@ class DurableAgentStore:
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
         sql_only_publication: bool = False,
+        catalog=None,
     ) -> AggregateActivationResult:
         """Atomically acquire the single R9-F aggregate activation winner."""
 
@@ -991,8 +992,9 @@ class DurableAgentStore:
             # Frozen R9 order:
             # Task -> TaskBudget -> target Branch -> source Executions(sorted)
             # -> immutable receipt -> aggregate Execution CAS.
-            if renewable and not require_active_owner:
+            if renewable or require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
+            grant_epoch = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
             if require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
@@ -1198,7 +1200,8 @@ class DurableAgentStore:
                 base_checkpoint_id=target_source.current_checkpoint_id,
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
-                    "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint)} if renewable else {}),
+                    "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint),
+                    "grant_epoch": grant_epoch} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -1589,6 +1592,7 @@ class DurableAgentStore:
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
         sql_only_publication: bool = False,
+        catalog=None,
     ) -> RetryActivationResult:
         """Atomically acquire the single R9-C retry activation winner."""
 
@@ -1631,8 +1635,9 @@ class DurableAgentStore:
                     "SQL-only descendant publication requires explicit isolated fixture authority.")
             # R9 lock order: Task -> Budget -> Branch -> source Execution ->
             # immutable receipt -> retry Execution CAS.
-            if renewable and not require_active_owner:
+            if renewable or require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
+            grant_epoch = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
             if require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
@@ -1725,7 +1730,8 @@ class DurableAgentStore:
                 source_execution_id=source.id,
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
-                    "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint)} if renewable else {}),
+                    "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint),
+                    "grant_epoch": grant_epoch} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -1760,6 +1766,7 @@ class DurableAgentStore:
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
         sql_only_publication: bool = False,
+        catalog=None,
     ) -> ForkActivationResult:
         """Atomically acquire R8-F RUNNING@1 -> RUNNING@2 authority."""
 
@@ -1808,8 +1815,9 @@ class DurableAgentStore:
                     "SQL-only descendant publication requires explicit isolated fixture authority.")
             # Mandatory lock order frozen by R8-F:
             # Task -> TaskBudget -> Branch -> BranchContext -> immutable receipt -> E2 CAS.
-            if renewable and not require_active_owner:
+            if renewable or require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
+            grant_epoch = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
             if require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
@@ -2001,7 +2009,8 @@ class DurableAgentStore:
                 base_checkpoint_id=receipt.source_checkpoint_id,
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
-                    "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint)} if renewable else {}),
+                    "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint),
+                    "grant_epoch": grant_epoch} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -2308,6 +2317,24 @@ class DurableAgentStore:
                    and uow.session.get_bind().dialect.name == "sqlite")
         return not fixture
 
+    @staticmethod
+    async def _lock_renewable_activation_grant(uow, context, catalog):
+        """Capture current SQL permission epoch inside the activation UoW."""
+        if catalog is None:
+            return None
+        if not catalog.contains_definition(context.agent_id):
+            raise PermissionError("Agent capability unavailable.")
+        definition = catalog.get_definition(context.agent_id)
+        if not ((definition.metadata or {}).get("required_permissions") or definition.required_scopes):
+            return None
+        if context.identity.auth_type != "jwt":
+            raise PermissionError("Current Owner identity is required.")
+        from ...application.policy.chat_grant_epoch import ChatGrantEpochAuthority
+        witness = await ChatGrantEpochAuthority(catalog=catalog).lock_current(
+            uow=uow, user_id=context.identity.user_id,
+            organization_id=context.identity.organization_id, agent_id=context.agent_id)
+        return witness.epoch
+
     async def _require_live_task_runner_grant_in_uow(self, uow, row, context, catalog):
         """Revalidate canonical personal Owner/Session and admitted Agent."""
         try:
@@ -2335,7 +2362,7 @@ class DurableAgentStore:
                     witness = await ChatGrantEpochAuthority(catalog=catalog).lock_current(
                         uow=uow, user_id=owner, organization_id=context.identity.organization_id,
                         agent_id=row.agent_id)
-                    if (expected_epoch is not None or marker.get("activation_kind", "ROOT") == "ROOT") and witness.epoch != expected_epoch:
+                    if witness.epoch != expected_epoch:
                         raise PermissionError("Task admission grant epoch changed.")
                 elif not AuthorizationService().is_allowed(context.identity, definition):
                     raise PermissionError("Agent capability grant changed.")

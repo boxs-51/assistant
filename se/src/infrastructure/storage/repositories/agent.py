@@ -1512,7 +1512,7 @@ class AgentRepository(BaseRepository):
                 self._fresh_conflict("Aggregate target source changed.")
 
     async def _descendant_activation_values(self, execution_id, task_id, branch_id,
-                                            kind, owner, lease_seconds, principal_fingerprint=None):
+                                            kind, owner, lease_seconds, principal_fingerprint=None, grant_epoch=None):
         """Build server-owned lease values inside the validated activation UoW."""
         if owner is None and lease_seconds is None:
             return {}
@@ -1537,7 +1537,8 @@ class AgentRepository(BaseRepository):
             parent_execution_id=row.parent_execution_id,
             retry_of_execution_id=row.retry_of_execution_id,
             base_execution_id=row.base_execution_id, base_checkpoint_id=row.base_checkpoint_id,
-            admission_fingerprint=receipt.plan_fingerprint, parent_branch_id=branch.parent_branch_id)
+            admission_fingerprint=receipt.plan_fingerprint, parent_branch_id=branch.parent_branch_id,
+            grant_epoch=grant_epoch)
         await self._require_task_lease_scope(row, lease, task, budget, branch)
         now = datetime.now(timezone.utc)
         return {**lease.fence(), "lease_expires_at": now + timedelta(seconds=lease_seconds),
@@ -2276,6 +2277,7 @@ class AgentRepository(BaseRepository):
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
         principal_fingerprint: str | None = None,
+        grant_epoch: int | None = None,
     ):
         """Specialized R8-F RUNNING@1 -> RUNNING@2 activation CAS.
 
@@ -2285,7 +2287,7 @@ class AgentRepository(BaseRepository):
         """
 
         renewable_values = await self._descendant_activation_values(
-            execution_id, task_id, branch_id, "FORK", lease_owner_instance_id, lease_seconds, principal_fingerprint)
+            execution_id, task_id, branch_id, "FORK", lease_owner_instance_id, lease_seconds, principal_fingerprint, grant_epoch)
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
@@ -2327,11 +2329,12 @@ class AgentRepository(BaseRepository):
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
         principal_fingerprint: str | None = None,
+        grant_epoch: int | None = None,
     ):
         """Specialized R9-F RUNNING@1 -> RUNNING@2 aggregate activation CAS."""
 
         renewable_values = await self._descendant_activation_values(
-            execution_id, task_id, branch_id, "AGGREGATE", lease_owner_instance_id, lease_seconds, principal_fingerprint)
+            execution_id, task_id, branch_id, "AGGREGATE", lease_owner_instance_id, lease_seconds, principal_fingerprint, grant_epoch)
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
@@ -2372,11 +2375,12 @@ class AgentRepository(BaseRepository):
         lease_owner_instance_id: str | None = None,
         lease_seconds: float | None = None,
         principal_fingerprint: str | None = None,
+        grant_epoch: int | None = None,
     ):
         """Specialized R9-C RUNNING@1 -> RUNNING@2 retry activation CAS."""
 
         renewable_values = await self._descendant_activation_values(
-            execution_id, task_id, branch_id, "RETRY", lease_owner_instance_id, lease_seconds, principal_fingerprint)
+            execution_id, task_id, branch_id, "RETRY", lease_owner_instance_id, lease_seconds, principal_fingerprint, grant_epoch)
         result = await self.session.execute(
             update(AgentExecutionRecord)
             .where(
