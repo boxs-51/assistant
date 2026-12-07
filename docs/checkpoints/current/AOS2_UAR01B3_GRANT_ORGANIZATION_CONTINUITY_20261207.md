@@ -15,3 +15,6 @@ Historical 24128acf SQLite 194/194, PG/TCP 70/70, transport 61/61 retained separ
 - Full PG job 923651cdc4dde2c44f869d83e681bb2f hit pytest timeout (225s), no complete verdict. Fast stop timed out, exit 98. Independent late pg_ctl status 3 and port 55432 free; owned ephemeral data removed. No active test cluster or pending job. Scoped 24/73 remains confirmed, 49 without current-source verdict. Split remaining PG cases into serial bounded groups without concurrent SQLite load. No behavioral RED established by timeout.
 - Read-only Alembic graph: single head 33e_personal_memory_state, 49 revisions, historical 32h present in ancestry. No migration/config diff. Historical assertion outside B3 behavioral matrix.
 - Freeze 0167ddc2; finish PG and SQLite matrix. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## Frozen 0167ddc2 regression continuation
+Three additional isolated SQLite cases passed in two foreground runs (1 passed in 12.65s; 2 passed in 14.27s; both exit 0). Root completion, rollback/retry and legacy writer compatibility. Exact selectors and evidence in regression matrix. Current SQLite 9/194, 185 NOT_RUN; no source changes. PG 24/73, transport 63/63 unchanged. No pending job started in this continuation.

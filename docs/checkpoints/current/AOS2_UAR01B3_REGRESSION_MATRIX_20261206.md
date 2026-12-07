@@ -858,3 +858,13 @@ Current SQLite receipt e5794f43f9b6473c5e93f08588ad20db, exit 0:
 - se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_atomic_admission_rollback
 - se/tests/integration/test_uar01b3_renewable_task_budget.py::test_task_budget_renewable_lease_scope_and_no_raw_finish
 6/194 PASS, 188 NOT_RUN. B3 PARTIAL; B4 HOLD; ENFORCED OFF.
+
+## Frozen 0167ddc2 regression continuation
+Starting HEAD 6e6cb803, clean tree; diff from 0167ddc2 contains documentation only. Two foreground runs using existing venv and canonical SqlAlchemyUnitOfWork bootstrap, isolated SQLite, no source/test changes.
+
+| Selector | PASS | Exit | Pytest time |
+| --- | ---: | ---: | --- |
+| test_uar01b3_root_runtime.py::test_owned_root_runtime_completion | 1 | 0 | 12.65s |
+| test_uar01b3_root_runtime.py::test_root_runtime_rollback_and_retry; test_uar01b3_projection_fence.py::test_legacy_writer_compatibility | 2 | 0 | 14.27s |
+
+Both runs emitted only the existing anyio assertion rewrite warning; no timeout or truncation. Three distinct additional cases, not in prior six. SQLite 9/194 PASS, 185 NOT_RUN; PG 24/73 and transport 63/63 unchanged. Historical 24128acf baseline retained separately. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
