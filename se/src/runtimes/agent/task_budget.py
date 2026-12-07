@@ -3366,15 +3366,17 @@ class TaskBudgetService:
                 async with self._uow_factory() as uow:
                     if renewable or owner_user_id is not None:
                         await uow.agents.lock_task_gc_serialization_fence(task_id)
-                    grant_epoch = None
+                    grant_epoch = grant_organization_id = None
                     if grant_scope is not None:
                         authority, organization_id = grant_scope
                         witness = await authority.lock_current(uow=uow, user_id=owner_user_id,
                             organization_id=organization_id, agent_id=execution_values.get("agent_id"))
                         grant_epoch = witness.epoch
+                        grant_organization_id = witness.organization_id
                         execution_fingerprint = _reservation_fingerprint(
                             TaskBudgetReservationKind.NEW_EXECUTION, execution_id,
-                            {**execution_payload, "grant_epoch": grant_epoch})
+                            {**execution_payload, "grant_epoch": grant_epoch,
+                             "grant_organization_id": grant_organization_id})
                     if owner_user_id is not None:
                         task = await uow.agents.get_owned_task_for_update(task_id, owner_user_id)
                         if not owner_user_id or task is None:
@@ -3490,7 +3492,7 @@ class TaskBudgetService:
                         if renewable:
                             expected_lease = RenewableTaskLease(
                                 lease_owner_instance_id, 1, task_id, branch_id, expected_generation,
-                                grant_epoch=grant_epoch)
+                                grant_epoch=grant_epoch, grant_organization_id=grant_organization_id)
                             state = existing_execution.context_state or {}
                             if state.get("_uar_fresh_lease") != expected_lease.marker():
                                 raise TaskBudgetConflictError("Root lease admission provenance changed.")
@@ -3601,7 +3603,7 @@ class TaskBudgetService:
                             raise TaskBudgetConflictError("Task lease assignment changed.")
                         lease = RenewableTaskLease(
                             lease_owner_instance_id, 1, task_id, branch_id, expected_generation,
-                                grant_epoch=grant_epoch)
+                                grant_epoch=grant_epoch, grant_organization_id=grant_organization_id)
                         await uow.agents.save_renewable_root_execution(
                             normalized_execution_values, lease=lease, lease_seconds=lease_seconds, principal_fingerprint=principal_fingerprint)
                     else:

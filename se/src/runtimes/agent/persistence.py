@@ -994,7 +994,7 @@ class DurableAgentStore:
             # -> immutable receipt -> aggregate Execution CAS.
             if renewable or require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
-            grant_epoch = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
+            grant = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
             if require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
@@ -1201,7 +1201,8 @@ class DurableAgentStore:
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
                     "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint),
-                    "grant_epoch": grant_epoch} if renewable else {}),
+                    "grant_epoch": grant.epoch if grant else None,
+                    "grant_organization_id": grant.organization_id if grant else None} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -1637,7 +1638,7 @@ class DurableAgentStore:
             # immutable receipt -> retry Execution CAS.
             if renewable or require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
-            grant_epoch = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
+            grant = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
             if require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
@@ -1731,7 +1732,8 @@ class DurableAgentStore:
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
                     "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint),
-                    "grant_epoch": grant_epoch} if renewable else {}),
+                    "grant_epoch": grant.epoch if grant else None,
+                    "grant_organization_id": grant.organization_id if grant else None} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -1817,7 +1819,7 @@ class DurableAgentStore:
             # Task -> TaskBudget -> Branch -> BranchContext -> immutable receipt -> E2 CAS.
             if renewable or require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
-            grant_epoch = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
+            grant = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
             if require_active_owner:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
@@ -2010,7 +2012,8 @@ class DurableAgentStore:
                 started_at=activated_at,
                 **({"lease_owner_instance_id": lease_owner_instance_id,
                     "lease_seconds": lease_seconds, "principal_fingerprint": (None if sql_only_publication else bootstrap.runner_principal_fingerprint),
-                    "grant_epoch": grant_epoch} if renewable else {}),
+                    "grant_epoch": grant.epoch if grant else None,
+                    "grant_organization_id": grant.organization_id if grant else None} if renewable else {}),
             )
             if activated is None:
                 await uow.rollback()
@@ -2333,7 +2336,7 @@ class DurableAgentStore:
         witness = await ChatGrantEpochAuthority(catalog=catalog).lock_current(
             uow=uow, user_id=context.identity.user_id,
             organization_id=context.identity.organization_id, agent_id=context.agent_id)
-        return witness.epoch
+        return witness
 
     async def _require_live_task_runner_grant_in_uow(self, uow, row, context, catalog):
         """Revalidate canonical personal Owner/Session and admitted Agent."""
@@ -2362,8 +2365,9 @@ class DurableAgentStore:
                     witness = await ChatGrantEpochAuthority(catalog=catalog).lock_current(
                         uow=uow, user_id=owner, organization_id=context.identity.organization_id,
                         agent_id=row.agent_id)
-                    if witness.epoch != expected_epoch:
-                        raise PermissionError("Task admission grant epoch changed.")
+                    if (witness.epoch != expected_epoch
+                            or witness.organization_id != marker.get("grant_organization_id")):
+                        raise PermissionError("Task admission grant scope or epoch changed.")
                 elif not AuthorizationService().is_allowed(context.identity, definition):
                     raise PermissionError("Agent capability grant changed.")
             task = await uow.agents.get_owned_task_for_update(row.task_id, owner)

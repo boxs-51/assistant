@@ -1,0 +1,11 @@
+# UAR-01B3 grant organization continuity (2026-12-07)
+Base b82a490c; prior frozen production 24128acf; development only. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## Behavioral RED and scope
+- Existing PostgreSQL grant fixture, Retry/Fork/Aggregate WAITING -> ResumeClaim. Same Owner, Agent and authorized permission, different organization membership with matching epoch 2; consume wrongly succeeded. RED job 4529e124a1528d44b251f96a6467a15e, exit 1, complete: 3 failed, 70 deselected, 12.36s. Receipt SHA256 5b828ea5867b5b2d0932c745879cf0cc84133c09b89b3224b5acb02b16d699d7.
+- Root and descendant activation now retain canonical grant organization from existing witness with epoch in RenewableTaskLease; root NEW_EXECUTION fingerprint includes scope. Existing live grant UoW compares both. Resume retains the bound scope through generation rotation; rejection before capacity writes. No new ledger, SQL schema, migration or lock order. Existing Owner/Agent scope checks remain. Unbound legacy markers unchanged; historical epoch-only markers remain parseable for exact cleanup but fail closed at live reproof. No backfill guessed from caller identity.
+- GREEN job 9c701e882b18c88835fb50c1cbcd0d84 exited 0, complete: 24 passed, 49 deselected, 37.56s. Includes 3 behavioral RED, 21 root/descendant controls, same-org reconnect with changed request ID and stale/revoked/expired lease cases. Receipt SHA256 b0a4c5113ca124fbec54c1fb3bda70e7ab78d1d0845cd6f109539a1340c4115f. Both PG18.7 clusters stopped (independent pg_ctl status 3), dedicated port free, owned ephemeral data removed.
+- Residual historical Alembic assertion: test_s_freeze02_recovery_binding.py::test_32f_schema_is_additive_r12_witness_not_second_lease expects 32h as head; current additive 33a..33e chain. No migration changes in this slice; not evidence of a behavioral B3 regression. Do not modify unrelated assertion or migrations to make B3 green.
+
+## Regression and next
+Historical 24128acf SQLite 194/194, PG/TCP 70/70, transport 61/61 retained separately. New source scoped PG 24/73 PASS, 49 NOT_RUN; new-source SQLite and transport rerun pending. Freeze exact source and complete regression; no activation, no B4 tool dispatch, no live DB/provider, no push/merge/deploy.

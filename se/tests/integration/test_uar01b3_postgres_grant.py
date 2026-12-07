@@ -396,7 +396,8 @@ async def test_pg_root_admission_grant_epoch_aba(pg_grant_graph, change):
             assert row.result is None and "_uar_runner_claim" not in row.context_state
         if change == "after_inference":
             assert budget.used_inference_calls == 1
-        assert (await store.load_execution(ctx.execution_id)).context_state["_uar_fresh_lease"]["grant_epoch"] == 2
+        marker = (await store.load_execution(ctx.execution_id)).context_state["_uar_fresh_lease"]
+        assert marker["grant_epoch"] == 2 and marker["grant_organization_id"] == "pg-org"
     finally:
         await sup.shutdown()
         async with sessions() as db:
@@ -433,7 +434,7 @@ async def test_pg_tcp_replay_remaining_boundaries(pg_chat_grant_graph, monkeypat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,delegated", [("retry",False),("fork",True),("aggregate",False)])
-@pytest.mark.parametrize("change", ["current","regrant","resume_current","resume_regrant","after_claim_regrant"])
+@pytest.mark.parametrize("change", ["current","regrant","resume_current","resume_regrant","resume_other_org","after_claim_regrant"])
 async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegated, change):
     from se.src.application.personal_agents import canonical_agent_values, owner_agent_definition
     from se.src.infrastructure.storage.models.sql.agent.definition import PersonalAgentDefinitionRecord
@@ -488,6 +489,7 @@ async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegate
         result = await getattr(store,"activate_"+kind+"_execution")(boot,identity=identity,
             require_active_owner=True,lease_owner_instance_id="worker-a",lease_seconds=120,catalog=catalog)
         assert result.renewable_lease.grant_epoch == 2
+        assert result.renewable_lease.grant_organization_id == "pg-org"
         if change == "regrant":
             await regrant()
         return result
@@ -503,12 +505,27 @@ async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegate
             v, cp = checkpoint_for(row)
             await wait(svc,activation.renewable_lease,row,v,cp)
             plan = plan_for_waiting(row,cp,identity)
+            if change == "resume_other_org":
+                async with sessions() as db:
+                    await db.execute(insert(Organization), dict(id="pg-other-org", owner_id=owner, name="QA other"))
+                    await db.execute(insert(Member), dict(user_id=owner, organization_id="pg-other-org"))
+                    await db.execute(insert(Role), dict(id="pg-other-role", name="QA other role", organization_id="pg-other-org"))
+                    await db.execute(insert(member_role_association), dict(member_user_id=owner,
+                        member_organization_id="pg-other-org", role_id="pg-other-role"))
+                    await db.execute(insert(role_permission_association), dict(role_id="pg-other-role", permission_id="pg-permission"))
+                    await db.commit()
+                identity = identity.model_copy(update={"organization_id":"pg-other-org"})
+                async with store.uow_factory() as uow:
+                    witness = await ChatGrantEpochAuthority(catalog=catalog).lock_current(
+                        uow=uow,user_id=owner,organization_id="pg-other-org",agent_id=ctx.agent_id)
+                    assert witness.epoch == activation.renewable_lease.grant_epoch
+            identity = identity.model_copy(update={"request_id":"resume-request"})
             resumed = await store.prepare_resume_plan_context(plan,identity=identity,agent=ctx.agent)
             spec = await spec_for(store,plan,owner="worker-a")
             spec = replace(spec,runner_principal_fingerprint=resumed.prepared_principal_fingerprint)
             released = await svc.get_budget(task)
             await regrant()
-            if change == "resume_regrant":
+            if change in {"resume_regrant","resume_other_org"}:
                 with pytest.raises(ResumeClaimRejected):
                     await store.consume_resume_claim(spec,context=resumed,catalog=catalog)
                 saved = await store.load_execution(eid)
@@ -519,6 +536,7 @@ async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegate
             else:
                 result = await store.consume_resume_claim(spec,context=resumed,catalog=catalog)
                 assert result.renewable_lease.grant_epoch == 2
+                assert result.renewable_lease.grant_organization_id == "pg-org"
                 assert result.renewable_lease.lease_generation == 2
             return
         if change == "after_claim_regrant":
