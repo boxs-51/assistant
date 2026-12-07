@@ -982,3 +982,23 @@ Starting HEAD 5c39e598, clean tree; only five documentation files differ from fr
 Fifteen distinct additional confirmed PASS; Exact Context Seed 6/6, Immutable Seed 5/5, Released Resume Reproof 2/2, Resume Receipt Binding 2/2. Each batch emitted one existing anyio assertion rewrite warning. Setup 8.82-9.83s, call 1.12-3.03s per case. Prior Compensation Claim tool safety blocker remains unresolved; no retry. Persistence Authority broader group remains partial; remaining manifest cases require completed evidence. Next: remaining runner identity and persistence regression cases, subject to tool authorization. No source/test edits.
 
 Current SQLite 93/194 PASS, 101 without confirmed verdict; PostgreSQL 24/73 (49 outstanding) and transport 63/63 unchanged. No new PG run or background job. Historical baselines retained. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## Frozen 0167ddc2 continuation from 03f44211
+Clean starting HEAD, existing venv and canonical SqlAlchemyUnitOfWork bootstrap, isolated SQLite. Ten foreground serial batches of 2-3 cases, subprocess limits 60-75s. All exit 0 with complete pytest summaries and one existing anyio rewrite warning per batch.
+
+| Group / batch (in historical manifest order) | PASS | Pytest seconds |
+| --- | ---: | ---: |
+| Runner Identity Seed: fork, retry, aggregate | 3 | 37.80 |
+| Runner Identity Seed: resume, root | 2 | 23.06 |
+| Pending Snapshot Authority: first two | 2 | 20.46 |
+| Pending Snapshot Authority: last two | 2 | 23.27 |
+| Projection Fence: first three | 3 | 5.69 |
+| Projection Fence: next three | 3 | 6.60 |
+| Projection Fence: next three | 3 | 10.81 |
+| Projection Fence: next three | 3 | 11.92 |
+| Projection Fence: next three | 3 | 15.02 |
+| Projection Fence: last three | 3 | 14.18 |
+
+Exact coverage: all 5 nodes in test_uar01b3_runner_identity_seed.py, all 4 in test_uar01b3_pending_snapshot_authority.py, all 18 in test_uar01b3_projection_fence.py except test_legacy_writer_compatibility (already PASS; excluded from batch ordering). Files relative to se/tests/integration. No overlap with earlier frozen-source evidence. Group totals 5/5, 4/4, 19/19 respectively. Setup 1.51-9.77s; call 0.01-2.78s. No timeout, behavioral RED or source/test edits. Previous Compensation Claim tool safety blocker retained; no retry. Broader persistence acceptance partial.
+
+27 additional distinct PASS. SQLite 120/194 PASS, 74 without confirmed verdict; PG 24/73 and transport 63/63 unchanged. No PG run or background job. Historical baselines preserved. B3 PARTIAL; B4 HOLD; ENFORCED OFF; RELEASE HOLD. Next: remaining Task Projection, Admission Publication Mode and other unverified manifest groups, subject to tool authorization.
