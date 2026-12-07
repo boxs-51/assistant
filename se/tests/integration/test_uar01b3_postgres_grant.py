@@ -306,7 +306,7 @@ async def test_pg_tcp_live_queue_grant_boundary(pg_chat_grant_graph, monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["current", "regrant", "after_claim", "post_commit"])
+@pytest.mark.parametrize("change", ["current", "regrant", "after_claim", "after_inference", "lease_lost", "post_commit"])
 async def test_pg_root_admission_grant_epoch_aba(pg_grant_graph, change):
     from se.src.application.personal_agents import canonical_agent_values, owner_agent_definition
     from se.src.infrastructure.storage.models.sql.agent.definition import PersonalAgentDefinitionRecord
@@ -353,6 +353,8 @@ async def test_pg_root_admission_grant_epoch_aba(pg_grant_graph, change):
         target, name = {
             "regrant": (svc, "start_root_task_scoped_execution"),
             "after_claim": (store, "require_owned_task_handoff"),
+            "after_inference": (rt._inference, "complete"),
+            "lease_lost": (store, "require_owned_task_handoff"),
             "post_commit": (svc, "finish_task_scoped_execution"),
         }[change]
         original = getattr(target, name)
@@ -363,6 +365,12 @@ async def test_pg_root_admission_grant_epoch_aba(pg_grant_graph, change):
             if not changed:
                 changed = True
                 await regrant()
+                if change == "lease_lost":
+                    from datetime import datetime, timedelta, timezone
+                    async with store.uow_factory() as uow:
+                        row = await uow.agents.get_execution(ctx.execution_id)
+                        row.lease_expires_at = datetime.now(timezone.utc)-timedelta(seconds=1)
+                        await uow.commit()
             return result
         setattr(target, name, boundary)
     sup = AgentExecutionSupervisor()
@@ -370,11 +378,10 @@ async def test_pg_root_admission_grant_epoch_aba(pg_grant_graph, change):
         if change != "current":
             with pytest.raises(LeaseAuthorityConflictError):
                 await rt.run_owned_root_task(sup, ctx)
-            assert rt._inference.calls == int(change == "post_commit")
+            assert rt._inference.calls == int(change in {"post_commit", "after_inference"})
             row = await store.load_execution(ctx.execution_id)
-            if change == "after_claim":
-                # Existing runtime authority-loss contract preserves the durable
-                # owner; never force-release an acquired claim on policy denial.
+            if change == "lease_lost":
+                # A stale lease must never release another authority\'s capacity.
                 assert row.state == "RUNNING" and row.owner_instance_id is not None
                 assert row.result is None
             else:
@@ -383,7 +390,12 @@ async def test_pg_root_admission_grant_epoch_aba(pg_grant_graph, change):
         else:
             assert (await rt.run_owned_root_task(sup, ctx)).state is AgentLoopState.COMPLETED
             assert rt._inference.calls == 1
-        assert (await svc.get_budget(ctx.task_id)).active_executions == int(change == "after_claim")
+        budget = await svc.get_budget(ctx.task_id)
+        assert budget.active_executions == int(change == "lease_lost")
+        if change in {"after_claim", "after_inference"}:
+            assert row.result is None and "_uar_runner_claim" not in row.context_state
+        if change == "after_inference":
+            assert budget.used_inference_calls == 1
         assert (await store.load_execution(ctx.execution_id)).context_state["_uar_fresh_lease"]["grant_epoch"] == 2
     finally:
         await sup.shutdown()
@@ -421,7 +433,7 @@ async def test_pg_tcp_replay_remaining_boundaries(pg_chat_grant_graph, monkeypat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,delegated", [("retry",False),("fork",True),("aggregate",False)])
-@pytest.mark.parametrize("change", ["current","regrant","resume_current","resume_regrant"])
+@pytest.mark.parametrize("change", ["current","regrant","resume_current","resume_regrant","after_claim_regrant"])
 async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegated, change):
     from se.src.application.personal_agents import canonical_agent_values, owner_agent_definition
     from se.src.infrastructure.storage.models.sql.agent.definition import PersonalAgentDefinitionRecord
@@ -476,7 +488,7 @@ async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegate
         result = await getattr(store,"activate_"+kind+"_execution")(boot,identity=identity,
             require_active_owner=True,lease_owner_instance_id="worker-a",lease_seconds=120,catalog=catalog)
         assert result.renewable_lease.grant_epoch == 2
-        if not change.startswith("resume_"):
+        if change == "regrant":
             await regrant()
         return result
     try:
@@ -509,7 +521,18 @@ async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegate
                 assert result.renewable_lease.grant_epoch == 2
                 assert result.renewable_lease.lease_generation == 2
             return
-        if change == "regrant":
+        if change == "after_claim_regrant":
+            original = store.require_owned_task_handoff
+            changed = False
+            async def claim(*args, **kwargs):
+                nonlocal changed
+                result = await original(*args, **kwargs)
+                if not changed:
+                    changed = True
+                    await regrant()
+                return result
+            store.require_owned_task_handoff = claim
+        if change.endswith("regrant"):
             with pytest.raises(LeaseAuthorityConflictError):
                 await rt.run_owned_task_activation(sup,ctx,activate)
             assert rt._inference.calls == 0
@@ -517,7 +540,7 @@ async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegate
             assert (await rt.run_owned_task_activation(sup,ctx,activate)).state is AgentLoopState.COMPLETED
             assert rt._inference.calls == 1
         row = await store.load_execution(eid)
-        assert row.state == ("CANCELLED" if change == "regrant" else "COMPLETED")
+        assert row.state == ("CANCELLED" if change.endswith("regrant") else "COMPLETED")
         assert row.owner_instance_id is None
         after = await svc.get_budget(task)
         assert after.active_executions == before.active_executions-1

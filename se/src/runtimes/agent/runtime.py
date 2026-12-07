@@ -2724,9 +2724,21 @@ class AgentRuntime:
                 raise
             except Exception as exc:
                 if fresh_lease is not None and isinstance(exc, LeaseAuthorityConflictError):
-                    # Authority loss is not ordinary failure; leave the current
-                    # durable owner untouched. Preserve LEGACY failure semantics.
+                    # The heartbeat has drained. An epoch-bound runner whose
+                    # grant was denied may release only its own exact live
+                    # lease/revision, without publishing a result. Loss of
+                    # lease authority itself must never trigger this release.
                     context.cancellation_event.set()
+                    if (renewable_lease is not None
+                            and renewable_lease.grant_epoch is not None
+                            and exc.code == "LEASE_RUNNER_GRANT_REJECTED"):
+                        context.freeze_active_budget()
+                        try:
+                            await self._cancel_durable_revision(
+                                context, revision, error_message="TASK_RUNNER_GRANT_REJECTED",
+                                fresh_lease=fresh_lease)
+                        except LeaseAuthorityConflictError:
+                            pass
                     raise
                 if resume_plan is not None and not ack_complete:
                     await cancel_or_recover(revision, str(exc))
