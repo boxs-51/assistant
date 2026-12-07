@@ -418,6 +418,16 @@ async def _require_durable_delivery(container, identity, server_idempotency,
     return current
 
 
+async def _require_duplicate_pending(container, identity, server_idempotency, payload):
+    """A losing attempt owns no execution, only an authorized canonical pointer."""
+    current = await _read_durable_delivery(container, identity, server_idempotency)
+    if (payload.get("status") != "PENDING_OR_COMMITTED"
+            or (payload.get("session_id"), payload.get("turn_id")) != (
+                current.body.get("session_id"), current.body.get("turn_id"))
+            or current.status_code == 410):
+        raise HTTPException(status_code=403, detail={"error_code": "CURRENT_GRANT_REVOKED"})
+
+
 @router.post("/v1/chat/completions")
 async def chat_completions_proxy(
     request: Request, 
@@ -800,6 +810,16 @@ async def chat_completions_proxy(
                         if tuple(delivery) != (accepted_execution_id, accepted_execution_epoch):
                             continue
 
+                    if durable_http and item_kind == "pending" and not delivery:
+                        if accepted_execution_epoch is not None:
+                            continue
+                        try:
+                            await _require_duplicate_pending(container, identity, server_idempotency, item)
+                        except HTTPException as exc:
+                            yield f"data: {json.dumps(exc.detail)}\n\n"
+                            break
+                        if accepted_execution_epoch is not None:
+                            continue
                     if item_kind == "durable_error":
                         item = current.body["detail"]
                     if item_kind == "pending":
@@ -1037,6 +1057,10 @@ async def chat_completions_proxy(
                     raise HTTPException(status_code=current.status_code, detail=current.body["detail"])
                 if http_status == 200:
                     return current.body["response"]
+            if durable_http and http_status == 202 and accepted_execution_epoch is None:
+                await _require_duplicate_pending(container, identity, server_idempotency, response_body)
+                if accepted_execution_epoch is not None:
+                    raise HTTPException(status_code=403, detail={"error_code": "CURRENT_GRANT_REVOKED"})
             if http_status != 200:
                 return JSONResponse(
                     status_code=http_status, content=response_body,

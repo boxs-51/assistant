@@ -60,6 +60,20 @@ class _DeliveryBus:
                    "idempotency_key_digest": self.key, "client_intent_digest": self.intent,
                    "idempotency_endpoint": "/v1/chat/completions",
                    "require_grant_epoch": True}
+        if self.outcome == "duplicate":
+            request.update(session_id="canonical-leader", turn_id="leader-turn")
+            await self.service.persist_request_messages(**request)
+            await self.service.claim_execution(
+                session_id=request["session_id"], turn_id=request["turn_id"],
+                owner_user_id=OWNER, organization_id=ORG, agent_id=request["agent_id"],
+                execution_id="leader-exec", require_grant_epoch=True)
+            await self.send("chat.request.pending", inbound, {
+                "attempt_id": ATTEMPT, "status": "PENDING_OR_COMMITTED",
+                "session_id": request["session_id"], "turn_id": request["turn_id"],
+                "retryable": True})
+            if self.revoke:
+                self.grant.epoch += 1
+            return
         await self.service.persist_request_messages(**request)
         epoch = await self.service.claim_execution(
             session_id=inbound.session_id, turn_id=inbound.turn_id,
@@ -110,7 +124,7 @@ class _DeliveryBus:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["completed", "waiting", "failed"])
+@pytest.mark.parametrize("outcome", ["completed", "waiting", "failed", "duplicate"])
 @pytest.mark.parametrize("transport_mode", ["asgi", "tcp"])
 @pytest.mark.parametrize("stream", [False, True], ids=["http", "sse"])
 @pytest.mark.parametrize("revoke", [True, False], ids=["revoked", "current"])
@@ -156,7 +170,7 @@ async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke
         assert "foreign-result" not in response.text
         assert not any(bus.handlers.values())
         expected = {"completed": CONTENT, "waiting": "WAITING_FOR_CONNECTION",
-                    "failed": FAILURE}[outcome]
+                    "failed": FAILURE, "duplicate": "PENDING_OR_COMMITTED"}[outcome]
         if revoke:
             assert expected not in response.text
             assert "CURRENT_GRANT_REVOKED" in response.text
@@ -164,10 +178,10 @@ async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke
             assert "data: [DONE]" not in response.text
         else:
             assert response.status_code == (200 if stream else {"completed": 200,
-                       "waiting": 202, "failed": 409}[outcome])
+                       "waiting": 202, "failed": 409, "duplicate": 202}[outcome])
             assert expected in response.text
             if stream:
-                assert ("data: [DONE]" in response.text) == (outcome != "waiting")
+                assert ("data: [DONE]" in response.text) == (outcome not in {"waiting", "duplicate"})
     finally:
         if server is not None:
             await _stop_gateway(server, server_task)
