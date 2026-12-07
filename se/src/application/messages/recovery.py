@@ -6,6 +6,7 @@ existing SQL UoW and its CR-02 Member -> Agent -> Session -> Receipt order.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from sqlalchemy import select, func
 
@@ -33,6 +34,16 @@ async def _lock_running_r12_lease(
         or type(lease_generation) is not int or lease_generation <= 0
     ):
         raise MessageTurnConflictError("Invalid R12 execution fence.")
+    # Renewable provenance is created with its execution and retained across
+    # release/resume. Never wait on a known renewable row while holding the
+    # Chat grant lock: its Task writer may be waiting for that same grant.
+    preview = (await uow.session.execute(
+        select(AgentExecutionRecord.context_state).where(
+            AgentExecutionRecord.id == execution_id,
+        )
+    )).scalar_one_or_none()
+    if isinstance(preview, Mapping) and "_uar_fresh_lease" in preview:
+        raise MessageTurnConflictError("Renewable execution is not R12 authority.")
     # SELECT FOR UPDATE must precede the canonical Session/Receipt locks.
     # SQLite test fixture cannot prove physical SQL row-lock concurrency.
     record = (await uow.session.execute(
@@ -43,6 +54,7 @@ async def _lock_running_r12_lease(
     now = _utc((await uow.session.execute(select(func.now()))).scalar_one())
     if (
         record is None or record.state != "RUNNING"
+        or (isinstance(record.context_state, Mapping) and "_uar_fresh_lease" in record.context_state)
         or record.session_id != session_id or record.agent_id != agent_id
         or record.owner_instance_id != owner_instance_id
         or record.lease_generation != lease_generation

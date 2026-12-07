@@ -245,3 +245,27 @@ async def test_pg_tcp_replay_grant_boundary(pg_chat_grant_graph, outcome, revoke
                 Member.user_id == OWNER, Member.organization_id == ORG))).scalar_one()
             assert epoch == 3
     await assert_replay_sse_boundary(sessions, authority, revoke_grant if revoke else None, outcome)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("locked", [False, True])
+async def test_pg_r12_reader_rejects_renewable_task_lease(pg_grant_graph, locked):
+    from se.src.application.messages.recovery import require_active_r12_recovery_lease
+    from se.src.application.messages.errors import MessageTurnConflictError
+    from se.tests.integration.test_uar01b3_live_grant import admitted
+    sessions, factory, store = pg_grant_graph
+    _, _, ctx, _, lease = await admitted((sessions, service_for(store), store))
+    async with factory() as task, factory() as chat:
+        if locked:
+            await task.agents.lock_task_projection_lease(ctx.execution_id,
+                lease.projection_fence(ctx.execution_id))
+        await chat.session.execute(text("SET LOCAL lock_timeout = '500ms'"))
+        with pytest.raises(MessageTurnConflictError):
+            await require_active_r12_recovery_lease(chat, execution_id=ctx.execution_id,
+                session_id=ctx.session_id, agent_id=ctx.agent_id,
+                owner_instance_id=lease.owner_instance_id, lease_generation=lease.lease_generation)
+        await chat.rollback()
+        await task.rollback()
+    row = await store.load_execution(ctx.execution_id)
+    assert row.state == "RUNNING" and row.revision == 1
+    assert row.context_state["_uar_fresh_lease"] == lease.marker()
