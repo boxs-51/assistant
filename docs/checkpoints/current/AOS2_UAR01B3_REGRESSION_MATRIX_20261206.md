@@ -771,3 +771,81 @@ Additional exact current-source PASS selectors:
 - se/tests/integration/test_uar01b3_raw_authority.py::test_raw_activation_cannot_use_leased_task_execution[aggregate]
 
 144/194 PASS; 50 NOT_RUN at interim cut. All unique selectors. No source changes. B3 PARTIAL; B4 HOLD; ENFORCED OFF.
+
+## 24128acf final regression receipt (2026-12-07)
+Job 11aa2ecb5f4a735089ca2f7de0992920 exited 0, output complete, CHAIN_COMPLETE 0. All 65 JSONL receipts reconciled; SHA256 78acd57a68280399fd52eb8a419bc357a2a45b5058c220b8f0e19ce721f90b3c. Production 24128acf; test-only 7fe23f08.
+
+| Batch | PASS | Exit | Summary |
+| --- | ---: | ---: | --- |
+| 49 | 3 | 0 | 3 passed, 1 warning in 20.15s |
+| 50 | 3 | 0 | 3 passed, 1 warning in 31.99s |
+| 51 | 3 | 0 | 3 passed, 1 warning in 33.51s |
+| 52 | 3 | 0 | 3 passed, 1 warning in 31.02s |
+| 53 | 3 | 0 | 3 passed, 1 warning in 31.99s |
+| 54 | 3 | 0 | 3 passed, 1 warning in 32.98s |
+| 55 | 3 | 0 | 3 passed, 1 warning in 21.53s |
+| 56 | 3 | 0 | 3 passed, 1 warning in 14.87s |
+| 57 | 3 | 0 | 3 passed, 1 warning in 16.18s |
+| 58 | 3 | 0 | 3 passed, 1 warning in 36.18s |
+| 59 | 3 | 0 | 3 passed, 1 warning in 35.15s |
+| 60 | 3 | 0 | 3 passed, 1 warning in 36.05s |
+| 61 | 3 | 0 | 3 passed, 1 warning in 35.31s |
+| 62 | 3 | 0 | 3 passed, 1 warning in 35.24s |
+| 63 | 3 | 0 | 3 passed, 1 warning in 37.59s |
+| 64 | 3 | 0 | 3 passed, 1 warning in 35.83s |
+| 65 | 2 | 0 | 2 passed, 1 warning in 21.98s |
+
+Additional exact current-source PASS selectors:
+
+- se/tests/integration/test_uar01b3_raw_authority.py::test_raw_tool_projection_parent_and_fence
+- se/tests/integration/test_uar01b3_raw_authority.py::test_fresh_waiting_exact_replay_preserves_winner
+- se/tests/integration/test_uar01b3_raw_publication.py::test_raw_publication_requires_current_grant[checkpoint]
+- se/tests/integration/test_uar01b3_raw_publication.py::test_raw_publication_requires_current_grant[raw_checkpoint]
+- se/tests/integration/test_uar01b3_raw_publication.py::test_raw_publication_requires_current_grant[finish]
+- se/tests/integration/test_uar01b3_raw_publication.py::test_raw_publication_requires_current_grant[raw_finish]
+- se/tests/integration/test_uar01b3_raw_publication.py::test_publication_proof_is_single_use_and_transaction_local
+- se/tests/integration/test_uar01b3_raw_publication.py::test_noop_publication_callback_is_not_authority
+- se/tests/integration/test_uar01b3_raw_publication.py::test_compensation_cannot_publish_result
+- se/tests/integration/test_uar01b3_raw_r6_authority.py::test_raw_result_requires_r6_outcome[absent-success]
+- se/tests/integration/test_uar01b3_raw_r6_authority.py::test_raw_result_requires_r6_outcome[inflight]
+- se/tests/integration/test_uar01b3_raw_r6_authority.py::test_raw_result_requires_r6_outcome[terminal-forged]
+- se/tests/integration/test_uar01b3_raw_r6_authority.py::test_raw_result_requires_r6_outcome[foreign-invocation]
+- se/tests/integration/test_uar01b3_raw_r6_authority.py::test_raw_result_requires_r6_outcome[local-running]
+- se/tests/integration/test_uar01b3_raw_r6_authority.py::test_raw_promotion_requires_terminal_proof
+- se/tests/integration/test_uar01b3_raw_r6_authority.py::test_raw_tool_call_unique_invocation_binding[existing-invocation]
+- se/tests/integration/test_uar01b3_raw_r6_authority.py::test_raw_tool_call_unique_invocation_binding[existing-binding]
+- se/tests/integration/test_uar01b3_released_resume_reproof.py::test_released_resume_receipt_corruption_denied[WAITING]
+- se/tests/integration/test_uar01b3_released_resume_reproof.py::test_released_resume_receipt_corruption_denied[COMPLETED]
+- se/tests/integration/test_uar01b3_renewable_task_finish.py::test_task_budget_finish_releases_once[COMPLETED]
+- se/tests/integration/test_uar01b3_renewable_task_finish.py::test_task_budget_finish_releases_once[FAILED]
+- se/tests/integration/test_uar01b3_renewable_task_finish.py::test_task_budget_finish_releases_once[CANCELLED]
+- se/tests/integration/test_uar01b3_renewable_task_finish.py::test_task_budget_finish_releases_once[TIMEOUT]
+- se/tests/integration/test_uar01b3_renewable_task_finish.py::test_task_budget_waiting_release_and_replay
+- se/tests/integration/test_uar01b3_renewable_task_finish.py::test_task_budget_waiting_rollback_after_stage
+- se/tests/integration/test_uar01b3_renewable_task_finish.py::test_task_budget_finish_wrong_scope_and_no_raw_bypass
+- se/tests/integration/test_uar01b3_renewable_task_finish.py::test_task_budget_waiting_expiry_after_stage
+- se/tests/integration/test_uar01b3_result_publication.py::test_result_publication_rechecks_grant_in_writer[checkpoint]
+- se/tests/integration/test_uar01b3_result_publication.py::test_result_publication_rechecks_grant_in_writer[terminal]
+- se/tests/integration/test_uar01b3_result_publication.py::test_completion_event_follows_durable_commit
+- se/tests/integration/test_uar01b3_resume_receipt_binding.py::test_resume_tampered_staged_receipt_rolls_back
+- se/tests/integration/test_uar01b3_resume_receipt_binding.py::test_resume_corrupt_committed_receipt_revokes_write_authority
+- se/tests/integration/test_uar01b3_runner_identity_seed.py::test_runner_agent_identity_snapshot[fork]
+- se/tests/integration/test_uar01b3_runner_identity_seed.py::test_runner_agent_identity_snapshot[retry]
+- se/tests/integration/test_uar01b3_runner_identity_seed.py::test_runner_agent_identity_snapshot[aggregate]
+- se/tests/integration/test_uar01b3_runner_identity_seed.py::test_resume_principal_snapshot
+- se/tests/integration/test_uar01b3_runner_identity_seed.py::test_root_principal_snapshot
+- se/tests/integration/test_uar01b3_single_use_runner.py::test_independent_runtimes_cannot_consume_same_activation
+- se/tests/integration/test_uar01b3_single_use_runner.py::test_claim_is_immutable_and_single_use
+- se/tests/integration/test_uar01b3_single_use_runner.py::test_claim_rollback_stale_and_release
+- se/tests/integration/test_uar01b3_single_use_runner.py::test_raw_cas_cannot_inject_reserved_runner_claim
+- se/tests/integration/test_uar01b3_task_projection.py::test_task_projection_write_and_raw_lifecycle_denial[retry-False]
+- se/tests/integration/test_uar01b3_task_projection.py::test_task_projection_write_and_raw_lifecycle_denial[fork-True]
+- se/tests/integration/test_uar01b3_task_projection.py::test_task_projection_write_and_raw_lifecycle_denial[aggregate-False]
+- se/tests/integration/test_uar01b3_task_projection_controls.py::test_task_projection_same_worker_cross_execution_and_rollback
+- se/tests/integration/test_uar01b3_task_projection_controls.py::test_task_projection_stale_generation_after_resume
+- se/tests/integration/test_uar01b3_task_projection_controls.py::test_task_raw_tool_projection_integrity[foreign-result]
+- se/tests/integration/test_uar01b3_task_projection_controls.py::test_task_raw_tool_projection_integrity[arguments]
+- se/tests/integration/test_uar01b3_task_projection_controls.py::test_task_raw_tool_projection_integrity[committed-result]
+- se/tests/integration/test_uar01b3_task_projection_root.py::test_task_root_projection_and_remote_promotion
+
+Final SQLite: 194/194 PASS, 43 files, 65 batches, 0 FAIL/SKIP/NOT_RUN; anyio assert-rewrite warning only. Separate PG/TCP 70/70, transport 61/61 and corrected R7 oracle 1/1 retained. B3 enumerated regression gate PASS; broader B3 acceptance PARTIAL pending residual scope review (cross-organization identity continuity not independently certified; historical Alembic-head assertion outside matrix). B4 HOLD, ENFORCED OFF, RELEASE HOLD. No activation, source changes, push, merge or deployment.
