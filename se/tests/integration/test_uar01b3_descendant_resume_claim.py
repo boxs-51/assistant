@@ -14,6 +14,9 @@ async def seed(graph, kind, delegated):
     svc, store, lease, row, identity = await active_descendant(graph, kind, delegated)
     v, cp = checkpoint_for(row)
     await wait(svc, lease, row, v, cp)
+    return svc, store, lease, plan_for_waiting(row, cp, identity)
+
+def plan_for_waiting(row, cp, identity):
     plan = replace(_plan(revision=row.revision+1), execution_id=row.id,
         checkpoint_id=cp["checkpoint_id"], task_id=row.task_id, branch_id=row.branch_id,
         session_id=row.session_id, agent_id=row.agent_id, correlation_id=row.correlation_id,
@@ -21,7 +24,7 @@ async def seed(graph, kind, delegated):
         base_execution_id=row.base_execution_id, base_checkpoint_id=row.base_checkpoint_id,
         iteration=0, remaining_active_budget_seconds=10.0, target_user_id=identity.user_id,
         ordered_tool_call_ids=(), invocation_actions=(), transcript_snapshot=())
-    return svc, store, lease, replace(plan, plan_fingerprint=resume_plan_fingerprint(plan))
+    return replace(plan, plan_fingerprint=resume_plan_fingerprint(plan))
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,delegated", [("retry",False),("fork",True),("aggregate",False)])

@@ -5168,6 +5168,7 @@ class DurableAgentStore:
     async def _consume_resume_claim_once(
         self,
         spec: ResumeClaimConsumeSpec,
+        *, context=None, catalog=None,
     ) -> ResumeClaimConsumeResult | ResumeClaimError:
         plan = spec.plan
         now_utc = _utc_datetime(spec.now_utc)
@@ -5680,6 +5681,13 @@ class DurableAgentStore:
                     await uow.agents.require_released_task_source(released)
                     if previous_lease.task_id != plan.task_id or previous_lease.branch_id != plan.branch_id:
                         raise ValueError("Renewable resume scope changed.")
+                    if previous_lease.grant_epoch is not None or catalog is not None:
+                        if (context is None or context.identity.user_id != plan.target_user_id
+                                or context.execution_id != plan.execution_id
+                                or context.prepared_principal_fingerprint != spec.runner_principal_fingerprint
+                                or spec.runner_principal_fingerprint != runner_principal_fingerprint(context.agent, context.identity)):
+                            raise LeaseAuthorityConflictError("LEASE_RUNNER_GRANT_REJECTED", "Resume grant principal unavailable.")
+                        await self._require_live_task_runner_grant_in_uow(uow, released, context, catalog)
                     renewed_lease = replace(previous_lease,
                         owner_instance_id=spec.lease_owner_instance_id,
                         lease_generation=previous_lease.lease_generation + 1)
@@ -5814,6 +5822,7 @@ class DurableAgentStore:
     async def consume_resume_claim(
         self,
         spec: ResumeClaimConsumeSpec,
+        *, context=None, catalog=None,
     ) -> ResumeClaimConsumeResult:
         """Atomically acquire R7-F durable resume authority.
 
@@ -5825,7 +5834,7 @@ class DurableAgentStore:
 
         for _ in range(8):
             try:
-                outcome = await self._consume_resume_claim_once(spec)
+                outcome = await self._consume_resume_claim_once(spec, context=context, catalog=catalog)
                 if isinstance(outcome, ResumeClaimDeferred):
                     # Activity-epoch / aggregate-activity conflicts are
                     # transactionally rolled back and retain the same CREATED

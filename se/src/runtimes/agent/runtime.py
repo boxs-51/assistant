@@ -2469,7 +2469,9 @@ class AgentRuntime:
             raise ExecutionConflictError("RENEWABLE_RESUME_PRINCIPAL_CHANGED")
         spec = replace(spec, runner_principal_fingerprint=principal)
         return await self.run_owned_task_activation(
-            supervisor, context, lambda: self._durable_store.consume_resume_claim(spec),
+            supervisor, context, lambda: self._durable_store.consume_resume_claim(
+                spec, **({"context": context, "catalog": self.personal_agent_catalog}
+                         if self.personal_agent_catalog is not None else {})),
             _resume_plan=plan, _on_ready=on_ready)
 
     async def run_owned_task_activation(self, supervisor, context: AgentExecutionContext, activate, *, _resume_plan=None, _on_ready=None, _root=False):

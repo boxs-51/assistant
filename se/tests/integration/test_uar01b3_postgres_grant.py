@@ -421,7 +421,7 @@ async def test_pg_tcp_replay_remaining_boundaries(pg_chat_grant_graph, monkeypat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,delegated", [("retry",False),("fork",True),("aggregate",False)])
-@pytest.mark.parametrize("change", ["current","regrant"])
+@pytest.mark.parametrize("change", ["current","regrant","resume_current","resume_regrant"])
 async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegated, change):
     from se.src.application.personal_agents import canonical_agent_values, owner_agent_definition
     from se.src.infrastructure.storage.models.sql.agent.definition import PersonalAgentDefinitionRecord
@@ -459,10 +459,8 @@ async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegate
     rt.personal_agent_catalog = catalog
     sup = AgentExecutionSupervisor()
     before = await svc.get_budget(task)
-    async def activate():
-        result = await getattr(store,"activate_"+kind+"_execution")(boot,identity=identity,
-            require_active_owner=True,lease_owner_instance_id="worker-a",lease_seconds=120,catalog=catalog)
-        if change == "regrant":
+    async def regrant():
+        if change.endswith("regrant"):
             async with sessions() as db:
                 await _revoke(db)
                 await db.commit()
@@ -474,8 +472,43 @@ async def test_pg_descendant_activation_epoch_aba(pg_grant_graph, kind, delegate
                 witness = await ChatGrantEpochAuthority(catalog=catalog).lock_current(
                     uow=uow,user_id=owner,organization_id="pg-org",agent_id=ctx.agent_id)
                 assert witness.epoch == 4
+    async def activate():
+        result = await getattr(store,"activate_"+kind+"_execution")(boot,identity=identity,
+            require_active_owner=True,lease_owner_instance_id="worker-a",lease_seconds=120,catalog=catalog)
+        assert result.renewable_lease.grant_epoch == 2
+        if not change.startswith("resume_"):
+            await regrant()
         return result
     try:
+        if change.startswith("resume_"):
+            from dataclasses import replace
+            from se.tests.integration.test_uar01b3_descendant_waiting import checkpoint_for, wait
+            from se.tests.integration.test_uar01b3_descendant_resume_claim import plan_for_waiting
+            from se.tests.integration.test_uar01b3_renewable_resume_claim import spec_for
+            from se.src.runtimes.agent.resume_claim import ResumeClaimRejected
+            activation = await activate()
+            row = await store.load_execution(eid)
+            v, cp = checkpoint_for(row)
+            await wait(svc,activation.renewable_lease,row,v,cp)
+            plan = plan_for_waiting(row,cp,identity)
+            resumed = await store.prepare_resume_plan_context(plan,identity=identity,agent=ctx.agent)
+            spec = await spec_for(store,plan,owner="worker-a")
+            spec = replace(spec,runner_principal_fingerprint=resumed.prepared_principal_fingerprint)
+            released = await svc.get_budget(task)
+            await regrant()
+            if change == "resume_regrant":
+                with pytest.raises(ResumeClaimRejected):
+                    await store.consume_resume_claim(spec,context=resumed,catalog=catalog)
+                saved = await store.load_execution(eid)
+                assert saved.state == "WAITING" and saved.revision == row.revision+1
+                assert (await svc.get_budget(task)).model_dump() == released.model_dump()
+                async with store.uow_factory() as uow:
+                    assert (await uow.agents.get_resume_claim(spec.claim_id)).state == "CREATED"
+            else:
+                result = await store.consume_resume_claim(spec,context=resumed,catalog=catalog)
+                assert result.renewable_lease.grant_epoch == 2
+                assert result.renewable_lease.lease_generation == 2
+            return
         if change == "regrant":
             with pytest.raises(LeaseAuthorityConflictError):
                 await rt.run_owned_task_activation(sup,ctx,activate)
