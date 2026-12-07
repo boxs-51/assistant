@@ -269,3 +269,37 @@ async def test_pg_r12_reader_rejects_renewable_task_lease(pg_grant_graph, locked
     row = await store.load_execution(ctx.execution_id)
     assert row.state == "RUNNING" and row.revision == 1
     assert row.context_state["_uar_fresh_lease"] == lease.marker()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "waiting", "failed", "duplicate"])
+@pytest.mark.parametrize("stream", [False, True], ids=["http", "sse"])
+@pytest.mark.parametrize("change", ["current", "revoke", "regrant"])
+async def test_pg_tcp_live_queue_grant_boundary(pg_chat_grant_graph, monkeypatch, outcome, stream, change):
+    from se.tests.transport.test_uar01b3_delivery_revocation import (
+        OWNER, ORG, assert_live_delivery_boundary,
+    )
+    from se.tests.architecture.test_f4_message_asset_integration import _Uow
+    sessions = pg_chat_grant_graph
+    await _seed(sessions, owner=OWNER, organization=ORG)
+    authority = _authority("agent-coordinator")
+    async def revoke_grant():
+        async with sessions() as db:
+            await _revoke(db)
+            await db.commit()
+        if change == "regrant":
+            async with sessions() as db:
+                await db.execute(insert(role_permission_association),
+                    dict(role_id="pg-role", permission_id="pg-permission"))
+                await db.commit()
+            async with _Uow(sessions) as uow:
+                witness = await authority.lock_current(uow=uow, user_id=OWNER,
+                    organization_id=ORG, agent_id="agent-coordinator")
+                assert witness.epoch == 4
+        async with sessions() as db:
+            epoch = (await db.execute(select(Member.auth_grant_epoch).where(
+                Member.user_id == OWNER, Member.organization_id == ORG))).scalar_one()
+            assert epoch == (4 if change == "regrant" else 3)
+    await assert_live_delivery_boundary(monkeypatch, sessions, authority, stream,
+        change != "current", "tcp", outcome,
+        revoke_grant=revoke_grant if change != "current" else None)

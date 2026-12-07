@@ -29,11 +29,12 @@ class _Grant:
 
 
 class _DeliveryBus:
-    def __init__(self, service, grant, stream, revoke, outcome="completed", *, key=KEY, intent=INTENT):
+    def __init__(self, service, grant, stream, revoke, outcome="completed", *, key=KEY, intent=INTENT, after_enqueue=None):
         self.service, self.grant = service, grant
         self.stream, self.revoke = stream, revoke
         self.outcome = outcome
         self.key, self.intent = key, intent
+        self.after_enqueue = after_enqueue
         self.handlers = defaultdict(list)
         self.tasks = []
 
@@ -54,6 +55,12 @@ class _DeliveryBus:
         self.tasks.append(task)
         return task
 
+    async def _finish_enqueue(self):
+        if self.after_enqueue is not None:
+            await self.after_enqueue()
+        elif self.revoke:
+            self.grant.epoch += 1
+
     async def dispatch(self, inbound):
         request = {**input_request(), "session_id": inbound.session_id,
                    "turn_id": inbound.turn_id, "organization_id": ORG,
@@ -71,8 +78,7 @@ class _DeliveryBus:
                 "attempt_id": ATTEMPT, "status": "PENDING_OR_COMMITTED",
                 "session_id": request["session_id"], "turn_id": request["turn_id"],
                 "retryable": True})
-            if self.revoke:
-                self.grant.epoch += 1
+            await self._finish_enqueue()
             return
         await self.service.persist_request_messages(**request)
         epoch = await self.service.claim_execution(
@@ -99,8 +105,7 @@ class _DeliveryBus:
                                 {**claim, "status": "WAITING_FOR_CONNECTION",
                                  "session_id": inbound.session_id, "turn_id": inbound.turn_id,
                                  "retryable": True})
-            if self.revoke:
-                self.grant.epoch += 1
+            await self._finish_enqueue()
             return
         message = await self.service.persist_message(
             session_id=inbound.session_id, turn_id=inbound.turn_id,
@@ -119,8 +124,7 @@ class _DeliveryBus:
         await self.send("chat.output.committed", inbound,
                         {**claim, "response": committed_response(message)})
         # Callbacks have queued all frames; revoke before the consumer resumes.
-        if self.revoke:
-            self.grant.epoch += 1
+        await self._finish_enqueue()
 
 
 @pytest.mark.asyncio
@@ -131,9 +135,29 @@ class _DeliveryBus:
 async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke, transport_mode, outcome):
     engine, sessions = await _database()
     grant = _Grant()
+    try:
+        await assert_live_delivery_boundary(monkeypatch, sessions, grant, stream, revoke, transport_mode, outcome)
+    finally:
+        await engine.dispose()
+
+
+async def assert_live_delivery_boundary(monkeypatch, sessions, grant, stream, revoke, transport_mode, outcome, revoke_grant=None):
     factory = lambda: _Uow(sessions)
+    ready = asyncio.Event()
+    async def after_enqueue():
+        try:
+            await revoke_grant()
+        finally:
+            ready.set()
+    if revoke_grant is not None:
+        original = chat_router._read_durable_delivery
+        async def read(*args, **kwargs):
+            await asyncio.wait_for(ready.wait(), 10)
+            return await original(*args, **kwargs)
+        monkeypatch.setattr(chat_router, "_read_durable_delivery", read)
     bus = _DeliveryBus(CanonicalMessageService(factory, grant_epoch_authority=grant),
-                       grant, stream, revoke, outcome)
+                       grant, stream, revoke, outcome,
+                       after_enqueue=after_enqueue if revoke_grant is not None else None)
     async def preflight(*args):
         return None, {"attempt_id": ATTEMPT, "key_digest": KEY, "intent_digest": INTENT}
     monkeypatch.setattr(chat_router, "_durable_http_idempotency_preflight", preflight)
@@ -186,7 +210,6 @@ async def test_delivery_rechecks_grant_after_enqueue(monkeypatch, stream, revoke
         if server is not None:
             await _stop_gateway(server, server_task)
         await asyncio.gather(*bus.tasks, return_exceptions=True)
-        await engine.dispose()
 
 
 @pytest.mark.asyncio
