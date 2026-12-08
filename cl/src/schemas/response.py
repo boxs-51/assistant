@@ -27,7 +27,7 @@ class GatewayToolRiskWarning(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     object: Literal["tool_risk_warning"]
-    capability_id: str = Field(min_length=1, max_length=255, pattern=r"^[a-zA-Z0-9_.:+/-]+$")
+    capability_id: str = Field(min_length=1, max_length=255)
     invocation_id: str = Field(min_length=1, max_length=255)
     attempt: int = Field(ge=1)
     sources: List[Literal["project", "session", "prompt"]] = Field(min_length=1, max_length=3)

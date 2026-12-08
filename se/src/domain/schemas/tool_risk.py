@@ -5,7 +5,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 
-CapabilityId = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_.:+/-]+$", max_length=255)]
+CapabilityId = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 ArgumentName = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 ArgumentValue = Annotated[str, StringConstraints(max_length=2048)]
 ScopeId = Annotated[str, StringConstraints(min_length=1, max_length=255)]

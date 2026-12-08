@@ -243,7 +243,7 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                     caller_iteration_remaining
                 ),
                 invocation_id=request.invocation_id,
-                turn_id=context.metadata.get("turn_id"),
+                turn_id=context.chat_turn_id,
                 request_id=context.request_id,
                 session_id=context.session_id,
                 task_id=context.task_id,
@@ -258,6 +258,7 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                 metadata={
                     **context.metadata,
                     **request.metadata,
+                    **({"turn_id": context.metadata["turn_id"]} if context.metadata.get("turn_id") else {}),
                     "tool_call_id": request.tool_call_id,
                     "invocation_id": request.invocation_id,
                 },

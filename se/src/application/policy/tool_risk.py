@@ -57,10 +57,11 @@ class ToolRiskWarningService:
 
     async def before_dispatch(
         self, invocation, arguments: Mapping[str, Any],
+        *, chat_turn_id: str | None = None,
     ) -> None:
         if not self._settings.enabled or not invocation.session_id or not invocation.owner_user_id:
             return
-        prompt_enabled = self._settings.prompt_rules_enabled and bool(invocation.turn_id)
+        prompt_enabled = self._settings.prompt_rules_enabled and bool(chat_turn_id)
         session_rules = self._settings.session_rules.get(invocation.session_id, ())
         default_project_rules = self._settings.default_project_rules
         if not (
@@ -89,7 +90,7 @@ class ToolRiskWarningService:
                     select(Message.role, Message.content)
                     .where(
                         Message.session_id == session.id,
-                        Message.turn_id == invocation.turn_id,
+                        Message.turn_id == chat_turn_id,
                     )
                     .order_by(Message.sequence.desc())
                     .limit(1)
@@ -118,12 +119,12 @@ class ToolRiskWarningService:
             "sources": sources,
         }
         logger.warning("Personal tool risk warning", **warning)
-        if invocation.turn_id:
+        if chat_turn_id:
             await self._event_bus.publish(
                 BaseEvent(
                     event_name=TOOL_RISK_WARNING_EVENT,
                     session_id=invocation.session_id,
-                    turn_id=invocation.turn_id,
+                    turn_id=chat_turn_id,
                     payload={"owner_user_id": invocation.owner_user_id, "warning": warning},
                 )
             )

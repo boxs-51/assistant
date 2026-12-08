@@ -65,7 +65,7 @@ def test_tool_risk_warning_is_a_notice_and_preserves_stream_completion(monkeypat
     gateway, request = client()
     warning = {
         "object": "tool_risk_warning",
-        "capability_id": "file.read",
+        "capability_id": "mcp__Tệp thử__read",
         "invocation_id": "fixture",
         "attempt": 1,
         "sources": ["project", "prompt"],

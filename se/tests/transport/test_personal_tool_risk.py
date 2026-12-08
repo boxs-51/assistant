@@ -21,7 +21,9 @@ from se.src.infrastructure.storage.repositories.chat_data.projects import Projec
 from se.src.infrastructure.storage.repositories.chat_data.sessions import SessionRepository
 from se.src.runtimes.capability.contracts.definition import CapabilityDefinition, CapabilityEffect
 from se.src.runtimes.capability.contracts.error import CapabilityError
+from se.src.runtimes.capability.contracts.invocation import RemoteOutcomeState
 from se.src.runtimes.capability.drivers.python_driver import PythonCapabilityDriver
+from se.src.runtimes.capability.drivers.remote_client_driver import RemoteClientDriver
 from se.src.runtimes.capability.runtime import CapabilityRuntime
 from se.src.transport.gateway.api.v1.chat_router import chat_completions_proxy
 from se.tests.transport.test_p0_02_direct_chat_terminal import ManualStreamBus, StreamRequest, deps
@@ -39,6 +41,10 @@ def test_personal_risk_operator_settings_accept_existing_gateway_environment(mon
     rule = settings.default_project_rules[0]
     assert rule.matches("file.read", {"file_paths": ["notes/report.md"]})
     assert not rule.matches("file.read", {"file_paths": "notes/other.md"})
+    mcp_rule = ToolRiskSettings.model_validate({
+        "default_project_rules": [{"capability_id": "mcp__Tệp thử__read"}],
+    }).default_project_rules[0]
+    assert mcp_rule.matches("mcp__Tệp thử__read", {})
 
 
 @pytest_asyncio.fixture
@@ -137,11 +143,19 @@ async def test_read_only_driver_warns_before_dispatch_with_the_persisted_project
     assert (await call("other-session", "t1")).success
     assert observations == ["driver"]
 
+    observations.clear()
+    assert (await runtime.execute_capability(
+        "file.read", {"file_paths": ["notes/report.md"]},
+        Identity(user_id="owner", auth_type="jwt"),
+        session_id="session", metadata={"turn_id": "t1"},
+    )).success
+    assert observations == ["driver"]
+
 
 @pytest.mark.asyncio
 async def test_tool_risk_lookup_failure_stops_the_driver_with_a_public_safe_error():
     class Unavailable:
-        async def before_dispatch(self, invocation, arguments):
+        async def before_dispatch(self, invocation, arguments, *, chat_turn_id):
             raise RuntimeError("internal database detail")
 
     runtime = CapabilityRuntime()
@@ -161,6 +175,63 @@ async def test_tool_risk_lookup_failure_stops_the_driver_with_a_public_safe_erro
         await runtime.execute_capability("probe.read", {}, Identity(user_id="owner", auth_type="jwt"))
     assert error.value.code == "TOOL_RISK_CHECK_UNAVAILABLE"
     assert "internal database detail" not in error.value.message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["timeout", "cancel"])
+async def test_interrupted_risk_lookup_keeps_a_remote_read_not_dispatched(interruption):
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+    release = asyncio.Event()
+    sends = []
+
+    async def before_dispatch(invocation, arguments, *, chat_turn_id):
+        entered.set()
+        try:
+            await release.wait()
+        finally:
+            cancelled.set()
+
+    async def invoke(*args, **kwargs):
+        sends.append(args)
+        return {"value": "fixture"}
+
+    runtime = CapabilityRuntime()
+    runtime.tool_risk_warnings = SimpleNamespace(before_dispatch=before_dispatch)
+    runtime.register_capability(RemoteClientDriver(
+        CapabilityDefinition(
+            id="remote.read", name="Remote read", description="Synthetic read tool",
+            effects={CapabilityEffect.READ},
+        ),
+        SimpleNamespace(invoke=invoke),
+        "test-connection",
+    ))
+    cancellation = asyncio.Event()
+    task = asyncio.create_task(runtime.execute_capability(
+        "remote.read", {}, Identity(user_id="owner", auth_type="jwt"),
+        invocation_id="warning-interrupted", connection_id="test-connection",
+        timeout_seconds=0.5 if interruption == "timeout" else 10,
+        cancellation_event=cancellation,
+    ))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        if interruption == "cancel":
+            cancellation.set()
+        done, _ = await asyncio.wait({task}, timeout=3)
+        assert task in done, "risk lookup ignored invocation cancellation"
+        with pytest.raises(CapabilityError) as error:
+            task.result()
+        assert cancelled.is_set()
+        assert not sends
+        stored = await runtime.invocation_lifecycle.store.get("warning-interrupted")
+        assert stored.remote_outcome_state is RemoteOutcomeState.NOT_DISPATCHED
+        if interruption == "timeout":
+            assert error.value.code == "CAPABILITY_TIMEOUT" and error.value.retryable
+        else:
+            assert error.value.code == "CAPABILITY_CANCELLED"
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio

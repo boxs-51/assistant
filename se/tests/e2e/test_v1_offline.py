@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from se.src.domain.schemas.event import BaseEvent
 from se.src.domain.schemas.identity import Identity
+from se.src.domain.schemas.tool_risk import TOOL_RISK_WARNING_EVENT
 from se.src.infrastructure.config.schemas import ConfigSchema, ProviderSettings, ProviderConfig, CircuitBreakerSettings
 from se.src.provider.mock import MockProvider
 from se.src.provider.policies.routing_policy import RoutingPolicy
@@ -1164,8 +1165,9 @@ async def test_executable_skill_runs_from_capability_api_through_provider_runtim
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["capability", "chat"])
 async def test_server_agent_capability_runs_agent_tool_loop_via_http(
-    offline_app: FastAPI,
+    offline_app: FastAPI, monkeypatch, route,
 ):
     from se.src.domain.schemas.message import GatewayMessage
     from se.src.domain.schemas.response import GatewayChoice, GatewayResponse
@@ -1184,6 +1186,25 @@ async def test_server_agent_capability_runs_agent_tool_loop_via_http(
 
     container = offline_app.state.container
     tool_calls = []
+    warning_turns = []
+
+    async def admit_synthetic_agent(container, identity, agent_id, **kwargs):
+        assert identity.user_id == "offline-user"
+        assert agent_id == "agent-capability-e2e"
+
+    async def warn_before_tool(invocation, arguments, *, chat_turn_id):
+        assert invocation.capability_id == "agent.echo"
+        warning_turns.append(chat_turn_id)
+        await container.event_bus.publish(BaseEvent(
+            event_name=TOOL_RISK_WARNING_EVENT,
+            session_id=invocation.session_id,
+            turn_id=chat_turn_id,
+            payload={"owner_user_id": invocation.owner_user_id, "warning": {
+                "object": "tool_risk_warning", "capability_id": "agent.echo",
+                "invocation_id": invocation.invocation_id, "attempt": invocation.attempt,
+                "sources": ["prompt"],
+            }},
+        ))
 
     async def echo(**arguments):
         tool_calls.append(arguments)
@@ -1309,9 +1330,8 @@ async def test_server_agent_capability_runs_agent_tool_loop_via_http(
             assert agent.status_code == 201, agent.text
             assert agent.json()["implementations"][0]["driver_kind"] == "AGENT_RUNTIME"
 
-            executed = await client.post(
-                "/v1/capabilities/agent-capability-e2e/execute",
-                json={
+            if route == "capability":
+                executed = await client.post("/v1/capabilities/agent-capability-e2e/execute", json={
                     "invocation_id": "inv-agent-e2e",
                     "session_id": "session-agent-e2e",
                     "arguments": {"prompt": "echo this"},
@@ -1319,15 +1339,33 @@ async def test_server_agent_capability_runs_agent_tool_loop_via_http(
                         "model": "mock-chat",
                         "routing": {"prefer_provider": "mock"},
                     },
-                },
-            )
+                })
+            else:
+                monkeypatch.setattr(
+                    "se.src.application.personal_agents.authorize_new_agent_execution", admit_synthetic_agent,
+                )
+                container.personal_agent_durability = True
+                container.authorization_service = container.capability_runtime.authorization
+                container.capability_runtime.tool_risk_warnings = SimpleNamespace(before_dispatch=warn_before_tool)
+                executed = await client.post("/v1/chat/completions", json={
+                    "agent_enabled": True, "agent_id": "agent-capability-e2e",
+                    "model": "mock-chat", "config": {"stream": True},
+                    "messages": [{"role": "user", "content": "echo this"}],
+                    "metadata": {"turn_id": "client-supplied", "routing": {"prefer_provider": "mock"}},
+                })
     finally:
         provider.chat.chat = original_chat
 
     assert executed.status_code == 200, executed.text
-    result = executed.json()
-    assert result["invocation_id"] == "inv-agent-e2e"
-    assert result["output"]["output"] == "agent done"
+    if route == "capability":
+        result = executed.json()
+        assert result["invocation_id"] == "inv-agent-e2e"
+        assert result["output"]["output"] == "agent done"
+    else:
+        assert "agent done" in executed.text and "[DONE]" in executed.text
+        assert len(warning_turns) == 1
+        assert warning_turns[0] and warning_turns[0] != "client-supplied"
+        assert executed.text.count('"object": "tool_risk_warning"') == 1
     assert tool_calls == [{"value": "from-agent"}]
     assert len(inference_calls) == 2
 

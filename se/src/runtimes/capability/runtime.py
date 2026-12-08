@@ -3,7 +3,7 @@ import asyncio
 import structlog
 import time
 from datetime import datetime, timezone, timedelta
-from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
+from typing import Any, Awaitable, Callable, Coroutine, Dict, Mapping, Optional
 
 from ...kernel.base import BaseRuntime, HealthStatus, RuntimeContext, RuntimeManifest
 from .registry import CapabilityRegistry, CapabilityState
@@ -1826,6 +1826,7 @@ class CapabilityRuntime(BaseRuntime):
                     canonical_agent_tool_hard_timeout
                 ),
                 timeout_seconds=timeout_seconds,
+                chat_turn_id=turn_id if turn_id == invocation.turn_id else None,
             )
 
         existing = await self.invocation_lifecycle.store.get(
@@ -1985,6 +1986,7 @@ class CapabilityRuntime(BaseRuntime):
                     canonical_agent_tool_hard_timeout
                 ),
                 timeout_seconds=timeout_seconds,
+                chat_turn_id=turn_id if turn_id == invocation.turn_id else None,
             )
         except BaseException:
             persisted = await self.invocation_lifecycle.store.get(
@@ -2033,6 +2035,7 @@ class CapabilityRuntime(BaseRuntime):
         canonical_agent_tool_hard_timeout: bool,
         timeout_seconds: float | None,
         continuation_mode: ExistingInvocationContinuationMode | None = None,
+        chat_turn_id: str | None = None,
     ) -> CapabilityResult:
         logger.info(
             "Executing capability",
@@ -2136,12 +2139,16 @@ class CapabilityRuntime(BaseRuntime):
             return True
 
         while True:
+            driver_phase_entered = False
             try:
-                if self.tool_risk_warnings is not None and not context.cancelled:
+                if self.tool_risk_warnings is not None:
                     try:
-                        await asyncio.wait_for(
-                            self.tool_risk_warnings.before_dispatch(invocation, arguments),
-                            timeout=context.remaining_seconds,
+                        await self._await_invocation_operation(
+                            context,
+                            lambda: self.tool_risk_warnings.before_dispatch(
+                                invocation, arguments, chat_turn_id=chat_turn_id,
+                            ),
+                            task_name=f"capability-risk:{context.invocation_id}",
                         )
                     except asyncio.TimeoutError:
                         raise
@@ -2157,6 +2164,9 @@ class CapabilityRuntime(BaseRuntime):
                         ) from exc
                     if context.remaining_seconds == 0:
                         raise asyncio.TimeoutError()
+                if context.cancelled:
+                    raise asyncio.CancelledError()
+                driver_phase_entered = True
                 raw_output = await self._execute_driver_once(
                     driver,
                     context,
@@ -2320,17 +2330,20 @@ class CapabilityRuntime(BaseRuntime):
                 )
                 raise normalized from exc
             except asyncio.TimeoutError as exc:
-                # A remote timeout cannot prove that the client did not run
-                # the effect. Preserve the durable UNKNOWN transition and
-                # never advertise a fresh invocation as safe to retry.
+                # A failed risk lookup cannot introduce a dispatch, but an
+                # earlier attempt may already have an uncertain outcome.
                 remote_timeout_uncertain = (
                     isinstance(driver, RemoteClientDriver)
-                    and invocation.remote_outcome_state
-                    in {
-                        RemoteOutcomeState.NOT_DISPATCHED,
-                        RemoteOutcomeState.IN_FLIGHT,
-                        RemoteOutcomeState.OUTCOME_UNKNOWN,
-                    }
+                    and (
+                        invocation.remote_outcome_state in {
+                            RemoteOutcomeState.IN_FLIGHT,
+                            RemoteOutcomeState.OUTCOME_UNKNOWN,
+                        }
+                        or (
+                            driver_phase_entered and invocation.remote_outcome_state
+                            is RemoteOutcomeState.NOT_DISPATCHED
+                        )
+                    )
                 )
                 if (
                     remote_timeout_uncertain
@@ -2383,11 +2396,13 @@ class CapabilityRuntime(BaseRuntime):
             except asyncio.CancelledError as exc:
                 if (
                     isinstance(driver, RemoteClientDriver)
-                    and invocation.remote_outcome_state
-                    in {
-                        RemoteOutcomeState.NOT_DISPATCHED,
-                        RemoteOutcomeState.IN_FLIGHT,
-                    }
+                    and (
+                        invocation.remote_outcome_state is RemoteOutcomeState.IN_FLIGHT
+                        or (
+                            driver_phase_entered and invocation.remote_outcome_state
+                            is RemoteOutcomeState.NOT_DISPATCHED
+                        )
+                    )
                 ):
                     await self.invocation_lifecycle.update_remote_outcome(
                         invocation,
@@ -2644,36 +2659,42 @@ class CapabilityRuntime(BaseRuntime):
         capability_id: str,
         arguments: Mapping[str, Any],
     ) -> Any:
+        return await CapabilityRuntime._await_invocation_operation(
+            context,
+            lambda: driver.execute(context, dict(arguments)),
+            task_name=f"capability:{capability_id}:{context.invocation_id}",
+        )
+
+    @staticmethod
+    async def _await_invocation_operation(
+        context: CapabilityExecutionContext,
+        operation: Callable[[], Coroutine[Any, Any, Any]],
+        *,
+        task_name: str,
+    ) -> Any:
         if context.cancelled:
             raise asyncio.CancelledError()
-        driver_task = asyncio.create_task(
-            driver.execute(context, dict(arguments)),
-            name=f"capability:{capability_id}:{context.invocation_id}",
-        )
+        operation_task = asyncio.create_task(operation(), name=task_name)
         cancellation_task = asyncio.create_task(
             context.cancellation_event.wait(),
             name=f"capability-cancel:{context.invocation_id}",
         )
         try:
             done, _ = await asyncio.wait(
-                {driver_task, cancellation_task},
+                {operation_task, cancellation_task},
                 timeout=context.remaining_seconds,
                 return_when=asyncio.FIRST_COMPLETED,
             )
-            if driver_task in done:
-                return await driver_task
+            if operation_task in done:
+                return await operation_task
             if cancellation_task in done:
-                driver_task.cancel()
-                await asyncio.gather(driver_task, return_exceptions=True)
                 raise asyncio.CancelledError()
-            driver_task.cancel()
-            await asyncio.gather(driver_task, return_exceptions=True)
             raise asyncio.TimeoutError()
         except BaseException:
-            if not driver_task.done():
-                driver_task.cancel()
+            if not operation_task.done():
+                operation_task.cancel()
             await asyncio.gather(
-                driver_task,
+                operation_task,
                 return_exceptions=True,
             )
             raise

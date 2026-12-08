@@ -857,6 +857,7 @@ class WorkflowRuntime(BaseRuntime):
                 identity=identity,
                 limits=limits,
                 request_id=event.turn_id,
+                chat_turn_id=event.turn_id,
                 connection_id=body.get("connection_id"),
                 agent=agent,
                 input={"prompt": prompt},

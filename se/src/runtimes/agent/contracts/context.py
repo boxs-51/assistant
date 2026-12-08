@@ -98,6 +98,7 @@ class AgentExecutionContext:
     )
     waiting_origin_connection_id: str | None = None
     cancellation_event: asyncio.Event = field(default_factory=asyncio.Event)
+    chat_turn_id: str | None = None
     _tool_budget_lock: asyncio.Lock = field(
         default_factory=asyncio.Lock,
         init=False,
@@ -120,6 +121,7 @@ class AgentExecutionContext:
         identity: Identity,
         limits: AgentExecutionLimits,
         request_id: str | None = None,
+        chat_turn_id: str | None = None,
         task_id: str | None = None,
         branch_id: str | None = None,
         parent_execution_id: str | None = None,
@@ -177,6 +179,7 @@ class AgentExecutionContext:
             identity=identity,
             limits=limits,
             request_id=request_id,
+            chat_turn_id=chat_turn_id,
             task_id=task_id,
             branch_id=branch_id,
             parent_execution_id=parent_execution_id,
