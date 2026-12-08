@@ -24,6 +24,7 @@ from ...domain.schemas.multi_agent import (
     AgentTaskBranchResolutionResponse,
     AgentTaskAggregateRequest,
     AgentTaskAggregateResponse,
+    AgentTaskRiskReadback,
     AgentTaskStatus,
     TaskMode,
     TaskBranch,
@@ -459,7 +460,12 @@ class MultiAgentCoordinator:
         if self.durable_store is None:
             return self._project_task_failure(self.get_task(task_id, identity))
         record = await self._load_owned_task_record(task_id, identity)
-        return self._project_task_failure(self._task_from_record(record))
+        task = self._project_task_failure(self._task_from_record(record))
+        if self.personal_agent_admission:
+            warnings = await self.durable_store.list_owned_task_risk_warnings(task_id, identity.user_id)
+            if warnings:
+                return AgentTaskRiskReadback(**task.model_dump(), tool_risk_warnings=warnings)
+        return task
 
     async def _load_owned_task_record(
         self,

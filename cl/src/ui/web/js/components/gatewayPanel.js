@@ -319,8 +319,12 @@ function monitorAgentTask(panel, initialTask, generation) {
     if (!monitor) return;
     monitor.classList.remove('hidden');
     updateAgentRunButton(panel);
+    const warnings = Array.isArray(task.tool_risk_warnings) ? task.tool_risk_warnings : [];
     monitor.innerHTML = `
       <div class="resource-title"><strong>Task ${escapeHtml(task.task_id)}</strong><span class="gateway-status ${terminal(task) ? (task.status === 'COMPLETED' ? 'success' : 'idle') : 'running'}">${escapeHtml(task.status || 'UNKNOWN')}</span></div>
+      ${warnings.length ? `<div class="agent-tool-warnings"><strong>Tool risk warnings</strong><ul>${warnings.map(warning =>
+        `<li>${escapeHtml(warning.capability_id)} · ${escapeHtml(warning.sources.join(', '))} · attempt ${escapeHtml(warning.attempt)}</li>`
+      ).join('')}</ul></div>` : ''}
       ${task.output != null ? `<pre class="gateway-result">${escapeHtml(resultText(task.output))}</pre>` : '<p>' + escapeHtml(task.error || (task.status === 'WAITING' ? 'Waiting: ' + (task.wait_reasons || []).join(', ') : 'Task status: ' + (task.status || 'UNKNOWN'))) + '</p>'}
       ${terminal(task) || finished ? '' : '<button id="cancel-running-agent" class="gateway-button secondary wide">Cancel task</button>'}
     `;

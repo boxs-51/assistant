@@ -208,7 +208,9 @@ globalThis.window=""")
     source=source.replace(" get_app_snapshot: async()", """ run_agent:async(payload,generation)=>({success:true,auth_generation:generation,
  data:{task:{task_id:'task-'+(++runs),status:'WAITING',wait_reasons:['CONNECTION']}}}),
  get_agent_task_status:async(id,generation)=>({success:true,auth_generation:generation,
- data:{task_id:id,status:++polls===1?'WAITING':'COMPLETED',wait_reasons:['CONNECTION'],output:polls>1?{text:'done'}:null}}),
+ data:{task_id:id,status:++polls===1?'WAITING':'COMPLETED',wait_reasons:['CONNECTION'],
+  output:polls>1?{text:'done'}:null,tool_risk_warnings:[
+    {object:'tool_risk_warning',capability_id:'read <fixture>',attempt:1,sources:['project','session']}]}}),
  save_agent:async(payload,generation)=>({success:true,auth_generation:generation,data:{}}),
  get_app_snapshot: async()""")
     assertions=r"""
@@ -216,8 +218,11 @@ await get('#run-agent').listeners.click();
 if(!get('#agent-monitor').innerHTML.includes('WAITING'))throw Error('start receipt state lost');
 if(!get('#agent-monitor').innerHTML.includes('CONNECTION'))throw Error('wait reason lost');
 const poll=[...timers.values()][0];await poll();
+if(!get('#agent-monitor').innerHTML.includes('read &lt;fixture&gt;'))throw Error('safe Task warning missing');
+if(!get('#agent-monitor').innerHTML.includes('project, session'))throw Error('warning scopes missing');
 await get('#save-agent').listeners.click();
 if(!get('#agent-monitor').innerHTML.includes('task-1'))throw Error('refresh lost task');
+if(!get('#agent-monitor').innerHTML.includes('read &lt;fixture&gt;'))throw Error('refresh lost warning');
 if(timers.size!==1)throw Error('refresh lost monitor');
 await get('#run-agent').listeners.click();
 if(runs!==1)throw Error('active task replaced');

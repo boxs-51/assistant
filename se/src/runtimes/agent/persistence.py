@@ -441,6 +441,10 @@ class DurableAgentStore:
         async with self.uow_factory() as uow:
             return await uow.agents.list_owned_task_summaries(owner_user_id)
 
+    async def list_owned_task_risk_warnings(self, task_id: str, owner_user_id: str):
+        async with self.uow_factory() as uow:
+            return await uow.agents.list_owned_task_risk_warnings(task_id, owner_user_id)
+
     async def compare_and_set_task(
         self,
         task_id: str,

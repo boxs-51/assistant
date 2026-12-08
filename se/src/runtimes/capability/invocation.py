@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
+from ...domain.schemas.tool_risk import TOOL_RISK_ATTEMPT_SOURCES, ToolRiskSource
 from .contracts.invocation import (
     TERMINAL_INVOCATION_STATES,
     CapabilityInvocation,
@@ -154,6 +155,9 @@ class CapabilityInvocationStore(Protocol):
     async def list_attempts(
         self, invocation_id: str
     ) -> list[CapabilityInvocationAttempt]: ...
+    async def update_running_attempt_metadata(
+        self, attempt: CapabilityInvocationAttempt, metadata: dict[str, Any]
+    ) -> bool: ...
     async def begin_initial_attempt(
         self,
         invocation: CapabilityInvocation,
@@ -335,9 +339,26 @@ class InMemoryCapabilityInvocationStore:
         return True
 
     async def update_attempt(self, attempt: CapabilityInvocationAttempt) -> None:
-        if attempt.attempt_id not in self.attempts:
+        current = self.attempts.get(attempt.attempt_id)
+        if current is None:
             raise KeyError(attempt.attempt_id)
-        self.attempts[attempt.attempt_id] = attempt.model_copy(deep=True)
+        updated = attempt.model_copy(deep=True)
+        updated.metadata = current.metadata
+        self.attempts[attempt.attempt_id] = updated
+
+    async def update_running_attempt_metadata(
+        self, attempt: CapabilityInvocationAttempt, metadata: dict[str, Any]
+    ) -> bool:
+        current = self.attempts.get(attempt.attempt_id)
+        if (
+            current is None or current.invocation_id != attempt.invocation_id
+            or current.attempt_number != attempt.attempt_number
+            or current.state is not CapabilityInvocationState.RUNNING
+        ):
+            return False
+        updated = current.model_copy(update={"metadata": metadata})
+        self.attempts[attempt.attempt_id] = updated.model_copy(deep=True)
+        return True
 
     async def list_attempts(
         self, invocation_id: str
@@ -639,6 +660,14 @@ class CapabilityInvocationLifecycle:
         attempt.error = error
         attempt.completed_at = datetime.now(timezone.utc)
         await self.store.update_attempt(attempt)
+
+    async def record_tool_risk(
+        self, attempt: CapabilityInvocationAttempt, sources: list[ToolRiskSource]
+    ) -> None:
+        metadata = {**attempt.metadata, TOOL_RISK_ATTEMPT_SOURCES: list(sources)}
+        if not await self.store.update_running_attempt_metadata(attempt, metadata):
+            raise InvalidInvocationTransition("Tool risk requires the current running attempt")
+        attempt.metadata = metadata
 
     async def _publish(self, invocation, *, previous, attempt_id=None):
         if self.publisher is None:

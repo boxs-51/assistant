@@ -2,6 +2,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional
 
 from .base import GatewayBaseModel
+from .tool_risk import ToolRiskWarning
 from pydantic import Field, model_validator
 
 
@@ -91,6 +92,10 @@ class AgentTask(GatewayBaseModel):
             values["status"] = AgentTaskStatus.WAITING
             values.setdefault("wait_reasons", ["CONNECTION"])
         return values
+
+
+class AgentTaskRiskReadback(AgentTask):
+    tool_risk_warnings: list[ToolRiskWarning]
 
 
 class TaskBranch(GatewayBaseModel):

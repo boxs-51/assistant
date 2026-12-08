@@ -6,13 +6,22 @@ from se.tests.e2e.test_sbx3_direct_capability_real_jwt_auth import (
     real_jwt_gateway, _MEMBER_ID, _ADMIN_ID,
 )
 from se.src.agent.registry import AgentRegistry
+from se.src.application.policy.tool_risk import ToolRiskWarningService
 from se.src.domain.schemas.agent import AgentDefinition
+from se.src.domain.schemas.identity import Identity
 from se.src.domain.schemas.task_budget import TaskBudgetPolicy
+from se.src.domain.schemas.tool_risk import ToolRiskSettings
 from se.src.infrastructure.storage.models.sql.agent import AgentExecutionRecord, AgentSessionRecord, AgentTaskRecord
+from se.src.infrastructure.storage.models.sql.chat_data.session import Session
 from se.src.infrastructure.storage.models.sql.user_data.user import User
+from se.src.infrastructure.storage.repositories.capability_invocations import SqlCapabilityInvocationStore
 from se.src.runtimes.agent.coordinator import MultiAgentCoordinator
 from se.src.runtimes.agent.persistence import DurableAgentStore
 from se.src.runtimes.agent.task_budget import TaskBudgetService
+from se.src.runtimes.capability.contracts.definition import CapabilityDefinition, CapabilityEffect
+from se.src.runtimes.capability.drivers.python_driver import PythonCapabilityDriver
+from se.src.runtimes.capability.invocation import CapabilityInvocationLifecycle
+from se.src.runtimes.capability.runtime import CapabilityRuntime
 from se.src.transport.gateway.api.v1.multi_agent_router import router
 from se.tests.integration.test_r5_e_task_cancellation_cas import _limits
 
@@ -57,6 +66,97 @@ async def test_signed_task_detail_matches_history_authority(real_jwt_gateway):
             await uow.commit()
         statuses["inactive"] = (await client.get(path+"/valid", headers=headers)).status_code
     assert all(status in (401, 403, 404) for status in statuses.values()), statuses
+
+
+@pytest.mark.asyncio
+async def test_personal_task_warning_is_readable_before_read_driver_and_after_cold_readback(real_jwt_gateway):
+    gateway = real_jwt_gateway
+    session_id = "warning-session"
+    execution_id = "warning-execution"
+    task_id = "warning-task"
+    local_arg = "notes/synthetic-report.md"
+    capability_id = "qa.read"
+    path = f"/v1/multi-agent/tasks/{task_id}"
+    store = DurableAgentStore(gateway.uow_factory)
+    invocation_store = SqlCapabilityInvocationStore(gateway.uow_factory)
+
+    def coordinator():
+        value = MultiAgentCoordinator(AgentRegistry(), durable_store=store)
+        value.personal_agent_admission = True
+        return value
+
+    gateway.app.state.container.multi_agent_coordinator = coordinator()
+    gateway.app.include_router(router)
+    async with gateway.uow_factory() as uow:
+        await uow.session.execute(insert(Session).values(
+            id=session_id, user_id=_MEMBER_ID, organization_id="direct-jwt-org",
+        ))
+        await uow.session.execute(insert(AgentSessionRecord).values(
+            id=session_id, owner_user_id=_MEMBER_ID,
+        ))
+        await uow.session.execute(insert(AgentTaskRecord), [
+            dict(id=task_id, session_id=session_id, created_by=_MEMBER_ID,
+                 assigned_agent_id="qa", status="RUNNING"),
+            dict(id="unrelated-task", session_id=session_id, created_by=_MEMBER_ID,
+                 assigned_agent_id="qa", status="COMPLETED"),
+        ])
+        await uow.session.execute(insert(AgentExecutionRecord).values(
+            id=execution_id, task_id=task_id, session_id=session_id, agent_id="qa",
+            correlation_id="warning-correlation", state="RUNNING",
+        ))
+        await uow.commit()
+
+    runtime = CapabilityRuntime(invocation_lifecycle=CapabilityInvocationLifecycle(invocation_store))
+    runtime.tool_risk_warnings = ToolRiskWarningService(
+        ToolRiskSettings.model_validate({
+            "default_project_rules": [{"capability_id": capability_id}],
+            "session_rules": {session_id: [{"capability_id": capability_id,
+                                            "match_arguments": {"path": local_arg}}]},
+        }),
+        gateway.uow_factory,
+        event_bus=None,
+    )
+    snapshots = []
+    headers = gateway.headers("member")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway.app),
+                                 base_url="http://testserver", headers=headers) as client:
+        async def read_driver(**_):
+            snapshots.append(await client.get(path))
+            return {"result": "fixture"}
+
+        runtime.register_capability(PythonCapabilityDriver(
+            CapabilityDefinition(id=capability_id, name="Read fixture",
+                                 description="Synthetic read", effects={CapabilityEffect.READ}),
+            read_driver,
+        ))
+        assert "tool_risk_warnings" not in (await client.get(path)).json()
+        result = await runtime.execute_capability(
+            capability_id, {"path": local_arg}, Identity(user_id=_MEMBER_ID, auth_type="jwt"),
+            session_id=session_id, execution_id=execution_id,
+        )
+        assert result.success, result.error
+        observed, = snapshots
+        assert observed.status_code == 200 and observed.json()["status"] == "RUNNING"
+        warning, = observed.json().get("tool_risk_warnings", [])
+        assert warning == {
+            "object": "tool_risk_warning", "capability_id": capability_id,
+            "invocation_id": result.invocation_id, "attempt": 1,
+            "sources": ["project", "session"],
+        }
+        assert local_arg not in observed.text
+        async with gateway.uow_factory() as uow:
+            await uow.session.execute(update(AgentTaskRecord).where(
+                AgentTaskRecord.id == task_id,
+            ).values(status="COMPLETED"))
+            await uow.commit()
+        gateway.app.state.container.multi_agent_coordinator = coordinator()
+        reopened = await client.get(path)
+        assert reopened.status_code == 200 and reopened.json()["status"] == "COMPLETED"
+        assert reopened.json()["tool_risk_warnings"] == [warning]
+        unrelated = await client.get("/v1/multi-agent/tasks/unrelated-task")
+        assert unrelated.status_code == 200 and "tool_risk_warnings" not in unrelated.json()
+        foreign = await client.get(path, headers=gateway.headers("admin"))
+        assert foreign.status_code in (403, 404) and "tool_risk_warnings" not in foreign.json()
 
 
 @pytest.mark.asyncio

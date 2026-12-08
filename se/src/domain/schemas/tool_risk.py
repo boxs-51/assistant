@@ -1,6 +1,6 @@
 from collections.abc import Mapping
 import json
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
@@ -11,6 +11,18 @@ ArgumentValue = Annotated[str, StringConstraints(max_length=2048)]
 ScopeId = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 
 TOOL_RISK_WARNING_EVENT = "capability.risk.warning"
+TOOL_RISK_ATTEMPT_SOURCES = "personal_tool_risk_sources"
+ToolRiskSource = Literal["project", "session", "prompt"]
+
+
+class ToolRiskWarning(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    object: Literal["tool_risk_warning"] = "tool_risk_warning"
+    capability_id: CapabilityId
+    invocation_id: ScopeId
+    attempt: int = Field(gt=0)
+    sources: list[ToolRiskSource] = Field(min_length=1, max_length=3)
 
 
 class ToolRiskRule(BaseModel):

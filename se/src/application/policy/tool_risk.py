@@ -10,6 +10,7 @@ from ...domain.schemas.tool_risk import (
     TOOL_RISK_WARNING_EVENT,
     ToolRiskRule,
     ToolRiskSettings,
+    ToolRiskWarning,
 )
 from ...infrastructure.storage.models.sql.chat_data.project import Project
 from ...infrastructure.storage.models.sql.chat_data.session import Message, Session
@@ -58,7 +59,7 @@ class ToolRiskWarningService:
     async def before_dispatch(
         self, invocation, arguments: Mapping[str, Any],
         *, chat_turn_id: str | None = None,
-    ) -> None:
+    ) -> ToolRiskWarning | None:
         if not self._settings.enabled or not invocation.session_id or not invocation.owner_user_id:
             return
         prompt_enabled = self._settings.prompt_rules_enabled and bool(chat_turn_id)
@@ -111,20 +112,19 @@ class ToolRiskWarningService:
         if not sources:
             return
 
-        warning = {
-            "object": "tool_risk_warning",
-            "capability_id": invocation.capability_id,
-            "invocation_id": invocation.invocation_id,
-            "attempt": invocation.attempt,
-            "sources": sources,
-        }
-        logger.warning("Personal tool risk warning", **warning)
+        warning = ToolRiskWarning(
+            capability_id=invocation.capability_id, invocation_id=invocation.invocation_id,
+            attempt=invocation.attempt, sources=sources,
+        )
+        payload = warning.model_dump(mode="json")
+        logger.warning("Personal tool risk warning", **payload)
         if chat_turn_id:
             await self._event_bus.publish(
                 BaseEvent(
                     event_name=TOOL_RISK_WARNING_EVENT,
                     session_id=invocation.session_id,
                     turn_id=chat_turn_id,
-                    payload={"owner_user_id": invocation.owner_user_id, "warning": warning},
+                    payload={"owner_user_id": invocation.owner_user_id, "warning": payload},
                 )
             )
+        return warning

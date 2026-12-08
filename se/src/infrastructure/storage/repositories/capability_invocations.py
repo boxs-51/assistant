@@ -754,7 +754,9 @@ class SqlCapabilityInvocationStore:
     async def update_attempt(self, attempt: CapabilityInvocationAttempt) -> None:
         values = attempt.model_dump(mode="python")
         values["state"] = attempt.state.value
-        values["metadata_json"] = jsonable_encoder(values.pop("metadata"))
+        # Completion can race with cancellation of a committed metadata write.
+        # Retain the durable value independently of the in-process attempt copy.
+        values.pop("metadata")
         values["error"] = jsonable_encoder(values["error"])
         async with self._uow_factory() as uow:
             await uow.session.execute(
@@ -763,3 +765,22 @@ class SqlCapabilityInvocationStore:
                 .values(**values)
             )
             await uow.commit()
+
+    async def update_running_attempt_metadata(
+        self, attempt: CapabilityInvocationAttempt, metadata: dict[str, Any]
+    ) -> bool:
+        async with self._uow_factory() as uow:
+            result = await uow.session.execute(
+                update(CapabilityInvocationAttemptRecord)
+                .where(
+                    CapabilityInvocationAttemptRecord.attempt_id == attempt.attempt_id,
+                    CapabilityInvocationAttemptRecord.invocation_id == attempt.invocation_id,
+                    CapabilityInvocationAttemptRecord.attempt_number == attempt.attempt_number,
+                    CapabilityInvocationAttemptRecord.state == CapabilityInvocationState.RUNNING.value,
+                )
+                .values(metadata_json=jsonable_encoder(metadata))
+            )
+            if result.rowcount != 1:
+                return False
+            await uow.commit()
+            return True

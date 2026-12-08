@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import math
 from typing import Any, Dict, List, Optional, Mapping
 
+from pydantic import ValidationError
 from sqlalchemy import and_, case, func, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -11,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ....domain.schemas.renewable_task_lease import RenewableTaskLease
 from ....domain.schemas.task_budget import renewable_resume_reservation_fingerprint
+from ....domain.schemas.tool_risk import TOOL_RISK_ATTEMPT_SOURCES, ToolRiskWarning
 from ..interfaces.repository import BaseRepository
 from ..transcript_representation import (
     HARD_MAX_DELTA_DEPTH,
@@ -46,6 +48,10 @@ from ..models.sql.agent import (
     TaskBudgetReservationRecord,
     AgentToolCallRecord,
     AgentToolResultRecord,
+)
+from ..models.sql.capability.invocation import (
+    CapabilityInvocationAttemptRecord,
+    CapabilityInvocationRecord,
 )
 
 
@@ -443,6 +449,41 @@ class AgentRepository(BaseRepository):
             .where(AgentTaskRecord.id == task_id).with_for_update()
         )
         return result.scalar_one_or_none()
+
+    async def list_owned_task_risk_warnings(
+        self, task_id: str, owner_user_id: str
+    ) -> list[ToolRiskWarning]:
+        task = AgentTaskRecord
+        execution = AgentExecutionRecord
+        invocation = CapabilityInvocationRecord
+        attempt = CapabilityInvocationAttemptRecord
+        sources = attempt.metadata_json[TOOL_RISK_ATTEMPT_SOURCES]
+        query = (
+            select(invocation.capability_id, invocation.invocation_id,
+                   attempt.attempt_number, sources.label("sources"))
+            .select_from(task)
+            .join(execution, and_(execution.task_id == task.id, execution.session_id == task.session_id))
+            .join(invocation, and_(invocation.execution_id == execution.id,
+                                   invocation.session_id == execution.session_id))
+            .join(attempt, attempt.invocation_id == invocation.invocation_id)
+            .where(task.id == task_id, invocation.owner_user_id == owner_user_id,
+                   sources.as_string().is_not(None))
+            .order_by(attempt.started_at.desc(), invocation.invocation_id.desc(),
+                      attempt.attempt_number.desc())
+            .limit(64)
+        )
+        rows = (await self.session.execute(self._owned_task_query(query, owner_user_id))).all()
+        warnings = []
+        for row in reversed(rows):
+            try:
+                warning = ToolRiskWarning(
+                    capability_id=row.capability_id, invocation_id=row.invocation_id,
+                    attempt=row.attempt_number, sources=row.sources,
+                )
+            except ValidationError:
+                continue
+            warnings.append(warning)
+        return warnings
 
     async def list_owned_task_summaries(self, owner_user_id: str):
         """Recent bounded metadata only; require matching active Owner and Session."""

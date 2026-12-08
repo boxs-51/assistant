@@ -2016,6 +2016,19 @@ class CapabilityRuntime(BaseRuntime):
         )
         return result
 
+    async def _warn_before_driver(
+        self,
+        invocation: CapabilityInvocation,
+        attempt: CapabilityInvocationAttempt,
+        arguments: Mapping[str, Any],
+        chat_turn_id: str | None,
+    ) -> None:
+        warning = await self.tool_risk_warnings.before_dispatch(
+            invocation, arguments, chat_turn_id=chat_turn_id,
+        )
+        if warning is not None and invocation.execution_id is not None:
+            await self.invocation_lifecycle.record_tool_risk(attempt, warning.sources)
+
     async def _run_invocation_attempt(
         self,
         *,
@@ -2147,8 +2160,8 @@ class CapabilityRuntime(BaseRuntime):
                     try:
                         await self._await_invocation_operation(
                             context,
-                            lambda: self.tool_risk_warnings.before_dispatch(
-                                invocation, arguments, chat_turn_id=chat_turn_id,
+                            lambda: self._warn_before_driver(
+                                invocation, attempt, arguments, chat_turn_id,
                             ),
                             task_name=f"capability-risk:{context.invocation_id}",
                         )
