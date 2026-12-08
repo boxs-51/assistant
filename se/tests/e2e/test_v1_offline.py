@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -1425,6 +1426,10 @@ async def test_v1_streaming_chat_is_offline(offline_app: FastAPI):
             # transport emits the final correlated SSE chunk.
             assert "mock:one two" in text
             assert "[DONE]" in text
+            frames = [json.loads(line[6:]) for line in text.splitlines()
+                      if line.startswith("data: ") and line != "data: [DONE]"]
+            content_frame = next(frame for frame in frames if frame.get("choices"))
+            assert content_frame["metadata"]["provider"] == "mock"
     assert offline_app.state.assistant_messages == ["mock:one two"]
 
 

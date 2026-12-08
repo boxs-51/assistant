@@ -652,6 +652,7 @@ class WorkflowRuntime(BaseRuntime):
                     payload={"chunk": {
                         "id": payload["id"],
                         "model": payload["model"],
+                        "metadata": {"provider": payload["metadata"]["provider"]},
                         "choices": [{
                             "index": 0,
                             "delta": {"content": self._stream_text(response.message.content)},
