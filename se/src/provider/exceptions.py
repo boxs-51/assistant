@@ -446,15 +446,8 @@ def wrap_provider_exception(
     return ProviderError(message=str(error), provider_name=provider_name)
 
 
-def provider_failure_payload(
-    error: Exception,
-    *,
-    status_code: int,
-) -> dict[str, Any]:
-    """Preserve legacy transport status while exposing stable provider metadata."""
-
-    # Exception text can contain upstream response bodies, credentials or
-    # personal content. Expose only server-defined messages and typed metadata.
+def provider_failure_message(error_code: str | None, *, status_code: int) -> str:
+    """Return the server-defined description of a provider failure."""
     messages = {
         "PROVIDER_AUTHENTICATION_FAILED": "Provider authentication failed.",
         "PROVIDER_RATE_LIMITED": "Provider rate limit exceeded.",
@@ -467,16 +460,24 @@ def provider_failure_payload(
         "PROVIDER_FIRST_RESPONSE_TIMEOUT": "Provider first response timed out.",
         "PROVIDER_STREAM_IDLE_TIMEOUT": "Provider stream timed out.",
     }
-    message = ("Provider resource not found." if status_code == 404 else
+    default = ("Provider resource not found." if status_code == 404 else
                "Provider operation not supported." if status_code == 501 else
                "Provider operation failed.")
-    if isinstance(error, (ProviderError, ProviderTimeoutError)):
-        message = messages.get(error.code, message)
+    return messages.get(error_code, default)
+
+
+def provider_failure_payload(
+    error: Exception,
+    *,
+    status_code: int,
+) -> dict[str, Any]:
+    """Preserve legacy transport status while exposing stable provider metadata."""
+    provider_error = isinstance(error, (ProviderError, ProviderTimeoutError))
     payload: dict[str, Any] = {
-        "error": message,
+        "error": provider_failure_message(error.code if provider_error else None, status_code=status_code),
         "status_code": status_code,
     }
-    if isinstance(error, (ProviderError, ProviderTimeoutError)):
+    if provider_error:
         payload.update(
             error_code=error.code,
             failure_domain=error.failure_domain,

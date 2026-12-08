@@ -6,11 +6,15 @@ from se.tests.e2e.test_sbx3_direct_capability_real_jwt_auth import (
     real_jwt_gateway, _MEMBER_ID, _ADMIN_ID,
 )
 from se.src.agent.registry import AgentRegistry
-from se.src.infrastructure.storage.models.sql.agent import AgentSessionRecord, AgentTaskRecord
+from se.src.domain.schemas.agent import AgentDefinition
+from se.src.domain.schemas.task_budget import TaskBudgetPolicy
+from se.src.infrastructure.storage.models.sql.agent import AgentExecutionRecord, AgentSessionRecord, AgentTaskRecord
 from se.src.infrastructure.storage.models.sql.user_data.user import User
 from se.src.runtimes.agent.coordinator import MultiAgentCoordinator
 from se.src.runtimes.agent.persistence import DurableAgentStore
+from se.src.runtimes.agent.task_budget import TaskBudgetService
 from se.src.transport.gateway.api.v1.multi_agent_router import router
+from se.tests.integration.test_r5_e_task_cancellation_cas import _limits
 
 
 @pytest.mark.asyncio
@@ -53,3 +57,92 @@ async def test_signed_task_detail_matches_history_authority(real_jwt_gateway):
             await uow.commit()
         statuses["inactive"] = (await client.get(path+"/valid", headers=headers)).status_code
     assert all(status in (401, 403, 404) for status in statuses.values()), statuses
+
+
+@pytest.mark.asyncio
+async def test_personal_terminal_task_errors_use_public_messages(real_jwt_gateway):
+    gateway = real_jwt_gateway
+    private_detail = "synthetic database diagnostic with test arguments"
+    generic_message = "Durable Agent execution failed."
+    registry = AgentRegistry()
+    registry.register(AgentDefinition(name="qa-failure", goal="QA", instruction="Use a fixture"))
+    store = DurableAgentStore(gateway.uow_factory)
+    budget_service = TaskBudgetService(
+        gateway.uow_factory, default_limits=_limits(), default_policy=TaskBudgetPolicy(),
+    )
+    seen = []
+
+    async def executor(task, *, execution_id, correlation_id, parent_execution_id):
+        case = task.input["case"]
+        seen.append(case)
+        if case == "internal":
+            raise RuntimeError(private_detail)
+        if case == "provider":
+            return {"state": "FAILED", "error_code": "PROVIDER_UNAVAILABLE",
+                    "error_message": private_detail, "failure_domain": "PROVIDER", "retryable": True}
+        return {"state": "COMPLETED", "output": private_detail}
+
+    def coordinator():
+        value = MultiAgentCoordinator(registry, durable_store=store,
+                                     task_budget_service=budget_service, executor=executor)
+        value.personal_agent_admission = True
+        return value
+
+    gateway.app.state.container.multi_agent_coordinator = coordinator()
+    gateway.app.include_router(router)
+    base = "/v1/multi-agent"
+    headers = gateway.headers("member")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway.app),
+                                 base_url="http://testserver", headers=headers) as client:
+        session_response = await client.post(base + "/sessions", json={"agent_ids": ["qa-failure"]})
+        assert session_response.status_code == 201
+        session_id = session_response.json()["session_id"]
+        for case, message in (
+            ("internal", generic_message), ("provider", "Provider temporarily unavailable."),
+            ("success", None),
+        ):
+            created = await client.post(base + "/tasks", json={
+                "session_id": session_id, "assigned_agent_id": "qa-failure", "input": {"case": case},
+            })
+            assert created.status_code == 201, created.text
+            task_id = created.json()["task_id"]
+            execution = await client.post(f"{base}/tasks/{task_id}/execute")
+            assert execution.status_code == 200, execution.text
+            assert seen[-1:] == [case]
+            saved = await store.load_task(task_id)
+            assert saved.error == message
+            assert execution.json()["error"] == message
+            assert saved.status == ("COMPLETED" if case == "success" else "FAILED")
+            assert (await budget_service.get_budget(task_id)).state.value == "CLOSED"
+            if case == "provider":
+                assert saved.output["error_code"] == "PROVIDER_UNAVAILABLE"
+                assert saved.output["retryable"] is True
+                assert saved.output["error_message"] == message
+                assert private_detail not in execution.text
+            if case == "success":
+                assert saved.output["output"] == private_detail
+
+        historical = {"state": "FAILED", "error_code": "IntegrityError",
+                      "error_message": private_detail, "error": private_detail}
+        async with gateway.uow_factory() as uow:
+            await uow.session.execute(insert(AgentTaskRecord).values(
+                id="historical-task", session_id=session_id, created_by=_MEMBER_ID,
+                assigned_agent_id="qa-failure", status="FAILED", output=historical, error=private_detail,
+            ))
+            await uow.session.execute(insert(AgentExecutionRecord).values(
+                id="historical-execution", task_id="historical-task", session_id=session_id,
+                agent_id="qa-failure", correlation_id="historical-correlation", state="FAILED",
+                result=historical, error=private_detail,
+            ))
+            await uow.commit()
+        gateway.app.state.container.multi_agent_coordinator = coordinator()
+        for suffix, field in (("/tasks/historical-task", "output"),
+                              ("/executions/historical-execution", "result")):
+            observed = await client.get(base + suffix)
+            assert observed.status_code == 200, observed.text
+            body = observed.json()
+            assert body["error"] == body[field]["error_message"] == generic_message
+            assert body[field]["error"] == generic_message
+            assert body[field]["error_code"] == "DURABLE_EXECUTION_FAILED"
+            assert private_detail not in observed.text
+        assert (await store.load_task("historical-task")).error == private_detail

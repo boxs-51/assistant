@@ -59,6 +59,7 @@ from .contracts.resume import (
     resume_plan_fingerprint,
 )
 from .persistence import ExecutionConflictError, LeaseAuthorityConflictError
+from .public_failure import FAILURE_STATES, project_personal_failure
 from .contracts.retry import retry_value_fingerprint
 from .serialization import to_json_safe
 from .lease_heartbeat import FreshExecutionLeaseHeartbeat, drain_owned_task
@@ -1986,6 +1987,18 @@ class AgentRuntime:
             raise ExecutionConflictError(
                 f"Invalid durable completion RUNNING -> {target.value}"
             )
+        if (
+            self.personal_agent_catalog is not None
+            and context.task_id is not None
+            and target in FAILURE_STATES
+        ):
+            error, fields = project_personal_failure(
+                target,
+                {"state": result.state, "error_code": result.error_code, "failure_domain": result.failure_domain},
+                result.error_message,
+            )
+            assert fields is not None
+            result = result.model_copy(update={"error_message": error, "error_code": fields["error_code"]})
         if expected_revision is None:
             return result
 

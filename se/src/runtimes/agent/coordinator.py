@@ -2,6 +2,7 @@ import time
 import uuid
 import asyncio
 import inspect
+import logging
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -36,6 +37,10 @@ from ...domain.schemas.agent_execution import AgentExecutionLimits
 from .state_machine import AgentExecutionStateMachine
 from .ids import AgentExecutionIdFactory
 from .persistence import DurableAgentStore
+from .public_failure import project_personal_failure
+
+
+logger = logging.getLogger(__name__)
 
 
 class MultiAgentCoordinator:
@@ -107,6 +112,11 @@ class MultiAgentCoordinator:
             getattr(record, "updated_at", None),
             time.time(),
         )
+        return self._project_task_failure(task)
+
+    def _project_task_failure(self, task: AgentTask) -> AgentTask:
+        if self.personal_agent_admission:
+            task.error, task.output = project_personal_failure(task.status, task.output, task.error)
         return task
 
     @staticmethod
@@ -447,9 +457,9 @@ class MultiAgentCoordinator:
         completed Task after restart. Never start/activate an execution here.
         """
         if self.durable_store is None:
-            return self.get_task(task_id, identity)
+            return self._project_task_failure(self.get_task(task_id, identity))
         record = await self._load_owned_task_record(task_id, identity)
-        return self._task_from_record(record)
+        return self._project_task_failure(self._task_from_record(record))
 
     async def _load_owned_task_record(
         self,
@@ -978,12 +988,20 @@ class MultiAgentCoordinator:
                 execution.state, AgentExecutionState.CANCELLED
             )
         except Exception as exc:
-            execution.error = str(exc)
+            if self.personal_agent_admission:
+                logger.warning("Personal Agent task failed (%s), execution %s",
+                               type(exc).__name__, execution.execution_id)
+            else:
+                execution.error = str(exc)
             target_status = AgentTaskStatus.FAILED
             execution.state = AgentExecutionStateMachine.transition(
                 execution.state, AgentExecutionState.FAILED
             )
         execution.updated_at = time.time()
+        if self.personal_agent_admission:
+            execution.error, execution.result = project_personal_failure(
+                execution.state, execution.result, execution.error,
+            )
         target_values = {
             "wait_reasons": target_wait_reasons,
             "output": execution.result,
@@ -1058,6 +1076,9 @@ class MultiAgentCoordinator:
         # Project only the public execution schema, never raw inference/context/transcript.
         values = {key: getattr(row, key) for key in AgentExecution.model_fields
                   if key not in ("execution_id", "created_at", "updated_at")}
+        values["error"], values["result"] = project_personal_failure(
+            row.state, row.result, row.error,
+        )
         return AgentExecution.model_validate({
             **values, "execution_id": row.id,
             "created_at": self._record_timestamp(row.created_at, 0),
