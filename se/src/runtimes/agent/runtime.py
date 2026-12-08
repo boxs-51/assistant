@@ -1402,9 +1402,10 @@ class AgentRuntime:
     async def _persist_tool_call(self, request: ToolExecutionRequest, iteration_id: str) -> None:
         if self._durable_store is None:
             return
+        # The provider's tool call ID only identifies a call within this execution.
+        # AgentToolCallRecord generates the database-wide row ID on insert.
         await self._durable_store.save_tool_call(
             {
-                "id": request.tool_call_id,
                 "execution_id": request.execution_id,
                 "iteration_id": iteration_id,
                 "invocation_id": request.invocation_id,

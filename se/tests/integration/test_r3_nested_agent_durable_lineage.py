@@ -11,6 +11,8 @@ from se.src.application.policy.authorization import AuthorizationService
 from se.src.domain.schemas.agent import AgentDefinition
 from se.src.domain.schemas.agent_execution import AgentExecutionLimits
 from se.src.domain.schemas.identity import Identity
+# Import the canonical SQL model graph for standalone Base.metadata.create_all().
+from se.src.infrastructure.storage.core.unit_of_work import SqlAlchemyUnitOfWork  # noqa: F401
 from se.src.infrastructure.storage.models.sql.agent import (
     AgentExecutionRecord,
     AgentIterationRecord,
@@ -38,6 +40,7 @@ from se.src.runtimes.agent.contracts import (
     InferenceResponse,
     InferenceToolCall,
     InferenceUsage,
+    ToolExecutionRequest,
 )
 from se.src.runtimes.agent.ids import AgentExecutionIdFactory
 from se.src.runtimes.agent.persistence import DurableAgentStore
@@ -421,5 +424,58 @@ async def test_r3_real_sqlite_nested_agent_graph_survives_reconstruction(tmp_pat
         assert restored_child.retry_of_execution_id is None
         assert restored_child.base_execution_id is None
         assert restored_child.base_checkpoint_id is None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_tool_call_id_can_repeat_across_executions_on_the_same_database(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'tool-ids.sqlite').as_posix()}")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        store = DurableAgentStore(lambda: _SqliteUow(sessions))
+        runtime = AgentRuntime(
+            context_builder=None, inference=None, tool_execution=None,
+            execution_policy=DefaultAgentExecutionPolicy(), durable_store=store,
+        )
+        provider_call_id = "provider-call-1"
+        expected = {}
+        for index in range(3):
+            execution_id = f"exec-tool-storage-{index}"
+            iteration_id = f"{execution_id}:iteration:1"
+            request = ToolExecutionRequest(
+                execution_id=execution_id, iteration=1, invocation_id=f"inv-{index}",
+                tool_call_id=provider_call_id, capability_id="tool.echo",
+                arguments={"value": index},
+            )
+            await store.save_execution({
+                "id": execution_id, "session_id": "tool-storage-session", "agent_id": "echo-agent",
+                "correlation_id": f"correlation-{index}", "state": "RUNNING", "revision": 1,
+            })
+            await store.save_iteration({
+                "id": iteration_id, "execution_id": execution_id, "iteration": 1,
+                "state": "WAITING_TOOL",
+            })
+            if index == 0:
+                # Compatibility with rows previously keyed by the provider's ID.
+                await store.save_tool_call({
+                    "id": provider_call_id, "execution_id": execution_id,
+                    "iteration_id": iteration_id, "invocation_id": request.invocation_id,
+                    "tool_call_id": provider_call_id, "capability_id": request.capability_id,
+                    "arguments": request.arguments,
+                })
+            await runtime._persist_tool_call(request, iteration_id)
+            await runtime._persist_tool_call(request, iteration_id)
+            expected[execution_id] = (request.invocation_id, request.arguments)
+
+        async with sessions() as session:
+            calls = (await session.scalars(select(AgentToolCallRecord))).all()
+            assert len(calls) == 3 and len({item.id for item in calls}) == 3
+            assert {item.tool_call_id for item in calls} == {provider_call_id}
+            assert {item.execution_id: (item.invocation_id, item.arguments) for item in calls} == expected
+            original = next(item for item in calls if item.execution_id == "exec-tool-storage-0")
+            assert original.id == provider_call_id
     finally:
         await engine.dispose()
