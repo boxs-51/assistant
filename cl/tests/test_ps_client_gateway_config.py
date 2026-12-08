@@ -1,8 +1,32 @@
+import io
 import json
 import sys
 import types
 from pathlib import Path
 import pytest
+
+from cl.src.loader.config_loader import ConfigLoader
+
+
+def test_client_config_can_load_with_redirected_windows_stdout(monkeypatch, tmp_path):
+    config_dir = tmp_path / "Cấu hình"
+    config_dir.mkdir()
+    settings = {"gateway_url": "http://127.0.0.1:8765"}
+    setting_file = config_dir / "setting.json"
+    setting_file.write_text(json.dumps(settings), encoding="utf-8")
+    loader = ConfigLoader(str(config_dir))
+
+    with io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict") as stdout:
+        with monkeypatch.context() as patches:
+            patches.setattr(sys, "stdout", stdout)
+            assert loader.load_settings() == settings
+            assert loader.load_constitution() == ""
+            (config_dir / "AGENT.md").write_text("# Thiết lập", encoding="utf-8")
+            assert loader.load_constitution() == "# Thiết lập"
+            setting_file.write_text("{", encoding="utf-8")
+            assert loader.load_settings() == {}
+            setting_file.unlink()
+            assert loader.load_settings() == {}
 
 
 @pytest.fixture

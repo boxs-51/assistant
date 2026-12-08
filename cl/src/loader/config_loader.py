@@ -1,6 +1,10 @@
-import os
 import json
+import logging
+import os
 from typing import Dict, Any
+
+logger = logging.getLogger(__name__)
+
 
 class ConfigLoader:
     """Chuyên trách tải file cấu hình (setting.json) và Hiến pháp (AGENT.md)"""
@@ -16,19 +20,21 @@ class ConfigLoader:
             if os.path.exists(path):
                 try:
                     with open(path, "r", encoding="utf-8") as f:
-                        print(f"✅ [Config Loaded]: {path}")
-                        return json.load(f)
-                except Exception as e:
-                    print(f"⚠️ Lỗi đọc file config {path}: {e}")
+                        settings = json.load(f)
+                except (OSError, ValueError) as error:
+                    logger.warning("Không đọc được cấu hình %s (%s)", path, type(error).__name__)
                     return {}
-        print(f"⚠️ Không tìm thấy file setting.json trong {self.config_dir}")
+                logger.info("Đã nạp cấu hình từ %s", path)
+                return settings
+        logger.warning("Không tìm thấy file cấu hình trong %s", self.config_dir)
         return {}
 
     def load_constitution(self) -> str:
         path = os.path.join(self.config_dir, "AGENT.md")
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
-                print("✅ [Constitution Loaded]: AGENT.md")
-                return f.read()
-        print(f"⚠️ Không tìm thấy AGENT.md trong {self.config_dir}")
+                constitution = f.read()
+            logger.info("Đã nạp AGENT.md từ %s", path)
+            return constitution
+        logger.info("Không tìm thấy AGENT.md trong %s", self.config_dir)
         return ""
