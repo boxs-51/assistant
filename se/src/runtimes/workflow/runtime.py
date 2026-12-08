@@ -23,7 +23,9 @@ from ..agent.waiting_ticket import build_waiting_ticket_payload
 from ...application.messages.idempotency import server_attempt_failure_fields
 from ...application.messages.outbox import ChatOutputOutboxDispatcher
 from ...context.compaction import ContextWindowExceeded, ContextLimitsUnavailable
-from ...provider.exceptions import ProviderError, ProviderTimeoutError, provider_failure_payload
+from ...provider.exceptions import (
+    ProviderDeadlineExceededError, ProviderError, ProviderTimeoutError, provider_failure_payload,
+)
 
 
 @dataclass(frozen=True)
@@ -689,7 +691,9 @@ class WorkflowRuntime(BaseRuntime):
                 session_id=event.session_id,
                 turn_id=event.turn_id,
                 payload=provider_failure_payload(
-                    exc, status_code=504 if isinstance(exc, ProviderTimeoutError) else 503,
+                    exc, status_code=(
+                        504 if isinstance(exc, (ProviderTimeoutError, ProviderDeadlineExceededError)) else 503
+                    ),
                 ),
             ))
         except Exception as exc:
@@ -1095,6 +1099,11 @@ class WorkflowRuntime(BaseRuntime):
                             status_code=504 if timeout_info else 500,
                         )
                         return
+                    status_code = 500
+                    if timeout_info:
+                        status_code = 504
+                    elif result.failure_domain == "PROVIDER":
+                        status_code = 503
                     await self.event_bus.publish(BaseEvent(
                         event_name="provider.failed",  # compatibility event name
                         session_id=event.session_id,
@@ -1105,7 +1114,7 @@ class WorkflowRuntime(BaseRuntime):
                             "failure_domain": result.failure_domain or "AGENT",
                             "retryable": result.retryable,
                             "execution_id": result.execution_id,
-                            "status_code": 504 if timeout_info else 500,
+                            "status_code": status_code,
                             **(
                                 {
                                     "timeout_scope": timeout_info[0],

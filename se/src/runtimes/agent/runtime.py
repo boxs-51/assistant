@@ -18,8 +18,10 @@ from ...domain.schemas.agent_execution import (
 )
 from ...provider.exceptions import (
     ProviderDeadlineExceededError,
+    ProviderError,
     ProviderRecoveryAuthorityLostError,
     ProviderTimeoutError,
+    provider_failure_payload,
 )
 
 from .contracts import (
@@ -3695,13 +3697,16 @@ class AgentRuntime:
                             "retryable": retryable,
                         },
                     )
+                error_message = str(exc)
+                if isinstance(exc, ProviderError):
+                    error_message = provider_failure_payload(exc, status_code=503)["error"]
                 return self._terminal_result(
                     context,
                     iterations,
                     context.usage,
                     AgentLoopState.FAILED,
                     error_code,
-                    str(exc),
+                    error_message,
                     last_tool_results=latest_tool_results,
                     failure_domain=failure_domain,
                     retryable=retryable,

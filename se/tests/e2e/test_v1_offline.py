@@ -1166,7 +1166,7 @@ async def test_executable_skill_runs_from_capability_api_through_provider_runtim
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["capability", "chat"])
+@pytest.mark.parametrize("route", ["capability", "chat", "outage-json", "outage-sse"])
 async def test_server_agent_capability_runs_agent_tool_loop_via_http(
     offline_app: FastAPI, monkeypatch, route,
 ):
@@ -1281,6 +1281,8 @@ async def test_server_agent_capability_runs_agent_tool_loop_via_http(
     async def scripted_chat(**kwargs):
         body = kwargs.get("body") or {}
         inference_calls.append(body)
+        if route.startswith("outage-"):
+            raise NoAvailableProviderError("SYNTHETIC_UPSTREAM_PRIVATE_DETAIL", status_code=503)
         if any(item.get("role") == "tool" for item in body.get("messages", [])):
             message = GatewayMessage(role="assistant", content="agent done")
         else:
@@ -1350,12 +1352,20 @@ async def test_server_agent_capability_runs_agent_tool_loop_via_http(
                 container.capability_runtime.tool_risk_warnings = SimpleNamespace(before_dispatch=warn_before_tool)
                 executed = await client.post("/v1/chat/completions", json={
                     "agent_enabled": True, "agent_id": "agent-capability-e2e",
-                    "model": "mock-chat", "config": {"stream": True},
+                    "model": "mock-chat", "config": {"stream": route != "outage-json"},
                     "messages": [{"role": "user", "content": "echo this"}],
                     "metadata": {"turn_id": "client-supplied", "routing": {"prefer_provider": "mock"}},
                 })
     finally:
         provider.chat.chat = original_chat
+
+    if route.startswith("outage-"):
+        assert executed.status_code == (200 if route == "outage-sse" else 503)
+        assert "PROVIDER_FALLBACK_EXHAUSTED" in executed.text
+        assert "No available provider." in executed.text
+        assert "SYNTHETIC_UPSTREAM_PRIVATE_DETAIL" not in executed.text
+        assert not tool_calls and not warning_turns
+        return
 
     assert executed.status_code == 200, executed.text
     if route == "capability":
