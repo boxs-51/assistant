@@ -64,6 +64,7 @@ from .serialization import to_json_safe
 from .lease_heartbeat import FreshExecutionLeaseHeartbeat, drain_owned_task
 from .resume_claim import ResumeActivationError
 from .state_machine import AgentExecutionStateMachine
+from .task_budget import PERSONAL_SQLITE_ROOT_OWNER_KEY
 from .selection import ensure_selected_tool_calls
 from .wait_policy import (
     ConfiguredExecutionWaitPolicy,
@@ -171,6 +172,7 @@ class AgentRuntime:
         self._event_publisher = event_publisher
         self._task_budget_service = task_budget_service
         self.personal_agent_catalog = None
+        self.personal_sqlite_process: tuple[str, str] | None = None
         self._wait_policy = (
             wait_policy or ConfiguredExecutionWaitPolicy()
         )
@@ -589,19 +591,8 @@ class AgentRuntime:
     ) -> None:
         if self._durable_store is None:
             return
-        context_state = {
-            **context.chat_turn_state(),
-            "request_id": context.request_id,
-            "parent_execution_id": context.parent_execution_id,
-            "workflow_id": context.workflow_id,
-            "metadata": context.metadata,
-            "causation_id": context.causation_id,
-            "trace_id": context.trace_id,
-            "connection_id": context.connection_id,
-            "limits": context.limits.model_dump(mode="json"),
-        }
         values = {
-            "context_state": context_state,
+            "context_state": self._execution_context_state(context),
             "transcript": [item.model_dump(mode="json") for item in transcript],
         }
         if inference_request is not None:
@@ -1487,8 +1478,27 @@ class AgentRuntime:
             getattr(self._durable_store, "commit_waiting_checkpoint", None)
         )
 
-    @staticmethod
-    def _new_execution_values(context):
+    def _execution_context_state(self, context):
+        state = {
+            **context.chat_turn_state(),
+            "request_id": context.request_id,
+            "parent_execution_id": context.parent_execution_id,
+            "workflow_id": context.workflow_id,
+            "metadata": dict(context.metadata),
+            "causation_id": context.causation_id,
+            "trace_id": context.trace_id,
+            "connection_id": context.connection_id,
+            "limits": context.limits.model_dump(mode="json"),
+        }
+        if (self.personal_sqlite_process is not None
+                and context.task_id is not None
+                and context.parent_execution_id is None
+                and context.base_execution_id is None
+                and context.retry_of_execution_id is None):
+            state[PERSONAL_SQLITE_ROOT_OWNER_KEY] = list(self.personal_sqlite_process)
+        return state
+
+    def _new_execution_values(self, context):
         return {
             "id": context.execution_id,
             "session_id": context.session_id,
@@ -1508,17 +1518,7 @@ class AgentRuntime:
             ),
             "wait_expires_at": None,
             "request": dict(context.input),
-            "context_state": {
-                **context.chat_turn_state(),
-                "request_id": context.request_id,
-                "parent_execution_id": context.parent_execution_id,
-                "workflow_id": context.workflow_id,
-                "metadata": dict(context.metadata),
-                "causation_id": context.causation_id,
-                "trace_id": context.trace_id,
-                "connection_id": context.connection_id,
-                "limits": context.limits.model_dump(mode="json"),
-            },
+            "context_state": self._execution_context_state(context),
         }
 
     def _root_admission_scope(self, context):

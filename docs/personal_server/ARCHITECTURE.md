@@ -57,6 +57,8 @@ Một agent loop có thể tích hợp tool và dừng tại kết quả cuối.
 
 Lát cảnh báo rủi ro cho Personal đọc quy định Project và Session từ nguồn đã xác minh, đánh giá tại điểm gọi driver chung và gắn cảnh báo vào lượt chat. Tool chỉ đọc vẫn được đối chiếu với quy định tài nguyên. [Hợp đồng cảnh báo](TOOL_RISK.md)
 
+Với Task Personal lần chạy đầu, runtime lưu định danh profile SQLite và định danh lượt khởi động vào execution. Khi Owner hủy sau crash, TaskBudget chỉ kết thúc root execution còn ở revision đầu nếu bản ghi thuộc cùng profile và lượt khởi động trước. Task, execution và số suất đang dùng cập nhật cùng giao dịch. File khóa mang định danh profile riêng cho từng bộ dữ liệu. Lịch sử invocation được giữ để đối soát kết quả bên ngoài. [Personal lifespan](../../se/src/personal_server.py) · [TaskBudget](../../se/src/runtimes/agent/task_budget.py)
+
 | Điểm lỗi hoặc thay đổi | Hành vi yêu cầu | Bằng chứng cần lấy |
 | --- | --- | --- |
 | Khởi động, lỗi schema hoặc cache/driver | Preflight từ chối DB thiếu/sai revision trước khi bind trong profile nghiêm ngặt. Readiness thể hiện phụ thuộc bắt buộc. Phụ thuộc tùy chọn có hành vi degrade đã kiểm tra. | PID/port, version DB, `/health`, `/ready`, signed read/write, shutdown. |

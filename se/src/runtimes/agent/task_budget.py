@@ -60,6 +60,9 @@ from .waiting_checkpoint import (
 )
 
 
+PERSONAL_SQLITE_ROOT_OWNER_KEY = "_personal_sqlite_root_owner"
+
+
 class TaskBudgetError(RuntimeError):
     code = "TASK_BUDGET_ERROR"
 
@@ -503,6 +506,7 @@ class TaskBudgetService:
             user_inference_quota_enabled
         )
         self._wall_clock = wall_clock or time.time
+        self.personal_sqlite_process: tuple[str, str] | None = None
 
     @property
     def default_limits(self) -> TaskBudgetLimits | None:
@@ -1096,6 +1100,28 @@ class TaskBudgetService:
             f"AgentTask/TaskBudget terminal CAS conflicts exhausted for "
             f"{task_id}"
         )
+    async def _load_interrupted_personal_root(self, uow, task_id, branch):
+        if branch is None or not branch.current_execution_id:
+            return None
+        execution = await uow.agents.get_execution_for_update(branch.current_execution_id)
+        if (execution is None or execution.task_id != task_id
+                or execution.branch_id != branch.branch_id
+                or execution.parent_execution_id is not None
+                or execution.retry_of_execution_id is not None
+                or execution.base_execution_id is not None
+                or execution.current_checkpoint_id is not None
+                or execution.owner_instance_id is not None
+                or execution.lease_generation != 0
+                or execution.state != "RUNNING" or execution.revision != 1):
+            return None
+        previous = (execution.context_state or {}).get(PERSONAL_SQLITE_ROOT_OWNER_KEY)
+        profile, current = self.personal_sqlite_process
+        if (isinstance(previous, list) and len(previous) == 2
+                and previous[0] == profile and isinstance(previous[1], str)
+                and len(previous[1]) == 32 and previous[1] != current):
+            return execution
+        return None
+
     async def cancel_task(
         self,
         task_id: str,
@@ -1103,7 +1129,7 @@ class TaskBudgetService:
         values: dict[str, Any] | None = None,
         owner_user_id: str | None = None,
     ):
-        """Cancel Task authority and settle exact dormant R8 admissions."""
+        """Cancel Task authority and release provably inactive executions."""
 
         normalized = _normalize_task_store_values(values or {})
         normalized["status"] = "CANCELLED"
@@ -1196,6 +1222,12 @@ class TaskBudgetService:
                     branch_map = {
                         item.branch_id: item for item in locked_branches
                     }
+                    interrupted_root = None
+                    if (owner_user_id and self.personal_sqlite_process is not None
+                            and current_state in {"RUNNING", "CANCELLED"}):
+                        interrupted_root = await self._load_interrupted_personal_root(
+                            uow, task_id, branch_map.get(_root_branch_id(task_id))
+                        )
 
                     fork_candidates = []
                     receipts = await uow.agents.list_task_fork_admissions(
@@ -1311,6 +1343,20 @@ class TaskBudgetService:
                             )
                         )
 
+                    if interrupted_root is not None:
+                        cancelled = await uow.agents.compare_and_set_execution(
+                            interrupted_root.id,
+                            interrupted_root.revision,
+                            {
+                                "state": "CANCELLED",
+                                "error": "PERSONAL_ROOT_INTERRUPTED",
+                                "completed_at": now_utc,
+                            },
+                        )
+                        if cancelled is None:
+                            await uow.rollback()
+                            continue
+
                     for receipt, execution in fork_candidates:
                         cancelled = (
                             await uow.agents
@@ -1373,9 +1419,10 @@ class TaskBudgetService:
                         + cancelled_retries
                         + cancelled_aggregates
                     )
-                    if budget.active_executions < cancelled_dormant:
+                    released_executions = cancelled_dormant + (interrupted_root is not None)
+                    if budget.active_executions < released_executions:
                         raise TaskBudgetConflictError(
-                            "Dormant execution cancellation would underflow "
+                            "Execution cancellation would underflow "
                             "active_executions."
                         )
                     if (
@@ -1406,7 +1453,7 @@ class TaskBudgetService:
                             else now_utc
                         ),
                         "active_executions": (
-                            budget.active_executions - cancelled_dormant
+                            budget.active_executions - released_executions
                         ),
                         "active_parallel_agents": (
                             budget.active_parallel_agents

@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, closing
 from pathlib import Path
 import sqlite3
 import stat
+from uuid import uuid4
 
 import yaml
 
@@ -149,12 +150,28 @@ def create_personal_app(config: ConfigSchema):
             with closing(sqlite3.connect(lock_path, timeout=0, isolation_level=None)) as connection:
                 try:
                     connection.execute("BEGIN EXCLUSIVE")
+                    connection.execute(
+                        "CREATE TABLE IF NOT EXISTS personal_profile ("
+                        "slot INTEGER PRIMARY KEY CHECK (slot = 1), id TEXT NOT NULL)"
+                    )
+                    profile = connection.execute(
+                        "SELECT id FROM personal_profile WHERE slot = 1"
+                    ).fetchone()
+                    if profile is None:
+                        profile = (uuid4().hex,)
+                        connection.execute("INSERT INTO personal_profile VALUES (1, ?)", profile)
+                        connection.commit()
+                        connection.execute("BEGIN EXCLUSIVE")
                 except sqlite3.OperationalError as exc:
                     if (exc.sqlite_errorcode & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                         raise RuntimeError("Personal SQLite database is already in use.") from None
                     raise
-                async with inner_lifespan(application) as lifespan_state:
-                    yield lifespan_state
+                application.state.personal_sqlite_process = (profile[0], uuid4().hex)
+                try:
+                    async with inner_lifespan(application) as lifespan_state:
+                        yield lifespan_state
+                finally:
+                    del application.state.personal_sqlite_process
 
         app.router.lifespan_context = exclusive_lifespan
     return app
