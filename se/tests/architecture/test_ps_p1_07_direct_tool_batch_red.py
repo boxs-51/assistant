@@ -1,11 +1,15 @@
 """DIRECT read-tool batch admission and result projection; synthetic only."""
 from types import SimpleNamespace
 import pytest
+from se.src.domain.schemas.event import BaseEvent
 from se.src.domain.schemas.identity import Identity
+from se.src.provider.exceptions import ProviderRecoveryAuthorityLostError
 from se.src.runtimes.agent.contracts.inference import InferenceMessage,InferenceResponse,InferenceToolCall
+from se.src.runtimes.capability.contracts.definition import CapabilityDefinition
 from se.src.runtimes.capability.contracts.result import CapabilityResult
-from se.src.runtimes.chat.direct import DirectChatRuntime
+from se.src.runtimes.chat.direct import DirectChatRuntime, DirectSkillContextChangedError
 from se.src.runtimes.chat.contracts import DirectChatPolicy
+from se.src.runtimes.workflow.runtime import WorkflowRuntime
 
 class Capabilities:
     def __init__(self,success=True):
@@ -88,3 +92,61 @@ async def test_repeated_id_across_iterations_never_dispatches_again():
     with pytest.raises(ValueError,match="repeated"):
         await execute(cap,inf,True)
     assert cap.calls==["qa.read"]
+
+
+@pytest.mark.asyncio
+async def test_context_skill_has_a_fresh_provider_attempt_guard():
+    skill = CapabilityDefinition(name="fixture-skill", description="Fixture", kind="SKILL",
+                                 execution_mode="CONTEXT_ONLY", metadata={"instruction": "fixture note"})
+    other = skill.model_copy(update={"name": "unrelated-skill"})
+    capabilities = Capabilities()
+    visible = [skill]
+
+    async def list_visible(identity):
+        assert identity.user_id == "qa"
+        return list(visible)
+
+    capabilities.get_direct_context_skills = list_visible
+    inference = Inference([])
+    await execute(capabilities, inference, False)
+    request, = inference.requests
+    assert "fixture note" in request.messages[0].content
+    guard = request.context_pre_attempt_guard
+    assert guard is not None, "A request that includes Skill instructions needs a pre-attempt guard"
+    assert "context_pre_attempt_guard" not in request.model_dump()
+    await guard()
+
+    visible.append(other)
+    await guard()
+    visible.remove(skill)
+    with pytest.raises(ProviderRecoveryAuthorityLostError) as lost:
+        await guard()
+    assert lost.value.reason_code == "DIRECT_SKILL_CONTEXT_CHANGED"
+
+
+@pytest.mark.asyncio
+async def test_workflow_reports_skill_context_change_on_the_same_turn():
+    events = []
+
+    async def publish(event):
+        events.append(event)
+
+    async def execute_direct(**kwargs):
+        raise DirectSkillContextChangedError()
+
+    runtime = WorkflowRuntime()
+    runtime.event_bus = SimpleNamespace(publish=publish)
+    runtime.container = SimpleNamespace(direct_chat_runtime=SimpleNamespace(execute=execute_direct))
+    event = BaseEvent(
+        event_name="context.event.built", session_id="qa", turn_id="qa-turn",
+        payload={"identity": Identity(user_id="qa", auth_type="jwt")},
+    )
+
+    await runtime._execute_direct(event, {"model": "qa"})
+
+    failure, = events
+    assert (failure.event_name, failure.session_id, failure.turn_id) == ("provider.failed", "qa", "qa-turn")
+    assert failure.payload["error_code"] == "DIRECT_SKILL_CONTEXT_CHANGED"
+    assert failure.payload["failure_domain"] == "CONTEXT"
+    assert failure.payload["status_code"] == 409
+    assert failure.payload["retryable"] is False

@@ -20,6 +20,7 @@ from ..agent.adapters.messages import jsonable
 from ..agent.ids import AgentExecutionIdFactory
 from ..agent.resolver import AgentResolutionError, AgentResolver, AgentSelectionError, AgentPolicyError
 from ..agent.waiting_ticket import build_waiting_ticket_payload
+from ..chat.direct import DirectSkillContextChangedError
 from ...application.messages.idempotency import server_attempt_failure_fields
 from ...application.messages.outbox import ChatOutputOutboxDispatcher
 from ...context.compaction import ContextWindowExceeded, ContextLimitsUnavailable
@@ -696,6 +697,20 @@ class WorkflowRuntime(BaseRuntime):
                         504 if isinstance(exc, (ProviderTimeoutError, ProviderDeadlineExceededError)) else 503
                     ),
                 ),
+            ))
+        except DirectSkillContextChangedError as exc:
+            await self.event_bus.publish(BaseEvent(
+                event_name="provider.failed",
+                session_id=event.session_id,
+                turn_id=event.turn_id,
+                payload={
+                    **server_attempt_failure_fields(event.payload),
+                    "error": str(exc),
+                    "error_code": exc.reason_code,
+                    "failure_domain": "CONTEXT",
+                    "retryable": False,
+                    "status_code": 409,
+                },
             ))
         except Exception as exc:
             if body.get("memory_selection"):

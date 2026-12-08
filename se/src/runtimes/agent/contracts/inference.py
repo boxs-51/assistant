@@ -140,6 +140,10 @@ class InferenceRequest(BaseModel):
         default=None,
         exclude=True,
     )
+    context_pre_attempt_guard: Callable[[], Awaitable[None]] | None = Field(
+        default=None,
+        exclude=True,
+    )
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 

@@ -286,9 +286,20 @@ class ChatExecutionHandler(BaseExecutionHandler):
         owner_user_id: str | None = None,
         quota_context: InferenceQuotaContext | None = None,
         recovery_pre_attempt_guard: Callable[[], Awaitable[None]] | None = None,
+        context_pre_attempt_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> GatewayResponse:
         model = body.get("model")
         tools_present = bool(body.get("tools"))
+
+        pre_attempt_guard = recovery_pre_attempt_guard
+        if recovery_pre_attempt_guard is None:
+            pre_attempt_guard = context_pre_attempt_guard
+        if recovery_pre_attempt_guard is not None and context_pre_attempt_guard is not None:
+            async def require_live_authority() -> None:
+                await recovery_pre_attempt_guard()
+                await context_pre_attempt_guard()
+
+            pre_attempt_guard = require_live_authority
 
         execution_chain = self.routing_policy.get_fallback_chain(
             model=model,
@@ -350,6 +361,8 @@ class ChatExecutionHandler(BaseExecutionHandler):
                             reason_code="RECOVERY_ASSET_PROJECTION_DEFERRED",
                         )
                     if asset_attempt_terminal:
+                        if context_pre_attempt_guard is not None:
+                            await context_pre_attempt_guard()
                         attempt_body = await self._project_asset_attempt(
                             provider=provider,
                             body=body,
@@ -368,7 +381,7 @@ class ChatExecutionHandler(BaseExecutionHandler):
                         body=attempt_body,
                         timeout=self.timeout,
                         call_budget=call_budget,
-                        recovery_pre_attempt_guard=recovery_pre_attempt_guard,
+                        recovery_pre_attempt_guard=pre_attempt_guard,
                     )
                     quota = self.inference_quota
                     if admission is not None and quota is not None:

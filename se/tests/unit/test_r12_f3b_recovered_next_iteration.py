@@ -753,6 +753,43 @@ async def test_f3b_asset_bearing_recovery_defers_before_cas_projection():
     assert executor.calls == 0
 
 
+@pytest.mark.asyncio
+async def test_fresh_context_guard_preserves_authorized_asset_projection():
+    provider = _HandlerProvider("p2")
+    executor = _FallbackGuardExecutor()
+    events = []
+
+    async def project_attempt(*, body, **kwargs):
+        events.append("project")
+        return SimpleNamespace(engaged=True, body=body)
+
+    async def context_guard():
+        events.append("check")
+
+    handler = ChatExecutionHandler(
+        providers={provider.name: provider},
+        routing_policy=_HandlerRouting([provider]),
+        executor=executor,
+        circuit_breaker_manager=object(),
+        timeout=30,
+        asset_projection_hook=SimpleNamespace(
+            contains_canonical_assets=lambda body: True,
+            project_attempt=project_attempt,
+        ),
+        generated_asset_canonicalizer=_PassthroughCanonicalizer(),
+    )
+
+    response = await handler.execute_with_fallback(
+        object(),
+        {"model": "logical-model", "messages": []},
+        context_pre_attempt_guard=context_guard,
+    )
+
+    assert events == ["check", "project", "check"]
+    assert executor.dispatches == [provider.name]
+    assert response.metadata.provider == provider.name
+
+
 class _OrderQuota:
     enabled = True
 
