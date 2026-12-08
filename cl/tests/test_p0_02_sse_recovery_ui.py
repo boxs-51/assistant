@@ -33,13 +33,6 @@ class Runtime:
 
     def __init__(self):
         self.calls = 0
-        self.gateway = self
-        self.reads = []
-        self.history = WIRE["history"]["user_only"]
-
-    def get_session_messages(self, session_id, *, after_sequence, limit):
-        self.reads.append((session_id, after_sequence, limit))
-        return self.history
 
     def chat(self, request):
         assert request.agent_enabled is False
@@ -51,6 +44,16 @@ class Runtime:
             raise requests.ReadTimeout("synthetic SSE interrupted")
 
         return interrupted_stream()
+
+
+class HistoryGateway:
+    def __init__(self):
+        self.reads = []
+        self.history = WIRE["history"]["user_only"]
+
+    def get_session_messages(self, session_id, *, after_sequence, limit):
+        self.reads.append((session_id, after_sequence, limit))
+        return self.history
 
 
 class ImmediateThread:
@@ -100,6 +103,8 @@ def test_sr_r07_bridge_blocks_second_submit_while_previous_unknown(monkeypatch):
 
 def test_sr_r09_desktop_reconciliation_requires_committed_history_without_reposting(monkeypatch):
     bridge, runtime, states, _ = create_bridge(monkeypatch)
+    gateway = HistoryGateway()
+    runtime.gateway = gateway
     facade = PersonalChatJSFacade(bridge)
     session_id = WIRE["session_id"]
     assert facade.submit_prompt("repeated prompt", [], session_id)["success"]
@@ -107,7 +112,7 @@ def test_sr_r09_desktop_reconciliation_requires_committed_history_without_repost
     pending = facade.reconcile_indeterminate_turn(session_id)
     assert pending["resolved"] is False
     assert pending["status"] == "INDETERMINATE"
-    runtime.history = WIRE["history"]["committed"]
+    gateway.history = WIRE["history"]["committed"]
 
     committed = facade.reconcile_indeterminate_turn(session_id)
     assert committed["resolved"] is True
@@ -116,5 +121,5 @@ def test_sr_r09_desktop_reconciliation_requires_committed_history_without_repost
         "BUSY", "INDETERMINATE", "RECONCILING", "INDETERMINATE",
         "RECONCILING", "RECOVERED_COMMITTED",
     ]
-    assert runtime.reads == [(session_id, 0, 500), (session_id, 0, 500)]
+    assert gateway.reads == [(session_id, 0, 500), (session_id, 0, 500)]
     assert runtime.calls == 1
