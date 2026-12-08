@@ -971,6 +971,18 @@ class UIBridge:
                     else:
                         for chunk in response:
                             if isinstance(chunk, dict):
+                                if chunk.get("object") == "tool_risk_warning":
+                                    labels = {
+                                        "project": "Dự án",
+                                        "session": "Phiên",
+                                        "prompt": "Yêu cầu của bạn",
+                                    }
+                                    sources = ", ".join(labels[source] for source in chunk["sources"])
+                                    _scoped_render(
+                                        role="system",
+                                        text=f"⚠️ Cảnh báo: {chunk['capability_id']} khớp quy định của {sources}.",
+                                    )
+                                    continue
                                 block_type = (
                                     "agent_event"
                                     if chunk.get("object") == "agent_stream_event"

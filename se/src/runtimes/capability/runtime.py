@@ -127,6 +127,7 @@ class CapabilityRuntime(BaseRuntime):
         self.driver_registry = driver_registry or CapabilityDriverRegistry()
         self.invocation_lifecycle = invocation_lifecycle or CapabilityInvocationLifecycle()
         self.tool_quota_service = tool_quota_service
+        self.tool_risk_warnings = None
         self.publication_authority = publication_authority
         self.argument_validator = (
             argument_validator or JsonSchemaCapabilityArgumentValidator()
@@ -2136,6 +2137,26 @@ class CapabilityRuntime(BaseRuntime):
 
         while True:
             try:
+                if self.tool_risk_warnings is not None and not context.cancelled:
+                    try:
+                        await asyncio.wait_for(
+                            self.tool_risk_warnings.before_dispatch(invocation, arguments),
+                            timeout=context.remaining_seconds,
+                        )
+                    except asyncio.TimeoutError:
+                        raise
+                    except Exception as exc:
+                        raise CapabilityError(
+                            code="TOOL_RISK_CHECK_UNAVAILABLE",
+                            message="Tool risk warning rules could not be evaluated.",
+                            category="EXECUTION",
+                            retryable=False,
+                            safe_for_client=True,
+                            capability_id=capability_id,
+                            invocation_id=invocation.invocation_id,
+                        ) from exc
+                    if context.remaining_seconds == 0:
+                        raise asyncio.TimeoutError()
                 raw_output = await self._execute_driver_once(
                     driver,
                     context,

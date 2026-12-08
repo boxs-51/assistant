@@ -2,6 +2,7 @@ from decimal import Decimal
 from pydantic import BaseModel, Field, AnyHttpUrl, model_validator, ConfigDict, SecretStr, field_serializer
 from typing import Dict, Optional, Any, Literal
 from types import MappingProxyType
+from ...domain.schemas.tool_risk import ToolRiskSettings
 from ...version import __version__
 # =================================================================
 # CONFIGURATION SCHEMAS
@@ -449,6 +450,7 @@ class ConfigSchema(BaseModel):
     tracing: TracingSettings = Field(default_factory=TracingSettings)
     semantic_cache: SemanticCacheSettings = Field(default_factory=SemanticCacheSettings)
     agent: AgentSettings = Field(default_factory=AgentSettings)
+    tool_risk: ToolRiskSettings = Field(default_factory=ToolRiskSettings)
     user_budget: UserBudgetSettings = Field(default_factory=UserBudgetSettings)
     storage: StorageSettings = Field(default_factory=StorageSettings)
     assets: AssetStorageSettings = Field(default_factory=AssetStorageSettings)

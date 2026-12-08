@@ -61,6 +61,26 @@ def test_sr_r03_done_is_success_only_when_read_by_client(monkeypatch):
     assert [c.choices[0].delta.content for c in chunks] == ["partial-text"]
 
 
+def test_tool_risk_warning_is_a_notice_and_preserves_stream_completion(monkeypatch):
+    gateway, request = client()
+    warning = {
+        "object": "tool_risk_warning",
+        "capability_id": "file.read",
+        "invocation_id": "fixture",
+        "attempt": 1,
+        "sources": ["project", "prompt"],
+    }
+    calls = capture_post(monkeypatch, FakeResponse(
+        lines=data_frames(warning, FIXTURE["stream_chunk"]) + ["data: [DONE]"]
+    ))
+
+    notice, chunk = list(gateway.send_request(request))
+
+    assert notice == warning
+    assert chunk.choices[0].delta.content == "partial-text"
+    assert len(calls) == 1
+
+
 def test_sr_r04_error_frame_then_done_is_failure(monkeypatch):
     gateway, request = client()
     calls = capture_post(monkeypatch, FakeResponse(lines=[

@@ -91,6 +91,7 @@ from .application.user_inference_quota import (
 )
 from .application.policy.authorization import AuthorizationService
 from .application.policy.chat_grant_epoch import ChatGrantEpochAuthority
+from .application.policy.tool_risk import ToolRiskWarningService
 from .agent.registry import AgentRegistry
 from .tool.registry import ToolRegistry
 from .runtimes.capability.registry import CapabilityRegistry
@@ -1551,6 +1552,10 @@ async def lifespan(app: FastAPI):
             from .application.personal_agents import hydrate_owner_agents
             await hydrate_owner_agents(container)
             container.personal_agent_durability = True
+            if config.tool_risk.enabled:
+                container.capability_runtime.tool_risk_warnings = ToolRiskWarningService(
+                    config.tool_risk, container.uow_factory, container.event_bus
+                )
             from .infrastructure.storage.services.personal_memory_read import PersonalMemorySelection
             container.direct_chat_runtime.personal_memory_selection = PersonalMemorySelection(container.uow_factory)
             container.multi_agent_coordinator.personal_agent_admission = True

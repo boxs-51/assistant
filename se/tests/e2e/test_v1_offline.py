@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -52,6 +53,7 @@ from se.src.infrastructure.storage.repositories.capability_publications import (
 )
 from se.src.runtimes.capability.policy import CapabilityRoutingPolicy
 from se.src.runtimes.workflow.runtime import WorkflowRuntime
+from se.src.runtimes.session.runtime import SessionRuntime
 from se.src.runtimes.chat import DirectChatRuntime
 from se.src.runtimes.agent.adapters.inference import ProviderInferenceAdapter
 from se.src.transport.gateway.authentication.dependency import get_current_identity, verify_admin_ip, get_api_key_service
@@ -460,8 +462,8 @@ class FakeCoordinator:
         return {"execution_id": eid, "status": "completed"}
 
 
-@pytest.fixture
-def offline_app():
+@pytest_asyncio.fixture
+async def offline_app():
     app = FastAPI()
     identity = Identity(
         auth_type="jwt",
@@ -671,6 +673,18 @@ def offline_app():
     container.inference_port = ProviderInferenceAdapter(
         runtime, runtime._http_client
     )
+    assistant_messages = []
+
+    async def persist_message(*, session_id, turn_id, role, content, **_):
+        assert session_id and turn_id and role == "assistant"
+        assistant_messages.append(content)
+        return SimpleNamespace(content=content)
+
+    container.message_service = SimpleNamespace(persist_message=persist_message)
+    session_runtime = SessionRuntime()
+    await session_runtime.initialize(SimpleNamespace(
+        container=container, event_bus=bus, uow_factory=container.uow_factory
+    ))
     container.direct_chat_runtime = DirectChatRuntime(
         inference=container.inference_port,
         capability_runtime=container.capability_runtime,
@@ -683,6 +697,7 @@ def offline_app():
     container.workflow_runtime = workflow_runtime
     container.require = lambda key: getattr(container, key)
     app.state.container = container
+    app.state.assistant_messages = assistant_messages
 
     for router in [
         auth_router.router,
@@ -706,8 +721,11 @@ def offline_app():
     app.dependency_overrides[get_auth] = lambda: FakeAuthFacade()
     app.dependency_overrides[get_api_key_service] = lambda: FakeAPIKeys()
 
-    yield app
-    asyncio.run(runtime._http_client.aclose())
+    try:
+        yield app
+    finally:
+        await session_runtime.stop()
+        await runtime._http_client.aclose()
 
 
 @pytest.mark.asyncio
@@ -843,6 +861,7 @@ async def test_direct_chat_read_tool_uses_gateway_provider_and_capability_runtim
             )
         assert response.status_code == 200, response.text
         assert response.json()["choices"][0]["message"]["content"] == "status is ready"
+        assert offline_app.state.assistant_messages == ["status is ready"]
         assert calls == [{}]
     finally:
         provider.chat.chat = original_chat
@@ -1336,6 +1355,7 @@ async def test_v1_streaming_chat_is_offline(offline_app: FastAPI):
             # transport emits the final correlated SSE chunk.
             assert "mock:one two" in text
             assert "[DONE]" in text
+    assert offline_app.state.assistant_messages == ["mock:one two"]
 
 
 @pytest.mark.asyncio

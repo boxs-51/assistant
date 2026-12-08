@@ -608,6 +608,7 @@ class WorkflowRuntime(BaseRuntime):
                 messages=body.get("messages", []),
                 identity=identity,
                 session_id=event.session_id,
+                turn_id=event.turn_id,
                 connection_id=body.get("connection_id"),
                 model=body.get("model", ""),
                 timezone_name=user_metadata.get("timezone"),

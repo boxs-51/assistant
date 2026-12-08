@@ -1,0 +1,50 @@
+# Cảnh báo rủi ro của Personal Server
+
+Bản thiết kế triển khai v1 · 08/12/2026 · Phạm vi Personal trước khi mở rộng đa kênh
+
+## Yêu cầu
+
+| ID | Điều phải quan sát |
+| --- | --- |
+| PS-RW-01 | Tool/MCP khớp quy định của dự án, Session hoặc chỉ thị tường minh của người dùng trong lượt đang chạy tạo cảnh báo trước lần gọi driver, kể cả thao tác chỉ đọc. |
+| PS-RW-02 | Dự án được xác định từ liên kết SQL của Session đã thuộc Owner. Agent, tool result và metadata định tuyến không đặt được quy định dự án hoặc thay thế quyền hiện hành. |
+| PS-RW-03 | HTTP chat stream và Desktop có thể hiển thị cảnh báo của đúng lượt. HTTP chat đồng bộ có thể trả cảnh báo cùng kết quả. Nội dung cảnh báo không chứa đường dẫn hoặc đối số tài nguyên. Các đường gọi có ngữ cảnh Session nhưng không có lượt chat vẫn có bản ghi chẩn đoán. |
+| PS-RW-04 | Cảnh báo bổ sung vào CapabilityRuntime hiện có. Quyền, xác nhận HITL, timeout, retry, kết quả terminal và hành vi khi cấu hình không có quy định tiếp tục được kiểm theo đường hiện hữu. |
+
+## Thiết kế áp dụng
+
+- **Quy định dự án và Session.** Owner/operator cấu hình danh sách theo ID thật trong `tool_risk.project_rules` và `tool_risk.session_rules`. Mỗi mục có `capability_id` chính xác và có thể giới hạn bằng các trường chuỗi trong `match_arguments`. Một thao tác có thể khớp nhiều nguồn. Bộ kiểm so khớp trực tiếp với đối số chuỗi hoặc từng mục trong đối số dạng danh sách. Bỏ `match_arguments` để bao phủ mọi cách gọi capability. Đường dẫn tương đương và alias riêng của từng driver cần hợp đồng phân giải đích trước khi áp dụng quy định theo file cho các dạng đó.
+- **Quy định trong prompt.** Trong lượt user hiện hành có thể thêm một dòng tường minh dạng `@warn {"capability_id":"file.read","match_arguments":{"file_paths":"notes/report.md"}}`. Máy chủ chỉ đọc dòng đủ cấu trúc từ tin user đã lưu của đúng lượt và Session. Quy định từ prompt có hiệu lực trong lượt đã khai báo. Session-wide dùng cấu hình Session. Trích xuất tự động từ văn xuôi chưa được dùng làm quy định cố định.
+- **Thời điểm.** Ngay trước lần gọi driver của CapabilityRuntime, đánh giá nguồn cảnh báo theo Identity, Session, dự án và đối số hiện hành. Emit cảnh báo theo invocation/attempt cùng các nguồn khớp. Không đưa mô tả quy định, nội dung file hoặc giá trị đối số vào thông báo. Nhánh cảnh báo chỉ bổ sung đánh giá và hiển thị. Authorization, grant và HITL giữ vai trò quyết định truy cập.
+- **Hiển thị.** Dùng frame SSE chat riêng, ghép theo Session, turn và Owner. HTTP đồng bộ có danh sách thông báo nếu đã ghi nhận. Cảnh báo được phát trước khi gọi driver, còn thời điểm người dùng thấy UI phụ thuộc tốc độ truyền và render. Các driver hiện có vẫn tự áp ranh giới bảo vệ của chúng. Lỗi tra nguồn cảnh báo dừng lượt gọi driver để tránh bỏ qua cảnh báo bắt buộc.
+- **AI chuyên gia.** Lát đầu ưu tiên bộ quy định tất định để cảnh báo được cả khi model không khả dụng. Báo cáo cung cấp ranh giới cho AI chuyên gia bổ sung sau khi đo bao phủ, độ trễ và chi phí. AI chuyên gia không tự cấp quyền hoặc đổi quy định.
+
+Đối chiếu [ADR-004, S01–S07 và H05](../agent_platform/AOS_2_GOAL_RISK_HITL_V2.md), [Project và Session](../../se/src/infrastructure/storage/models/sql/chat_data/project.py) và [CapabilityRuntime](../../se/src/runtimes/capability/runtime.py).
+
+## Cấu hình Personal mẫu
+
+`default_project_rules` là quy định chung của dự án Personal, áp cả khi Session chưa liên kết với một Project trong SQL. `project_rules` bổ sung quy định của Project thật. Mở phần cấu hình này trong cấu hình Personal do Owner quản lý rồi kiểm bằng một lượt dữ liệu thử.
+
+```yaml
+tool_risk:
+  enabled: true
+  prompt_rules_enabled: true
+  default_project_rules:
+    - capability_id: file.read
+      match_arguments:
+        file_paths: notes/report.md
+  project_rules:
+    project-id:
+      - capability_id: file.read
+  session_rules:
+    session-id:
+      - capability_id: file.read
+```
+
+Trên PowerShell có thể kiểm cấu hình theo phiên terminal mà không sửa YAML:
+
+```powershell
+$env:GATEWAY_TOOL_RISK__DEFAULT_PROJECT_RULES = '[{"capability_id":"file.read","match_arguments":{"file_paths":"notes/report.md"}}]'
+```
+
+Cấu hình `GATEWAY_TOOL_RISK__ENABLED=false` tắt lớp cảnh báo sau khi khởi động lại Personal Server.

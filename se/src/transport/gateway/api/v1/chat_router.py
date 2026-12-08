@@ -17,6 +17,7 @@ from .....domain.schemas.agent_execution import AgentExecutionLimits, MAX_AGENT_
 from .....domain.schemas.identity import Identity
 from ...authentication.dependency import get_current_identity
 from .....domain.schemas.event import BaseEvent
+from .....domain.schemas.tool_risk import TOOL_RISK_WARNING_EVENT
 from .....runtimes.agent.stream import (
     AGENT_STREAM_EVENT_NAMES,
     AgentStreamEvent,
@@ -571,6 +572,18 @@ async def chat_completions_proxy(
     request_payload = chat_request.model_dump(exclude_none=True)
     request_payload["_chat_execution_mode"] = chat_request.execution_mode.value
     identity_data = identity.model_dump() if hasattr(identity, "model_dump") else str(identity)
+    observe_tool_risk = (
+        getattr(container, "personal_agent_durability", False) is True and not durable_http
+    )
+
+    def risk_warning_for_turn(evt: BaseEvent):
+        if (
+            evt.session_id == session_id
+            and evt.turn_id == turn_id
+            and evt.payload.get("owner_user_id") == identity.user_id
+        ):
+            return evt.payload.get("warning")
+        return None
 
     # ------------------------------------------------------------------
     # 1. STREAMING RESPONSE VIA SSE BRIDGE
@@ -676,6 +689,13 @@ async def chat_completions_proxy(
                     )
                 )
 
+            async def _on_tool_risk(evt: BaseEvent):
+                warning = risk_warning_for_turn(evt)
+                if warning is not None:
+                    await queue.put((
+                        "frame", f"data: {json.dumps(warning)}\n\n", False, time.monotonic(),
+                    ))
+
             yield ": ping\n\n"
             last_heartbeat = time.monotonic()
 
@@ -684,6 +704,8 @@ async def chat_completions_proxy(
                 event_bus.subscribe("provider.stream.completed", _on_complete)
                 event_bus.subscribe("provider.failed", _on_fail)
                 event_bus.subscribe("chat.request.pending", _on_pending)
+                if observe_tool_risk:
+                    event_bus.subscribe(TOOL_RISK_WARNING_EVENT, _on_tool_risk)
                 if durable_http:
                     event_bus.subscribe("chat.execution.claimed", _on_execution_claimed)
                 if durable_http or requires_direct_commit:
@@ -881,6 +903,8 @@ async def chat_completions_proxy(
                 event_bus.unsubscribe("provider.stream.completed", _on_complete)
                 event_bus.unsubscribe("provider.failed", _on_fail)
                 event_bus.unsubscribe("chat.request.pending", _on_pending)
+                if observe_tool_risk:
+                    event_bus.unsubscribe(TOOL_RISK_WARNING_EVENT, _on_tool_risk)
                 if durable_http:
                     event_bus.unsubscribe("chat.execution.claimed", _on_execution_claimed)
                 if durable_http or requires_direct_commit:
@@ -904,6 +928,13 @@ async def chat_completions_proxy(
     # 2. NON-STREAMING RESPONSE VIA FUTURE WAIT
     # ------------------------------------------------------------------
     else:
+        tool_risk_warnings = []
+
+        async def _collect_tool_risk(evt: BaseEvent):
+            warning = risk_warning_for_turn(evt)
+            if warning is not None and len(tool_risk_warnings) < 64:
+                tool_risk_warnings.append(warning)
+
         loop = asyncio.get_running_loop()
         future = loop.create_future()
 
@@ -947,6 +978,8 @@ async def chat_completions_proxy(
         event_bus.subscribe("provider.chat.responded", _on_response)
         event_bus.subscribe("provider.failed", _on_failure)
         event_bus.subscribe("chat.request.pending", _on_pending_response)
+        if observe_tool_risk:
+            event_bus.subscribe(TOOL_RISK_WARNING_EVENT, _collect_tool_risk)
         if durable_http:
             event_bus.subscribe("chat.execution.claimed", _on_execution_claimed)
         if durable_http or requires_direct_commit:
@@ -1088,6 +1121,8 @@ async def chat_completions_proxy(
                     status_code=http_status, content=response_body,
                     headers={"Retry-After": "2"} if http_status == 202 else {},
                 )
+            if tool_risk_warnings and isinstance(response_body, dict):
+                response_body = {**response_body, "tool_risk_warnings": tool_risk_warnings}
             if requires_direct_commit and isinstance(response_body, dict):
                 # Additive DIRECT wire field: lets an API client find the
                 # newly created canonical Session even if it supplied no ID.
@@ -1136,6 +1171,8 @@ async def chat_completions_proxy(
             event_bus.unsubscribe("provider.chat.responded", _on_response)
             event_bus.unsubscribe("provider.failed", _on_failure)
             event_bus.unsubscribe("chat.request.pending", _on_pending_response)
+            if observe_tool_risk:
+                event_bus.unsubscribe(TOOL_RISK_WARNING_EVENT, _collect_tool_risk)
             if durable_http:
                 event_bus.unsubscribe("chat.execution.claimed", _on_execution_claimed)
             if durable_http or requires_direct_commit:

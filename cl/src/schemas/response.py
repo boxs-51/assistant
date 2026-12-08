@@ -1,5 +1,5 @@
-from typing import Any, Dict, List, Optional
-from pydantic import Field
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, ConfigDict, Field
 from .base import GatewayBaseModel
 from .message import GatewayMessage
 from .tool import GatewayToolCall
@@ -23,6 +23,16 @@ class ResponseMetaData(GatewayBaseModel) :
     agent_id: Optional[str] = None
     agent_fallback: Optional[Dict[str, Any]] = None
 
+class GatewayToolRiskWarning(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    object: Literal["tool_risk_warning"]
+    capability_id: str = Field(min_length=1, max_length=255, pattern=r"^[a-zA-Z0-9_.:+/-]+$")
+    invocation_id: str = Field(min_length=1, max_length=255)
+    attempt: int = Field(ge=1)
+    sources: List[Literal["project", "session", "prompt"]] = Field(min_length=1, max_length=3)
+
+
 class GatewayResponse(GatewayBaseModel):
     """Phản hồi Non-Streaming hoàn chỉnh."""
     id: str = Field(default_factory=str)
@@ -33,6 +43,7 @@ class GatewayResponse(GatewayBaseModel):
     object: str = "gateway_response"
     system_fingerprint: Optional[str] = None
     metadata: ResponseMetaData = Field(default_factory=ResponseMetaData)
+    tool_risk_warnings: Optional[List[GatewayToolRiskWarning]] = None
 
 class GatewayStreamDelta(GatewayBaseModel):
     """Nội dung thay đổi trong một chunk stream."""

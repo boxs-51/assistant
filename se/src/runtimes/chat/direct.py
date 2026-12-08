@@ -39,6 +39,7 @@ class DirectChatRuntime:
         messages: Sequence[Any],
         identity,
         session_id: str,
+        turn_id: str | None = None,
         connection_id: str | None = None,
         model: str,
         timezone_name: str | None = None,
@@ -175,6 +176,7 @@ class DirectChatRuntime:
                     arguments=dict(call.arguments),
                     identity=identity,
                     session_id=session_id,
+                    turn_id=turn_id,
                     connection_id=connection_id,
                     metadata={"chat_execution_mode": "DIRECT"},
                 )

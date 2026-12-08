@@ -5,7 +5,7 @@ import structlog
 from pathlib import Path
 from typing import Any, Dict, Generator, Iterable, Optional, Union
 from ..schemas.request import GatewayChatRequest
-from ..schemas.response import GatewayResponse, GatewayStreamChunk
+from ..schemas.response import GatewayResponse, GatewayStreamChunk, GatewayToolRiskWarning
 from .realtime_client import GatewayRealtimeClient as PersistentGatewayRealtimeClient
 
 
@@ -204,6 +204,12 @@ class GatewayLLMClient:
                     raise GatewayStreamError("SSE_INVALID_FRAME")
                 if chunk_dict.get("object") == "agent_stream_event":
                     yield chunk_dict
+                    continue
+                if chunk_dict.get("object") == "tool_risk_warning":
+                    try:
+                        yield GatewayToolRiskWarning.model_validate(chunk_dict).model_dump()
+                    except ValueError as exc:
+                        raise GatewayStreamError("SSE_INVALID_CHUNK") from exc
                     continue
                 status = chunk_dict.get("status")
                 if status in {

@@ -1,0 +1,68 @@
+# Kiến trúc Personal Server
+
+PS-DOC-02 v1.0 · Kiến trúc đề xuất và đối chiếu mã ở `b0a7d21b` · [Phạm vi](README.md) · [Nghiệm thu](ACCEPTANCE.md)
+
+## 1. Kiến trúc quan sát được
+
+Desktop Client có Gateway client, WebView bridge và Capability/HITL cục bộ. Server FastAPI lắp Auth, Chat, Session, Agent, Capability và Provider trong một tiến trình qua ApplicationContainer và RuntimeKernel. Personal launcher ghim loopback, một worker, auth bật và guest tắt. Nhánh hiện tại vẫn khởi tạo cả hai đường DIRECT và AgentRuntime. [Client entrypoint](../../cl/src/main.py) · [ClientRuntime](../../cl/src/core/client_runtime.py) · [Gateway/Container wiring](../../se/src/main.py) · [Personal launcher](../../se/src/personal_server.py)
+
+```mermaid
+flowchart LR
+    C["Desktop Client"] --> G["Gateway và Auth"]
+    G --> W["Workflow và định tuyến chat"]
+    W --> D["DirectChatRuntime"]
+    W --> A["AgentRuntime"]
+    D --> P["Provider adapter"]
+    A --> P
+    A --> K["Capability Runtime"]
+    K --> H["Host Client / MCP / HITL"]
+    G --> S["SQLite qua SQL UoW"]
+    A --> S
+    G --> B["CAS local cho file/blob"]
+```
+
+Sơ đồ mô tả đường chính tại snapshot. DIRECT có đường capability đọc giới hạn theo chính sách hiện hành. Writer turn và post-audit lifecycle có gate riêng. Server default của UAR-01A là opt-in mặc định tắt, độc lập với `ENFORCED`. Các lớp hiện có cần thêm bằng chứng hoạt động để xác nhận khả năng taskless/turn theo UAR-04. [Workflow](../../se/src/runtimes/workflow/runtime.py) · [DIRECT](../../se/src/runtimes/chat/direct.py) · [Cấu hình lựa chọn và writer](../../se/src/infrastructure/config/schemas.py)
+
+## 2. So sánh phương án
+
+Tiêu chí là khớp nhu cầu một Owner, tận dụng dữ liệu và API đang có, gom chủ sở hữu quyền và trạng thái, chứng minh được restart/restore và có thể quay lui khi chưa qua cutover. Lịch sử và giới hạn quyền tuân theo các ADR hiện hành.
+
+| Phương án | Thuận lợi | Chi phí và rủi ro | Quyết định |
+| --- | --- | --- | --- |
+| A · Duy trì DIRECT và Agent như hai tuyến dài hạn | Có đường chạy hiện tại, dễ so baseline. | Hai nơi cần giữ quyền, Memory, lỗi, timeout, commit và SSE tương đương. Lệch định hướng ADR-003. | Dùng tại giai đoạn tương thích để so sánh và giữ an toàn cho đường hiện hữu. |
+| B · Một Gateway, hợp nhất online vào AgentRuntime hiện có, SQLite/CAS cục bộ | Tái sử dụng resolver, Task/AgentStore, Capability, Provider, SQL UoW và Desktop Client. Có thể kiểm thử theo lát và giữ API/dữ liệu. | Phải chứng minh parity policy, lease, recovery, commit/SSE và UI qua các gate UAR. Có giới hạn đồng thời của SQLite cần đo. | **Chọn cho Personal.** Nối đường mới theo gate và chỉ chuyển mặc định sau khi chứng minh parity. |
+| C · Đưa PostgreSQL/Redis, nhiều worker hoặc runner bên ngoài thành yêu cầu ban đầu | Có đường mở rộng khi tải hoặc nhiều máy là yêu cầu thực tế. | Tăng số backend, bộ phận đồng bộ/recovery và chi phí chuyển dữ liệu, phân quyền, backup. Quyền và checkpoint hiện nằm trong runtime và kho dữ liệu đang có. | Để sau Personal. Giữ contract PostgreSQL của phần đang dùng trong quá trình phát triển. Xem xét lại nếu Owner cần nhiều máy/HA hoặc số liệu tải cho thấy phương án B không đạt. |
+
+Một agent loop có thể tích hợp tool và dừng tại kết quả cuối. Checkpoint execution và bộ nhớ dài hạn có vai trò khác nhau. Hai mô hình tham chiếu củng cố quyết định giữ AgentRuntime/AgentStore và tách conversation memory khỏi quyền tiếp tục thực thi. Nghiệm thu repo dựa vào kiểm thử của repo. [OpenAI Agents SDK · Agent loop](https://openai.github.io/openai-agents-python/running_agents/#the-agent-loop) · [LangGraph · Persistence](https://docs.langchain.com/oss/python/langgraph/persistence)
+
+## 3. Thành phần và chủ sở hữu đích
+
+| Thành phần | Trách nhiệm | Mã để đối chiếu |
+| --- | --- | --- |
+| Client, Gateway và Auth | Client hiển thị và đối soát lịch sử/stream. Gateway sở hữu transport và Identity tin cậy. Auth/Core giữ ranh giới logic trong một server. | [Client bridge](../../cl/src/ui/personal_chat_bridge.py) · [Chat HTTP/SSE](../../se/src/transport/gateway/api/v1/chat_router.py) · [Auth](../../se/src/transport/gateway/api/v1/auth_router.py) |
+| Admission và AgentRuntime | Workflow chọn Agent theo policy do server sở hữu. Một AgentRuntime xử lý chat online và execution của Task, có fence theo version, grant và lease. Chat thường ưu tiên taskless theo ADR-003. | [Workflow](../../se/src/runtimes/workflow/runtime.py) · [Resolver](../../se/src/runtimes/agent/resolver.py) · [AgentRuntime](../../se/src/runtimes/agent/runtime.py) · [AgentStore](../../se/src/runtimes/agent/persistence.py) |
+| Context, Memory và Skill | History, summary, Memory selection, Skill và Asset cung cấp dữ liệu đã kiểm quyền cho đúng Session/Owner và revision. Quyền bị thu hồi phải được kiểm lại ở điểm sử dụng theo contract. | [Context manager](../../se/src/context/manager.py) · [Personal Memory](../../se/src/infrastructure/storage/services/personal_memory_read.py) · [Agent Context adapter](../../se/src/runtimes/agent/adapters/context.py) |
+| Capability, MCP và HITL | Server sở hữu admission, invocation identity, receipts và đối soát. Client/driver sở hữu tác động cục bộ sau khi có quyền. Goal và Risk Scanner tham gia theo ADR-004 và giữ ranh giới đồng ý của Owner. | [CapabilityRuntime](../../se/src/runtimes/capability/runtime.py) · [Invocation store](../../se/src/infrastructure/storage/repositories/capability_invocations.py) · [MCP Adapter](../../cl/src/mcp_client/mcp_adapter.py) · [ADR-004](../agent_platform/AOS_2_GOAL_RISK_HITL_V2.md) |
+| Provider | Adapter chọn model/capability phù hợp, quản deadline, trả lỗi rõ ràng và giữ chính sách egress. Model/File/Embedding tiếp tục có contract riêng. QA dùng fake/mock. Nghiệm thu có ít nhất một provider thật đã định danh. | [Provider runtime](../../se/src/runtimes/provider/runtime.py) · [Inference adapter](../../se/src/runtimes/agent/adapters/inference.py) · [Provider dispatcher](../../se/src/transport/gateway/api/v1/provider_dispatch.py) |
+| SQL và CAS | SQL UoW nắm canonical Session, Message, Task, Execution, checkpoint, grant và receipt. CAS nắm bytes có digest, SQL nắm metadata và liên kết. Cache và chỉ mục có tính dẫn xuất trong kiến trúc đề xuất. | [SQL UoW](../../se/src/infrastructure/storage/core/unit_of_work.py) · [MessageService](../../se/src/application/messages/service.py) · [Assets](../../se/src/application/assets/service.py) · [Storage manager](../../se/src/infrastructure/storage/core/manager.py) |
+
+### Quyết định triển khai chi tiết đề xuất
+
+- **PS-ADR-01 · Một tiến trình, một bộ dữ liệu cá nhân.** Dùng lifecycle hiện có để khởi tạo, quiesce và đóng tài nguyên. Hồ sơ cấu hình khi nghiệm thu ghi rõ driver bắt buộc và tùy chọn. YAML hiện bật Redis và Chroma tùy chọn, dùng SQLite và Object Local bắt buộc. Storage engine dùng cache in-memory mặc định khi caller không chỉ định driver. Skill publication có đường SQLite Personal và đường PostgreSQL khi được cấu hình. Cần thử khi dịch vụ tùy chọn vắng mặt để xác nhận hành vi degrade. [Lifespan](../../se/src/main.py) · [YAML](../../se/config/default.yaml) · [Storage manager](../../se/src/infrastructure/storage/core/manager.py) · [FastAPI · Lifespan](https://fastapi.tiangolo.com/advanced/events/) · [FastAPI · Workers](https://fastapi.tiangolo.com/deployment/concepts/#multiple-processes-workers)
+- **PS-ADR-02 · Một turn có một kết quả terminal đã commit.** Session giữ cuộc hội thoại. Turn đại diện yêu cầu và kết quả. Execution đại diện một lần chạy. Task có thể rỗng cho chat theo hướng đích. Client gặp ngắt kết nối đọc lại theo tương quan turn/session, giữ trạng thái chưa chắc chắn tới khi có receipt. Provider/Tool có tác động chưa rõ phải đi qua đối soát invocation trước khi cho chạy tiếp. [ADR-003](../agent_platform/AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) · [Turn receipts](../../se/src/infrastructure/storage/repositories/chat_data/turn_receipts.py) · [Chat status service](../../se/src/application/messages/status.py)
+- **PS-ADR-03 · Tách readiness và phục hồi cấp ứng dụng.** `/health` báo liveness. `/ready` kiểm tra wiring Provider, truy vấn đọc SQL và ping cache. Signed Chat/Task đối soát bằng SQL và diễn tập restore chứng minh đường làm việc. Dùng launcher preflight nghiêm ngặt cho ứng viên có DB đã chuẩn bị nếu đạt nghiệm thu, giữ bước chuẩn bị database riêng. [Health/ready](../../se/src/transport/gateway/api/v1/health_router.py) · [Strict preflight](../../se/src/personal_preflight.py) · [Runbook](RUNBOOK.md)
+- **PS-ADR-04 · Lưu trên đĩa cục bộ và kiểm tra SQLite đến đúng binary.** Repo hiện không ghim `journal_mode` ở SQLite driver. Interpreter kiểm toán báo SQLite `3.49.1`, còn mode và binary của máy vận hành chưa được đo. Trước khi sử dụng WAL, xác minh journal mode hiệu lực và phiên bản hoặc build đã có bản vá WAL-reset theo upstream. Giữ SQLite trên đĩa cục bộ. SQLite Online Backup API tạo snapshot SQL. Snapshot SQL/CAS nhất quán cần quiesce cả hai loại writer theo hợp đồng bundle của repo. [SQLite driver](../../se/src/infrastructure/storage/drivers/sqlite/driver.py) · [SQLite · WAL](https://sqlite.org/wal.html) · [SQLite · Online Backup](https://sqlite.org/backup.html) · [Personal bundle](../../se/src/personal_bundle.py)
+
+## 4. Chuyển tiếp và xử lý lỗi
+
+Lát cảnh báo rủi ro cho Personal đọc quy định Project và Session từ nguồn đã xác minh, đánh giá tại điểm gọi driver chung và gắn cảnh báo vào lượt chat. Tool chỉ đọc vẫn được đối chiếu với quy định tài nguyên. [Hợp đồng cảnh báo](TOOL_RISK.md)
+
+| Điểm lỗi hoặc thay đổi | Hành vi yêu cầu | Bằng chứng cần lấy |
+| --- | --- | --- |
+| Khởi động, lỗi schema hoặc cache/driver | Preflight từ chối DB thiếu/sai revision trước khi bind trong profile nghiêm ngặt. Readiness thể hiện phụ thuộc bắt buộc. Phụ thuộc tùy chọn có hành vi degrade đã kiểm tra. | PID/port, version DB, `/health`, `/ready`, signed read/write, shutdown. |
+| Mất SSE, timeout hoặc mất quyền | Giữ correlation, đọc committed history, báo trạng thái chưa rõ khi nguồn không đủ. Revoke/cancel làm vô hiệu quyền cũ theo contract và giải phóng tài nguyên sở hữu. | Timestamp/sequence, receipt, lookup Client và số runner/lease còn giữ. |
+| Process crash ở RUNNING/WAITING | Giữ dữ liệu đã commit. Chỉ Owner lease hợp lệ mới có quyền tiếp tục. Đối soát invocation chưa biết kết quả. | Hai PID, SQL checkpoint/lease và số lần dispatch của fixture vô hại. |
+| Cutover DIRECT → AgentRuntime | B3/B4/B5 trước activation. UAR-02/03/04 đạt parity trước UAR-05. Đo cả online và offline Client. UAR-07 cần rà toàn bộ caller online, UAR-08 giữ U01–U15 cùng GA01–GA14. | [ADR-003](../agent_platform/AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) · [ADR-004](../agent_platform/AOS_2_GOAL_RISK_HITL_V2.md) · [Ma trận nghiệm thu](ACCEPTANCE.md) |
+| Cần quay lui | Quiesce writer, đối soát turn/execution/invocation đang dở, lưu bundle và receipt. Rollback mã hoặc route chỉ sau khi duyệt tương thích schema và dữ liệu. | [Runbook](RUNBOOK.md) · [Roadmap](../checkpoints/current/PS_COMPLETE_V1_ROADMAP_20261124.md) |
+
+Các quyết định chi tiết còn mở trong ADR-003 gồm policy biểu diễn mode hạn chế, mặc định và alias, thời điểm hết đường tương thích. Hồ sơ này giữ chúng là đầu vào cho thiết kế lát tương ứng. Lựa chọn provider/model nghiệm thu, hồ sơ máy và mục tiêu latency/restore được ghi trong manifest ứng viên trước khi lấy bằng chứng phát hành.
