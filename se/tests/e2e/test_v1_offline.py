@@ -14,6 +14,7 @@ from se.src.domain.schemas.identity import Identity
 from se.src.domain.schemas.tool_risk import TOOL_RISK_WARNING_EVENT
 from se.src.infrastructure.config.schemas import ConfigSchema, ProviderSettings, ProviderConfig, CircuitBreakerSettings
 from se.src.provider.mock import MockProvider
+from se.src.provider.exceptions import NoAvailableProviderError
 from se.src.provider.policies.routing_policy import RoutingPolicy
 from se.src.provider.executor import ProviderExecutor
 from se.src.provider.handlers.chat_handler import ChatExecutionHandler
@@ -1368,6 +1369,27 @@ async def test_server_agent_capability_runs_agent_tool_loop_via_http(
         assert executed.text.count('"object": "tool_risk_warning"') == 1
     assert tool_calls == [{"value": "from-agent"}]
     assert len(inference_calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_direct_chat_projects_provider_unavailability_safely(offline_app, stream):
+    async def unavailable(**kwargs):
+        raise NoAvailableProviderError(
+            "SYNTHETIC_UPSTREAM_PRIVATE_DETAIL", provider_name="gemini",
+            status_code=503, error_code="UNAVAILABLE",
+        )
+
+    offline_app.state.container.direct_chat_runtime = SimpleNamespace(execute=unavailable)
+    transport = httpx.ASGITransport(app=offline_app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        response = await client.post("/v1/chat/completions", json={
+            "model": "mock-chat", "config": {"stream": stream},
+            "messages": [{"role": "user", "content": "hello"}],
+        })
+    assert response.status_code == (200 if stream else 503)
+    assert "PROVIDER_FALLBACK_EXHAUSTED" in response.text
+    assert "SYNTHETIC_UPSTREAM_PRIVATE_DETAIL" not in response.text
 
 
 @pytest.mark.asyncio

@@ -535,6 +535,7 @@ class CapabilityRuntime(BaseRuntime):
         expected_request_fingerprint: str,
         cancellation_event: asyncio.Event | None = None,
         continuation_dispatch_guard: ContinuationDispatchGuard | None = None,
+        chat_turn_id: str | None = None,
     ) -> CapabilityResult:
         """Continue one durable logical invocation by creating exactly one attempt.
 
@@ -734,6 +735,7 @@ class CapabilityRuntime(BaseRuntime):
                 canonical_agent_tool_hard_timeout=False,
                 timeout_seconds=None,
                 continuation_mode=mode,
+                chat_turn_id=chat_turn_id if chat_turn_id == invocation.turn_id else None,
             )
         except BaseException:
             persisted = await store.get(invocation.invocation_id)

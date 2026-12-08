@@ -588,6 +588,7 @@ class AgentRuntime:
         if self._durable_store is None:
             return
         context_state = {
+            **context.chat_turn_state(),
             "request_id": context.request_id,
             "parent_execution_id": context.parent_execution_id,
             "workflow_id": context.workflow_id,
@@ -824,7 +825,7 @@ class AgentRuntime:
         fields = (
             "execution_id", "agent_id", "session_id", "correlation_id", "task_id",
             "branch_id", "parent_execution_id", "retry_of_execution_id", "base_execution_id",
-            "base_checkpoint_id", "request_id", "workflow_id", "trace_id", "causation_id",
+            "base_checkpoint_id", "request_id", "chat_turn_id", "workflow_id", "trace_id", "causation_id",
             "connection_id", "input", "metadata", "limits", "remaining_active_budget_seconds",
             "started_monotonic", "deadline", "wait_expires_at", "iteration_deadline_monotonic",
             "iteration", "tool_calls_used", "retry_attempts_used", "usage",
@@ -928,6 +929,9 @@ class AgentRuntime:
             or execution.base_execution_id != plan.base_execution_id
             or execution.base_checkpoint_id != plan.base_checkpoint_id
             or execution.correlation_id != plan.correlation_id
+            or context.chat_turn_id != AgentExecutionContext.read_chat_turn_id(
+                getattr(execution, "context_state", None), execution.id,
+            )
         ):
             raise ResumeActivationError(
                 "STALE_RESUME_AUTHORITY",
@@ -1503,6 +1507,7 @@ class AgentRuntime:
             "wait_expires_at": None,
             "request": dict(context.input),
             "context_state": {
+                **context.chat_turn_state(),
                 "request_id": context.request_id,
                 "parent_execution_id": context.parent_execution_id,
                 "workflow_id": context.workflow_id,

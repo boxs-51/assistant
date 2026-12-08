@@ -980,6 +980,7 @@ class UIBridge:
                                     sources = ", ".join(labels[source] for source in chunk["sources"])
                                     _scoped_render(
                                         role="system",
+                                        btype="tool_risk_warning",
                                         text=f"⚠️ Cảnh báo: {chunk['capability_id']} khớp quy định của {sources}.",
                                     )
                                     continue

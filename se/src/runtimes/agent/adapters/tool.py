@@ -331,6 +331,7 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                 continuation_dispatch_guard=(
                     continuation_dispatch_guard
                 ),
+                chat_turn_id=context.chat_turn_id,
             )
         except asyncio.CancelledError:
             raise

@@ -110,6 +110,21 @@ class AgentExecutionContext:
         repr=False,
     )
 
+    def chat_turn_state(self) -> dict[str, Any]:
+        if not self.chat_turn_id:
+            return {}
+        return {"chat_turn_binding": {
+            "execution_id": self.execution_id, "turn_id": self.chat_turn_id,
+        }}
+
+    @staticmethod
+    def read_chat_turn_id(state: dict[str, Any] | None, execution_id: str) -> str | None:
+        binding = (state or {}).get("chat_turn_binding")
+        if not isinstance(binding, dict) or binding.get("execution_id") != execution_id:
+            return None
+        turn_id = binding.get("turn_id")
+        return turn_id if isinstance(turn_id, str) and turn_id else None
+
     @classmethod
     def create(
         cls,

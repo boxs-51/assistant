@@ -7,8 +7,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from se.src.domain.schemas.agent import AgentDefinition
 from se.src.domain.schemas.task_budget import TaskBudgetLimits, TaskBudgetPolicy
 from se.src.domain.schemas.identity import Identity
+from se.src.infrastructure.storage.core.unit_of_work import SqlAlchemyUnitOfWork  # noqa: F401
 from se.src.infrastructure.storage.models.sql.agent import (
     AgentExecutionCheckpointRecord,
     AgentExecutionRecord,
@@ -755,13 +757,20 @@ async def test_r7_f_two_distinct_claims_have_at_most_one_consumed_winner(tmp_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("binding_owner", [EXECUTION, "different-execution"])
 async def test_r7_f4_prepare_resume_plan_context_is_read_only_and_checkpoint_directed(
-    tmp_path,
+    tmp_path, binding_owner,
 ):
     engine, sessions, factory, store = await _setup(tmp_path, "f4-context.sqlite")
     try:
         await _seed_non_task(sessions)
         async with factory() as uow:
+            execution = await uow.agents.get_execution(EXECUTION)
+            execution.context_state = {
+                **(execution.context_state or {}),
+                "metadata": {"turn_id": "untrusted-metadata"},
+                "chat_turn_binding": {"execution_id": binding_owner, "turn_id": "canonical-chat-turn"},
+            }
             iteration_id = f"{EXECUTION}:iteration:1"
             uow.session.add(
                 AgentIterationRecord(
@@ -838,9 +847,11 @@ async def test_r7_f4_prepare_resume_plan_context_is_read_only_and_checkpoint_dir
         context = await store.prepare_resume_plan_context(
             plan,
             identity=identity,
+            agent=AgentDefinition(name=AGENT, goal="Read fixture", instruction="Read the synthetic record."),
         )
 
         assert context.execution_id == plan.execution_id
+        assert context.chat_turn_id == ("canonical-chat-turn" if binding_owner == EXECUTION else None)
         assert context.connection_id == K2
         assert context.iteration == plan.iteration
         assert context.resume_revision == plan.expected_execution_revision

@@ -6972,6 +6972,7 @@ class DurableAgentStore:
                 identity=identity,
                 limits=restored_limits,
                 request_id=plan.request_id,
+                chat_turn_id=AgentExecutionContext.read_chat_turn_id(state, execution.id),
                 task_id=plan.task_id,
                 branch_id=plan.branch_id,
                 parent_execution_id=plan.parent_execution_id,

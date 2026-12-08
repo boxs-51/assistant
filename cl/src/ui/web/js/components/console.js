@@ -190,6 +190,15 @@ export function renderBlock(data) {
 
   flushStream();
 
+  if (data.type === 'tool_risk_warning' && data.role === 'system') {
+    const warning = document.createElement('div');
+    warning.className = 'msg-block system msg-system-content';
+    warning.textContent = data.text || '';
+    consoleElem.appendChild(warning);
+    consoleElem.scrollTop = consoleElem.scrollHeight;
+    return;
+  }
+
   const role = data.role;
   const rawParts = normalizeToContentParts(data);
   const parts = mergeThoughtWithTextParts(rawParts);

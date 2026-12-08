@@ -23,6 +23,7 @@ from ..agent.waiting_ticket import build_waiting_ticket_payload
 from ...application.messages.idempotency import server_attempt_failure_fields
 from ...application.messages.outbox import ChatOutputOutboxDispatcher
 from ...context.compaction import ContextWindowExceeded, ContextLimitsUnavailable
+from ...provider.exceptions import ProviderError, ProviderTimeoutError, provider_failure_payload
 
 
 @dataclass(frozen=True)
@@ -681,6 +682,15 @@ class WorkflowRuntime(BaseRuntime):
                                    else "CONTEXT_LIMITS_UNAVAILABLE"),
                     "status_code": 413 if exceeded else 503,
                 },
+            ))
+        except (ProviderError, ProviderTimeoutError) as exc:
+            await self.event_bus.publish(BaseEvent(
+                event_name="provider.failed",
+                session_id=event.session_id,
+                turn_id=event.turn_id,
+                payload=provider_failure_payload(
+                    exc, status_code=504 if isinstance(exc, ProviderTimeoutError) else 503,
+                ),
             ))
         except Exception as exc:
             if body.get("memory_selection"):

@@ -444,3 +444,47 @@ def wrap_provider_exception(
         )
 
     return ProviderError(message=str(error), provider_name=provider_name)
+
+
+def provider_failure_payload(
+    error: Exception,
+    *,
+    status_code: int,
+) -> dict[str, Any]:
+    """Preserve legacy transport status while exposing stable provider metadata."""
+
+    # Exception text can contain upstream response bodies, credentials or
+    # personal content. Expose only server-defined messages and typed metadata.
+    messages = {
+        "PROVIDER_AUTHENTICATION_FAILED": "Provider authentication failed.",
+        "PROVIDER_RATE_LIMITED": "Provider rate limit exceeded.",
+        "PROVIDER_UNAVAILABLE": "Provider temporarily unavailable.",
+        "PROVIDER_MODEL_UNAVAILABLE": "Provider model unavailable.",
+        "PROVIDER_RESPONSE_INVALID": "Provider response invalid.",
+        "PROVIDER_FALLBACK_EXHAUSTED": "No available provider.",
+        "PROVIDER_DEADLINE_EXCEEDED": "Provider deadline exceeded.",
+        "PROVIDER_CALL_TIMEOUT": "Provider call timed out.",
+        "PROVIDER_FIRST_RESPONSE_TIMEOUT": "Provider first response timed out.",
+        "PROVIDER_STREAM_IDLE_TIMEOUT": "Provider stream timed out.",
+    }
+    message = ("Provider resource not found." if status_code == 404 else
+               "Provider operation not supported." if status_code == 501 else
+               "Provider operation failed.")
+    if isinstance(error, (ProviderError, ProviderTimeoutError)):
+        message = messages.get(error.code, message)
+    payload: dict[str, Any] = {
+        "error": message,
+        "status_code": status_code,
+    }
+    if isinstance(error, (ProviderError, ProviderTimeoutError)):
+        payload.update(
+            error_code=error.code,
+            failure_domain=error.failure_domain,
+            retryable=bool(error.retryable),
+        )
+        if error.provider_name:
+            payload["provider"] = error.provider_name
+        if isinstance(error, ProviderTimeoutError):
+            payload["timeout_scope"] = error.timeout_scope
+            payload["timeout_seconds"] = error.timeout_seconds
+    return payload
