@@ -1,5 +1,6 @@
 import asyncio
 import concurrent.futures
+import logging
 import os
 import shutil
 import threading
@@ -9,6 +10,9 @@ from typing import Any, Dict, List, Optional
 import anyio
 from anyio.from_thread import BlockingPortal
 from mcp import Client, ClientSession, StdioServerParameters
+
+
+logger = logging.getLogger(__name__)
 
 
 class MCPClientAdapter:
@@ -492,7 +496,7 @@ class MCPManager:
             mcp_tools: Dict[str, Dict[str, Any]] = {}
             for server_name, server_config in mcp_servers_config.items():
                 if not server_config.get("enabled", True):
-                    print(f"⏸️ [MCP Disabled]: {server_name}")
+                    logger.info("MCP server disabled [%s]", server_name)
                     continue
 
                 adapter = MCPClientAdapter(
@@ -510,20 +514,18 @@ class MCPManager:
                     if future is not None:
                         future.cancel()
                     self._close_adapter_after_failed_start(adapter)
-                    print(
-                        f"❌ Lỗi kết nối MCP Server [{server_name}]: "
-                        f"{type(exc).__name__}: {exc!r} "
-                        f"(phase={adapter._startup_phase})"
+                    logger.warning(
+                        "MCP server startup failed [%s] (%s, phase=%s)",
+                        server_name,
+                        type(exc).__name__,
+                        adapter._startup_phase,
                     )
                     continue
 
                 mcp_tools.update(server_tools)
                 with self._state_lock:
                     self.adapters.append(adapter)
-                print(
-                    f"🔌 [MCP Connected]: {server_name} "
-                    f"({len(server_tools)} tools)"
-                )
+                logger.info("MCP server connected [%s] (%d tools)", server_name, len(server_tools))
 
             return mcp_tools
 

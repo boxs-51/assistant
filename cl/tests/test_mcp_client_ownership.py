@@ -1,5 +1,7 @@
 import asyncio
 import concurrent.futures
+import io
+import logging
 import sys
 import threading
 import time
@@ -177,6 +179,32 @@ def test_failed_real_stdio_startup_is_rolled_back_and_shutdown_is_clean():
         manager.shutdown()
 
     assert not manager.is_running
+
+def test_mcp_startup_status_keeps_real_tools_available_with_cp1252_stdout(monkeypatch, caplog):
+    manager = MCPManager(startup_timeout_seconds=10.0, shutdown_timeout_seconds=10.0)
+    config = {
+        "disabled": {"enabled": False},
+        "broken": {**_server_config(), "args": ["-E", "-c", "raise SystemExit(23)"]},
+        "ownership": _server_config(),
+    }
+    caplog.set_level(logging.INFO, logger="cl.src.mcp_client.mcp_adapter")
+    child_pid = None
+    try:
+        with io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as stdout, monkeypatch.context() as patch:
+            patch.setattr(sys, "stdout", stdout)
+            tools = manager.load_mcp_servers(config)
+        assert [adapter.server_name for adapter in manager.adapters] == ["ownership"]
+        child, value = tools["mcp__ownership__echo"]["func"](value="encoding-check").split(":", 1)
+        child_pid = int(child)
+        assert value == "encoding-check"
+        assert psutil.pid_exists(child_pid)
+        assert "MCP server disabled [disabled]" in caplog.text
+        assert "MCP server startup failed [broken]" in caplog.text
+        assert "MCP server connected [ownership]" in caplog.text
+    finally:
+        manager.shutdown()
+    assert child_pid is not None and not psutil.pid_exists(child_pid)
+
 
 def test_real_stdio_tool_failure_is_not_success_and_session_stays_usable():
     manager = MCPManager(startup_timeout_seconds=15.0, shutdown_timeout_seconds=10.0)

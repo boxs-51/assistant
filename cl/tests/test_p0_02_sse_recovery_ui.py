@@ -1,4 +1,4 @@
-"""G1 RED-only: real UIBridge submits synthetic stream, no network."""
+"""Desktop chat recovery across a synthetic interruption and history readback."""
 import json
 from pathlib import Path
 
@@ -6,6 +6,7 @@ import requests
 
 from cl.src.schemas.response import GatewayStreamChunk
 from cl.src.ui.bridge import UIBridge
+from cl.src.ui.personal_chat_bridge import PersonalChatBridge, PersonalChatJSFacade
 import cl.src.ui.bridge as bridge_module
 
 WIRE = json.loads(
@@ -32,6 +33,13 @@ class Runtime:
 
     def __init__(self):
         self.calls = 0
+        self.gateway = self
+        self.reads = []
+        self.history = WIRE["history"]["user_only"]
+
+    def get_session_messages(self, session_id, *, after_sequence, limit):
+        self.reads.append((session_id, after_sequence, limit))
+        return self.history
 
     def chat(self, request):
         assert request.agent_enabled is False
@@ -53,24 +61,25 @@ class ImmediateThread:
         self.target()
 
 
-def create_bridge(monkeypatch):
+def create_bridge(monkeypatch, bridge_type=PersonalChatBridge):
     hitl = Hitl()
     runtime = Runtime()
-    bridge = UIBridge(Engine(hitl), hitl, runtime)
+    bridge = bridge_type(Engine(hitl), hitl, runtime)
     bridge._chat_preferences.update({
         "execution_mode": "ONLINE_AGENT", "agent_enabled": False, "agent_id": None,
     })
     monkeypatch.setattr(bridge_module.threading, "Thread", ImmediateThread)
     states, blocks = [], []
-    bridge._emit_conversation_execution_state = (
-        lambda cid, eid, state, generation: states.append((cid, eid, state, generation))
+    monkeypatch.setattr(
+        UIBridge, "_emit_conversation_execution_state",
+        lambda self, cid, eid, state, generation: states.append((cid, eid, state, generation)),
     )
-    bridge.render_block = lambda **kwargs: blocks.append(kwargs)
+    monkeypatch.setattr(UIBridge, "render_block", lambda self, **kwargs: blocks.append(kwargs))
     return bridge, runtime, states, blocks
 
 
 def test_sr_r01_ui_keeps_partial_text_and_unknown_terminal(monkeypatch):
-    bridge, runtime, states, blocks = create_bridge(monkeypatch)
+    bridge, runtime, states, blocks = create_bridge(monkeypatch, UIBridge)
     reply = bridge.submit_prompt("repeated prompt", [], WIRE["session_id"])
     assert reply["success"] is True
     assert runtime.calls == 1
@@ -80,21 +89,32 @@ def test_sr_r01_ui_keeps_partial_text_and_unknown_terminal(monkeypatch):
 
 
 def test_sr_r07_bridge_blocks_second_submit_while_previous_unknown(monkeypatch):
-    """Intentional RED: bridge currently accepts another POST after unknown."""
     bridge, runtime, states, blocks = create_bridge(monkeypatch)
     first = bridge.submit_prompt("repeated prompt", [], WIRE["session_id"])
     second = bridge.submit_prompt("repeated prompt", [], WIRE["session_id"])
     assert first["success"] is True
-    assert second["success"] is False, (
-        "SR-R07: direct Bridge invocation is not singleflight across "
-        "an INDETERMINATE turn"
-    )
+    assert second["success"] is False
+    assert second["error_code"] == "TURN_OUTCOME_UNKNOWN"
     assert runtime.calls == 1
 
 
-def test_sr_r09_bridge_exposes_read_only_reconciliation_entrypoint(monkeypatch):
-    """Intentional RED: no verified GET-only recovery entrypoint yet."""
-    bridge, runtime, states, blocks = create_bridge(monkeypatch)
-    assert callable(getattr(bridge, "reconcile_indeterminate_turn", None)), (
-        "SR-R09: UIBridge has no owner-scoped GET-only reconciliation entrypoint"
-    )
+def test_sr_r09_desktop_reconciliation_requires_committed_history_without_reposting(monkeypatch):
+    bridge, runtime, states, _ = create_bridge(monkeypatch)
+    facade = PersonalChatJSFacade(bridge)
+    session_id = WIRE["session_id"]
+    assert facade.submit_prompt("repeated prompt", [], session_id)["success"]
+
+    pending = facade.reconcile_indeterminate_turn(session_id)
+    assert pending["resolved"] is False
+    assert pending["status"] == "INDETERMINATE"
+    runtime.history = WIRE["history"]["committed"]
+
+    committed = facade.reconcile_indeterminate_turn(session_id)
+    assert committed["resolved"] is True
+    assert committed["status"] == "RECOVERED_COMMITTED"
+    assert [state[2] for state in states] == [
+        "BUSY", "INDETERMINATE", "RECONCILING", "INDETERMINATE",
+        "RECONCILING", "RECOVERED_COMMITTED",
+    ]
+    assert runtime.reads == [(session_id, 0, 500), (session_id, 0, 500)]
+    assert runtime.calls == 1
