@@ -5,7 +5,10 @@ Secrets are operator-supplied via existing GATEWAY_AUTH__* environment overrides
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
+import sqlite3
+import stat
 
 import yaml
 
@@ -125,6 +128,35 @@ def create_personal_app(config: ConfigSchema):
     from . import main as main_module
     app = main_module.create_app(secure_config)
     app.state.personal_agent_durability = True
+    driver = secure_config.storage.drivers.get("sqlite")
+    if driver is not None and driver.enabled:
+        database = Path(driver.options["path"])
+        lock_path = database.with_name(f"{database.name}.personal.lock")
+        inner_lifespan = app.router.lifespan_context
+
+        @asynccontextmanager
+        async def exclusive_lifespan(application):
+            for path in (database, lock_path):
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise ValueError("Personal SQLite and its process lock require unlinked files.")
+            # The lock lives in a separate file. The canonical SQLite database
+            # remains available to the application and read-only tooling.
+            with closing(sqlite3.connect(lock_path, timeout=0, isolation_level=None)) as connection:
+                try:
+                    connection.execute("BEGIN EXCLUSIVE")
+                except sqlite3.OperationalError as exc:
+                    if (exc.sqlite_errorcode & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                        raise RuntimeError("Personal SQLite database is already in use.") from None
+                    raise
+                async with inner_lifespan(application) as lifespan_state:
+                    yield lifespan_state
+
+        app.router.lifespan_context = exclusive_lifespan
     return app
 
 

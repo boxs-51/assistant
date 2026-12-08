@@ -40,6 +40,10 @@ python -m cl.src.main
 
 Nếu dùng cổng khác, Client đọc `ASSISTANT_PERSONAL_GATEWAY_URL` hoặc `gateway_url` trỏ tới cùng cổng loopback. Sau readiness, đăng nhập qua Client, thực hiện một turn vào Session thử, xem kết quả và đọc lại lịch sử. Ghi route, profile, Provider/model thật hay mock, terminal ID và readback, rồi chạy thêm Agent Task và Tool/HITL theo mốc nghiệm thu. [Strict launcher](../../se/src/personal_preflight_launch.py) · [Client URL](../../cl/src/main.py) · [Ma trận R01–R05](ACCEPTANCE.md)
 
+Personal Server giữ file `<sqlite>.personal.lock` cho suốt lifecycle. Khi launcher báo `Personal SQLite database is already in use`, đối chiếu tiến trình đang phục vụ và cổng đã cấu hình. Dừng tiến trình đó theo quy trình rồi thử khởi động lại. Giữ file khóa tại chỗ để các lần mở cùng SQLite dùng chung một khóa. [Personal launcher](../../se/src/personal_server.py)
+
+Lượt kiểm Gemini thật đã đạt với `gemini-3.5-flash-lite`. Profile đọc khóa từ `PROVIDER__CONFIGS__GEMINI__API_KEY` trong `.env` của repo. Chọn Provider `gemini` và model định danh tường minh trong Client. Với chat DIRECT đơn giản, kiểm một lần gọi `generateContent` cho mỗi lượt và nguồn Provider trên frame SSE của Gateway. Dùng nội dung giả lập trong các lượt diễn tập. [Kết quả kiểm chứng](IMPLEMENTATION.md) · [Google · vòng đời model](https://aistudio.google.com/docs/deprecations)
+
 Để kiểm cảnh báo, cấu hình một quy định chung của dự án hoặc quy định theo Project/Session, rồi dùng một lượt thử với capability chỉ đọc. Có thể thêm dòng `@warn` vào tin nhắn thử để đối chiếu nguồn. Trong SSE kỳ vọng frame `tool_risk_warning` của đúng lượt trước terminal. Trong phản hồi JSON đồng bộ kiểm `tool_risk_warnings`. Dùng dữ liệu giả khi diễn tập đọc file. [Cấu hình mẫu và contract](TOOL_RISK.md)
 
 ## 3. Theo dõi và dừng có kiểm soát

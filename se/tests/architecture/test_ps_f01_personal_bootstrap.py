@@ -1,9 +1,11 @@
 """PS-F01 RED-first: personal server bootstrap, route configuration, auth boundaries."""
 import importlib
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
 import yaml
+from fastapi import FastAPI
 from se.src.infrastructure.config.schemas import ConfigSchema
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -179,3 +181,38 @@ def test_f21_personal_factory_fences_unsafe_caller_supplied_config(monkeypatch):
     assert seen[0].gateway.host == "127.0.0.1"
     assert seen[0].auth.enable is True and seen[0].auth.allow_guest is False
     assert seen[0].agent.selection_policy.mode == "LEGACY"
+
+
+@pytest.mark.asyncio
+async def test_personal_lifespan_has_one_owner_per_database(tmp_path, monkeypatch):
+    from se.src import main as main_module
+
+    started = []
+
+    @asynccontextmanager
+    async def lifespan(app):
+        started.append(app)
+        yield
+
+    monkeypatch.setattr(main_module, "create_app", lambda _: FastAPI(lifespan=lifespan))
+
+    def create(path):
+        raw = base_config().model_dump(mode="python")
+        raw["storage"] = {"drivers": {"sqlite": {
+            "enabled": True, "required": True, "options": {"path": str(path)},
+        }}}
+        return personal().create_personal_app(ConfigSchema.model_validate(raw))
+
+    first = create(tmp_path / "personal.sqlite")
+    same_store = create(tmp_path / "personal.sqlite")
+    other_store = create(tmp_path / "restore.sqlite")
+    async with first.router.lifespan_context(first):
+        with pytest.raises(RuntimeError, match="Personal SQLite database is already in use"):
+            async with same_store.router.lifespan_context(same_store):
+                pytest.fail("Second Personal Server started on the same database")
+        assert started == [first]
+        async with other_store.router.lifespan_context(other_store):
+            assert started == [first, other_store]
+
+    async with same_store.router.lifespan_context(same_store):
+        assert started == [first, other_store, same_store]
