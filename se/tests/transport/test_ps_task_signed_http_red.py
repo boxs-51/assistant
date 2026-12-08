@@ -1,4 +1,6 @@
-"""PS-01.01 signed JWT HTTP readback; isolated SQL, no executor effects."""
+"""PS-01.01 signed JWT HTTP readback; isolated SQL and fixture-only effects."""
+import json
+
 import httpx
 import pytest
 from sqlalchemy import insert, update
@@ -76,6 +78,9 @@ async def test_personal_task_warning_is_readable_before_read_driver_and_after_co
     task_id = "warning-task"
     local_arg = "notes/synthetic-report.md"
     capability_id = "qa.read"
+    prompt = "Read the fixture.\n@warn " + json.dumps({
+        "capability_id": capability_id, "match_arguments": {"path": local_arg},
+    })
     path = f"/v1/multi-agent/tasks/{task_id}"
     store = DurableAgentStore(gateway.uow_factory)
     invocation_store = SqlCapabilityInvocationStore(gateway.uow_factory)
@@ -96,14 +101,16 @@ async def test_personal_task_warning_is_readable_before_read_driver_and_after_co
         ))
         await uow.session.execute(insert(AgentTaskRecord), [
             dict(id=task_id, session_id=session_id, created_by=_MEMBER_ID,
-                 assigned_agent_id="qa", status="RUNNING"),
+                 assigned_agent_id="qa", status="RUNNING", input={"prompt": prompt}),
             dict(id="unrelated-task", session_id=session_id, created_by=_MEMBER_ID,
-                 assigned_agent_id="qa", status="COMPLETED"),
+                 assigned_agent_id="qa", status="RUNNING", input={"metadata": {"prompt": prompt}}),
         ])
-        await uow.session.execute(insert(AgentExecutionRecord).values(
-            id=execution_id, task_id=task_id, session_id=session_id, agent_id="qa",
-            correlation_id="warning-correlation", state="RUNNING",
-        ))
+        await uow.session.execute(insert(AgentExecutionRecord), [
+            dict(id=execution_id, task_id=task_id, session_id=session_id, agent_id="qa",
+                 correlation_id="warning-correlation", state="RUNNING"),
+            dict(id="other-execution", task_id="unrelated-task", session_id=session_id, agent_id="qa",
+                 correlation_id="other-correlation", state="RUNNING"),
+        ])
         await uow.commit()
 
     runtime = CapabilityRuntime(invocation_lifecycle=CapabilityInvocationLifecycle(invocation_store))
@@ -133,6 +140,7 @@ async def test_personal_task_warning_is_readable_before_read_driver_and_after_co
         result = await runtime.execute_capability(
             capability_id, {"path": local_arg}, Identity(user_id=_MEMBER_ID, auth_type="jwt"),
             session_id=session_id, execution_id=execution_id,
+            caller_agent_execution_id=execution_id,
         )
         assert result.success, result.error
         observed, = snapshots
@@ -141,9 +149,9 @@ async def test_personal_task_warning_is_readable_before_read_driver_and_after_co
         assert warning == {
             "object": "tool_risk_warning", "capability_id": capability_id,
             "invocation_id": result.invocation_id, "attempt": 1,
-            "sources": ["project", "session"],
+            "sources": ["project", "session", "prompt"],
         }
-        assert local_arg not in observed.text
+        assert local_arg not in json.dumps(warning)
         async with gateway.uow_factory() as uow:
             await uow.session.execute(update(AgentTaskRecord).where(
                 AgentTaskRecord.id == task_id,
@@ -155,6 +163,17 @@ async def test_personal_task_warning_is_readable_before_read_driver_and_after_co
         assert reopened.json()["tool_risk_warnings"] == [warning]
         unrelated = await client.get("/v1/multi-agent/tasks/unrelated-task")
         assert unrelated.status_code == 200 and "tool_risk_warnings" not in unrelated.json()
+        other = await runtime.execute_capability(
+            capability_id, {"path": local_arg}, Identity(user_id=_MEMBER_ID, auth_type="jwt"),
+            session_id=session_id, execution_id="other-execution",
+            caller_agent_execution_id="other-execution", metadata={"prompt": prompt},
+        )
+        assert other.success
+        unrelated = await client.get("/v1/multi-agent/tasks/unrelated-task")
+        other_warning, = unrelated.json()["tool_risk_warnings"]
+        assert other_warning["invocation_id"] == other.invocation_id
+        assert other_warning["sources"] == ["project", "session"]
+        assert (await client.get(path)).json()["tool_risk_warnings"] == [warning]
         foreign = await client.get(path, headers=gateway.headers("admin"))
         assert foreign.status_code in (403, 404) and "tool_risk_warnings" not in foreign.json()
 

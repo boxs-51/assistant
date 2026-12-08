@@ -442,6 +442,21 @@ class AgentRepository(BaseRepository):
         )
         return result.scalar_one_or_none()
 
+    async def get_owned_task_prompt(
+        self, execution_id: str, session_id: str, owner_user_id: str,
+    ) -> str | None:
+        """Read the original Task input through a persisted, owned execution."""
+        task, execution = AgentTaskRecord, AgentExecutionRecord
+        query = (
+            select(task.input)
+            .select_from(task)
+            .join(execution, and_(execution.task_id == task.id, execution.session_id == task.session_id))
+            .where(execution.id == execution_id, task.session_id == session_id)
+        )
+        task_input = await self.session.scalar(self._owned_task_query(query, owner_user_id))
+        prompt = task_input.get("prompt") if isinstance(task_input, dict) else None
+        return prompt if isinstance(prompt, str) else None
+
     async def get_owned_task_for_update(self, task_id: str, owner_user_id: str):
         """Revalidate and lock Owner/Session after the canonical Task writer fence."""
         result = await self.session.execute(

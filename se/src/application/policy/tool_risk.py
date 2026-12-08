@@ -26,9 +26,12 @@ def _prompt_rules(content: Any) -> Iterator[ToolRiskRule]:
     parts = content if isinstance(content, list) else [content]
     accepted = 0
     for part in parts:
-        if not isinstance(part, dict) or part.get("type") != "text":
+        if isinstance(part, str):
+            value = part
+        elif isinstance(part, dict) and part.get("type") == "text":
+            value = part.get("text", part.get("data"))
+        else:
             continue
-        value = part.get("text", part.get("data"))
         if not isinstance(value, str):
             continue
         for line in value.splitlines():
@@ -58,11 +61,14 @@ class ToolRiskWarningService:
 
     async def before_dispatch(
         self, invocation, arguments: Mapping[str, Any],
-        *, chat_turn_id: str | None = None,
+        *, chat_turn_id: str | None = None, task_execution_id: str | None = None,
     ) -> ToolRiskWarning | None:
         if not self._settings.enabled or not invocation.session_id or not invocation.owner_user_id:
             return
-        prompt_enabled = self._settings.prompt_rules_enabled and bool(chat_turn_id)
+        task_prompt = (
+            task_execution_id is not None and task_execution_id == invocation.execution_id
+        )
+        prompt_enabled = self._settings.prompt_rules_enabled and bool(chat_turn_id or task_prompt)
         session_rules = self._settings.session_rules.get(invocation.session_id, ())
         default_project_rules = self._settings.default_project_rules
         if not (
@@ -86,7 +92,7 @@ class ToolRiskWarningService:
                     project_rules = ()
 
             prompt_rules = ()
-            if prompt_enabled:
+            if prompt_enabled and chat_turn_id:
                 query = (
                     select(Message.role, Message.content)
                     .where(
@@ -99,6 +105,11 @@ class ToolRiskWarningService:
                 latest = (await uow.session.execute(query)).one_or_none()
                 if latest is not None and latest.role == "user":
                     prompt_rules = tuple(_prompt_rules(latest.content))
+            elif prompt_enabled and task_prompt:
+                prompt = await uow.agents.get_owned_task_prompt(
+                    task_execution_id, session.id, invocation.owner_user_id,
+                )
+                prompt_rules = tuple(_prompt_rules(prompt))
 
         sources = [
             scope

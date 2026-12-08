@@ -155,7 +155,7 @@ async def test_read_only_driver_warns_before_dispatch_with_the_persisted_project
 @pytest.mark.asyncio
 async def test_tool_risk_lookup_failure_stops_the_driver_with_a_public_safe_error():
     class Unavailable:
-        async def before_dispatch(self, invocation, arguments, *, chat_turn_id):
+        async def before_dispatch(self, invocation, arguments, *, chat_turn_id, task_execution_id=None):
             raise RuntimeError("internal database detail")
 
     runtime = CapabilityRuntime()
@@ -185,7 +185,7 @@ async def test_interrupted_risk_lookup_keeps_a_remote_read_not_dispatched(interr
     release = asyncio.Event()
     sends = []
 
-    async def before_dispatch(invocation, arguments, *, chat_turn_id):
+    async def before_dispatch(invocation, arguments, *, chat_turn_id, task_execution_id=None):
         entered.set()
         try:
             await release.wait()

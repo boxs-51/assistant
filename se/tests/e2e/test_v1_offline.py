@@ -1194,7 +1194,7 @@ async def test_server_agent_capability_runs_agent_tool_loop_via_http(
         assert identity.user_id == "offline-user"
         assert agent_id == "agent-capability-e2e"
 
-    async def warn_before_tool(invocation, arguments, *, chat_turn_id):
+    async def warn_before_tool(invocation, arguments, *, chat_turn_id, task_execution_id=None):
         assert invocation.capability_id == "agent.echo"
         warning_turns.append(chat_turn_id)
         await container.event_bus.publish(BaseEvent(
