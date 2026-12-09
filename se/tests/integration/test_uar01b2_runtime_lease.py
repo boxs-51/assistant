@@ -7,6 +7,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from se.src.infrastructure.storage.core.unit_of_work import SqlAlchemyUnitOfWork  # noqa: F401 - register SQL relationships
 from se.src.infrastructure.storage.models.sql.agent.execution import AgentExecutionRecord
 from se.src.infrastructure.storage.models.sql.agent.iteration import AgentIterationRecord
 from se.src.runtimes.agent.contracts import AgentExecutionResult, AgentLoopState
@@ -125,9 +126,11 @@ async def test_supervised_runner_lifecycle(store, mode):
     ctx = _context("b2-" + mode)
     rt = runtime(store)
     entered, stopped, proceed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    renewal_started = asyncio.Event()
     original = store.renew_fresh_execution_lease
 
     async def renew(*args, **kwargs):
+        renewal_started.set()
         await proceed.wait()
         return await original(*args, **kwargs)
 
@@ -142,11 +145,17 @@ async def test_supervised_runner_lifecycle(store, mode):
             await asyncio.Event().wait()
         finally:
             stopped.set()
+            proceed.set()
 
     rt._execute_loop = loop
     task = asyncio.create_task(supervisor.run(ctx, lambda: rt.execute(ctx)))
+    entry = asyncio.create_task(entered.wait())
     try:
-        await asyncio.wait_for(entered.wait(), 3)
+        await asyncio.wait({task, entry}, timeout=3, return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            task.result()
+        assert entry.done(), "The supervised Agent loop did not start."
+        await asyncio.wait_for(renewal_started.wait(), 3)
         row = await store.load_execution(ctx.execution_id)
         assert row.owner_instance_id == "worker-a"
         if mode == "lost":
@@ -181,8 +190,9 @@ async def test_supervised_runner_lifecycle(store, mode):
             assert loaded.lease_expires_at is None and loaded.lease_generation == 1
         assert_drained(supervisor, ctx.execution_id)
     finally:
+        entry.cancel()
         await supervisor.shutdown()
-        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(task, entry, return_exceptions=True)
 
 @pytest.mark.asyncio
 async def test_duplicate_owner_does_not_start_second_loop(store):
