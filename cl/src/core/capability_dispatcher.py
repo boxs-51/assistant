@@ -17,6 +17,7 @@ from .client_invocation_ledger import (
 )
 from .local_capability_executor import (
     LocalCapabilityExecutor,
+    LocalExecutionAuthorityLost,
     LocalExecutionCancelled,
     LocalExecutionDenied,
 )
@@ -46,6 +47,7 @@ class LocalInvocation:
     cancellation_event: threading.Event
     future: Future
     epoch: int
+    replay_existing_running: bool
 
 
 class CapabilityDispatcher:
@@ -283,6 +285,8 @@ class CapabilityDispatcher:
                     envelope,
                     cancellation_event,
                     ledger_identity,
+                    capability_version,
+                    self._epoch,
                     replay_existing_running,
                 )
             except BaseException:
@@ -307,6 +311,7 @@ class CapabilityDispatcher:
                 cancellation_event,
                 future,
                 self._epoch,
+                replay_existing_running,
             )
         future.add_done_callback(lambda completed: self._complete(invocation_id, completed))
 
@@ -323,12 +328,19 @@ class CapabilityDispatcher:
             if future.cancelled():
                 raise LocalExecutionCancelled()
             result = future.result()
-        except LocalExecutionCancelled:
-            event_type, payload = "capability.cancelled", {}
-        except LocalExecutionDenied as exc:
-            event_type, payload = "capability.error", self._error(
-                "HITL_DENIED", str(exc), retryable=False
-            )
+        except (LocalExecutionCancelled, LocalExecutionDenied, LocalExecutionAuthorityLost) as exc:
+            if invocation.replay_existing_running:
+                # A stopped replay cannot establish the outcome of the earlier driver entry.
+                return
+            if isinstance(exc, LocalExecutionCancelled):
+                event_type, payload = "capability.cancelled", {}
+            else:
+                code = (
+                    "HITL_DENIED"
+                    if isinstance(exc, LocalExecutionDenied)
+                    else "CAPABILITY_DISPATCH_AUTHORITY_LOST"
+                )
+                event_type, payload = "capability.error", self._error(code, str(exc))
         except Exception as exc:
             event_type, payload = "capability.error", self._error(
                 "LOCAL_EXECUTION_FAILED",
@@ -362,25 +374,29 @@ class CapabilityDispatcher:
         envelope,
         cancellation_event,
         ledger_identity,
+        capability_version,
+        expected_epoch,
         replay_existing_running=False,
     ):
-        before_target_call = None
-        if (
-            ledger_identity is not None
-            and self.invocation_ledger is not None
-            and not replay_existing_running
-        ):
-            client_id, principal_id = ledger_identity
-            invocation_id = envelope.get("invocation_id")
+        def require_current_registration() -> None:
+            if (
+                expected_epoch != self._epoch
+                or envelope.get("connection_id") != self.realtime.connection_id
+                or capability_id not in self._registered_capabilities
+                or self._capability_version(capability_id) != capability_version
+            ):
+                raise LocalExecutionAuthorityLost("The local capability registration is no longer current.")
 
-            def mark_running() -> None:
+        def before_target_call() -> None:
+            require_current_registration()
+            if ledger_identity is not None and not replay_existing_running:
+                client_id, principal_id = ledger_identity
                 self.invocation_ledger.mark_running(
                     client_id=client_id,
                     principal_id=principal_id,
-                    invocation_id=invocation_id,
+                    invocation_id=envelope.get("invocation_id"),
                 )
-
-            before_target_call = mark_running
+                require_current_registration()
 
         return self.local_executor.execute(
             capability_id,

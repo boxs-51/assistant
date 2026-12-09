@@ -5,10 +5,65 @@ from types import SimpleNamespace
 import pytest
 
 from cl.src.core.capability_dispatcher import CapabilityDispatcher
+from cl.src.core.local_capability_executor import LocalCapabilityExecutor, LocalExecutionCancelled
 from cl.src.hitl.hitl_manager import HITLManager
 from cl.src.ui.hitl import HitlManager
 from cl.tests.test_cl_ui_1a_hitl_correlation import ApprovalHarness
 from cl.tests.test_realtime_dispatcher_contract import _Realtime, _envelope, _wait
+
+
+@pytest.mark.parametrize("change", [None, "registration", "binding", "connection"])
+def test_pending_desktop_approval_checks_current_tool_before_call(change):
+    harness = ApprovalHarness()
+    ui = HitlManager(harness, SimpleNamespace(), timeout=4.0)
+    hitl = HITLManager()
+    hitl.set_approval_callback(ui.show_dialog)
+    calls = []
+    registry = SimpleNamespace(tools={"tool.echo": {
+        "func": lambda value: calls.append(("original", value)) or value,
+        "metadata": {"base_risk": "HIGH"},
+    }})
+    realtime = _Realtime()
+    dispatcher = CapabilityDispatcher(registry, realtime, hitl=hitl)
+    dispatcher.update_registration_snapshot(["tool.echo"])
+    try:
+        dispatcher.dispatch(_envelope())
+        prompt = harness.wait_for_show_count(1)
+        if change == "registration":
+            dispatcher.update_registration_snapshot([])
+        elif change == "binding":
+            registry.tools["tool.echo"]["func"] = lambda value: calls.append(("replacement", value))
+        elif change == "connection":
+            realtime = _Realtime("conn-2")
+            dispatcher.set_realtime(realtime)
+        assert ui.respond(True, prompt["approval_id"])
+        _wait(lambda: bool(realtime.events))
+        if change is None:
+            assert realtime.events[0][0:3] == ("result", "inv-1", "x")
+            assert calls == [("original", "x")]
+        else:
+            assert realtime.events[0][0:2] == ("error", "inv-1")
+            assert realtime.events[0][2]["code"] == "CAPABILITY_DISPATCH_AUTHORITY_LOST"
+            assert calls == []
+    finally:
+        dispatcher.fail_all()
+        dispatcher.shutdown()
+
+
+def test_cancel_during_before_target_hook_does_not_enter_callable():
+    cancellation = threading.Event()
+    calls = []
+    registry = SimpleNamespace(tools={"tool.echo": {
+        "func": lambda value: calls.append(value),
+        "metadata": {"base_risk": "LOW"},
+    }})
+    executor = LocalCapabilityExecutor(registry)
+
+    with pytest.raises(LocalExecutionCancelled):
+        executor.execute("tool.echo", {"value": "x"}, _envelope(), cancellation,
+                         before_target_call=cancellation.set)
+
+    assert calls == []
 
 
 @pytest.mark.parametrize("queued", [False, True])

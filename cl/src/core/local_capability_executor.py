@@ -18,6 +18,10 @@ class LocalExecutionCancelled(RuntimeError):
     pass
 
 
+class LocalExecutionAuthorityLost(PermissionError):
+    pass
+
+
 class LocalCapabilityExecutor:
     """Canonical client-side policy, consent and callable execution boundary."""
 
@@ -64,6 +68,11 @@ class LocalCapabilityExecutor:
             raise LocalExecutionDenied(f"Local user denied capability '{capability_id}'.")
         if before_target_call is not None:
             before_target_call()
+        if cancellation_event.is_set():
+            raise LocalExecutionCancelled()
+        current_target, current_metadata = self._resolve(capability_id)
+        if current_target is not target or current_metadata != metadata:
+            raise LocalExecutionAuthorityLost("The local capability changed while this action was pending.")
         result = self._call(target, arguments, envelope, cancellation_event)
         if inspect.isawaitable(result):
             result = asyncio.run(result)
@@ -125,4 +134,9 @@ class LocalCapabilityExecutor:
         return target(**kwargs)
 
 
-__all__ = ["LocalCapabilityExecutor", "LocalExecutionCancelled", "LocalExecutionDenied"]
+__all__ = [
+    "LocalCapabilityExecutor",
+    "LocalExecutionAuthorityLost",
+    "LocalExecutionCancelled",
+    "LocalExecutionDenied",
+]

@@ -10,6 +10,7 @@ from cl.src.core.client_invocation_ledger import (
     ClientInvocationLedgerConflict,
     ClientInvocationLedgerState,
 )
+from cl.src.hitl.hitl_manager import HITLManager
 
 
 class _Realtime:
@@ -159,6 +160,40 @@ def test_sqlite_ledger_orders_prepared_running_terminal(tmp_path):
             principal_id="user-1",
             invocation_id="inv-1",
         )
+
+
+def test_registration_change_during_approval_preserves_prior_running_receipt(tmp_path):
+    ledger = ClientInvocationLedger(tmp_path / "invocations.sqlite3")
+    calls = []
+    registry = _registry(lambda value: calls.append(value), idempotency="IDEMPOTENT")
+    registry.tools["tool.side_effect"]["metadata"]["base_risk"] = "HIGH"
+    realtime = _Realtime()
+    dispatcher = _dispatcher(registry, realtime, ledger)
+    hitl = HITLManager()
+
+    def approve_after_registration_changes(*args, **kwargs):
+        dispatcher.update_registration_snapshot([])
+        return True
+
+    hitl.set_approval_callback(approve_after_registration_changes)
+    dispatcher.local_executor.hitl = hitl
+    identity = {"client_id": "client-1", "principal_id": "user-1", "invocation_id": "inv-1"}
+    ledger.prepare(
+        **identity,
+        capability_id="tool.side_effect",
+        capability_version="3.0",
+        request_fingerprint=_fingerprint(dispatcher),
+        idempotency="IDEMPOTENT",
+    )
+    ledger.mark_running(**identity)
+    try:
+        dispatcher.dispatch(_invoke(dispatcher))
+        _wait(lambda: not dispatcher._invocations)
+    finally:
+        dispatcher.shutdown()
+    assert calls == []
+    assert realtime.events == []
+    assert ledger.get(**identity).state is ClientInvocationLedgerState.RUNNING
 
 
 def test_terminal_survives_client_process_restart_and_reconciles_exactly(
