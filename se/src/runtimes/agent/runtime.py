@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from functools import partial
 import json
 import math
 from time import monotonic
@@ -2810,6 +2811,31 @@ class AgentRuntime:
                         error_type=type(cleanup_error).__name__,
                     )
 
+    async def _require_fresh_provider_authority(
+        self,
+        context: AgentExecutionContext,
+        fresh_lease: Mapping[str, Any],
+    ) -> None:
+        context.ensure_active()
+        try:
+            if context.task_id is not None:
+                await self._durable_store.require_live_task_runner_grant(
+                    context, fresh_lease, catalog=self.personal_agent_catalog,
+                )
+            elif not await self._durable_store.has_active_fresh_execution_lease(
+                context.execution_id, **fresh_lease,
+            ):
+                raise LeaseAuthorityConflictError(
+                    "FRESH_LEASE_PROVIDER_FENCE_LOST", "The Provider attempt requires a current execution lease.",
+                )
+        except LeaseAuthorityConflictError:
+            raise
+        except Exception as error:
+            raise LeaseAuthorityConflictError(
+                "FRESH_LEASE_PROVIDER_FENCE_UNAVAILABLE", "Execution authority could not be checked before inference.",
+            ) from error
+        context.ensure_active()
+
     async def _execute_loop(
         self,
         context: AgentExecutionContext,
@@ -2822,6 +2848,10 @@ class AgentRuntime:
         # continuing the loop, then resume from the last durable checkpoint.
         iterations: list[AgentIteration] = []
         lease_kwargs = {"fresh_lease": fresh_lease} if fresh_lease is not None else {}
+        provider_guard = (
+            partial(self._require_fresh_provider_authority, context, fresh_lease)
+            if fresh_lease is not None else None
+        )
         context.validate_context_seed()
         if context.branch_base_transcript is not None:
             transcript = [
@@ -3053,6 +3083,7 @@ class AgentRuntime:
                         ),
                         budget_identity=context.identity,
                         cancellation_event=context.cancellation_event,
+                        context_pre_attempt_guard=provider_guard,
                         metadata={
                             **dict(snapshot.metadata),
                             "quota_source_surface": "AGENT",

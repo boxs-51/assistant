@@ -20,6 +20,32 @@ async def admitted(graph):
     ctx.branch_id=admission.branch_id
     return svc,store,ctx,rt,admission.lease
 
+
+@pytest.mark.asyncio
+async def test_renewable_task_checks_current_grant_at_provider_attempt(graph):
+    from se.src.runtimes.agent.contracts import AgentLoopState
+
+    _, store, context, runtime, lease = await admitted(graph)
+    grant_check = AsyncMock(wraps=store.require_live_task_runner_grant)
+    store.require_live_task_runner_grant = grant_check
+    inference = runtime._inference
+    complete = inference.complete
+
+    async def complete_with_provider_guard(request):
+        assert request.context_pre_attempt_guard is not None
+        checks_before_attempt = grant_check.await_count
+        await request.context_pre_attempt_guard()
+        assert grant_check.await_count == checks_before_attempt + 1
+        grant_check.assert_awaited_with(context, lease.projection_fence(context.execution_id), catalog=None)
+        return await complete(request)
+
+    inference.complete = complete_with_provider_guard
+    result = await runtime.execute(context, durable_revision=1, renewable_lease=lease)
+
+    assert result.state is AgentLoopState.COMPLETED
+    assert inference.calls == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary",["owner","session","after_claim","before_inference"])
 async def test_live_owner_session_revocation(graph,boundary):

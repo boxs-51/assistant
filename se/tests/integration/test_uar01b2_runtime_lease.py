@@ -72,6 +72,9 @@ async def test_real_loop_renews_and_commits_terminal(store):
             assert row.context_state["request_id"] == ctx.request_id
             assert row.session_id == ctx.session_id and row.agent_id == ctx.agent_id
             await asyncio.wait_for(renewed.wait(), 3)
+            assert request.context_pre_attempt_guard is not None
+            assert "context_pre_attempt_guard" not in request.model_dump()
+            await request.context_pre_attempt_guard()
             return await super().complete(request)
 
     inf = Inference()
@@ -84,6 +87,35 @@ async def test_real_loop_renews_and_commits_terminal(store):
     assert row.lease_generation == 1 and row.task_id is None
     assert not ctx.cancellation_event.is_set()
     assert_drained(supervisor, ctx.execution_id)
+
+
+@pytest.mark.asyncio
+async def test_taskless_provider_stops_when_current_lease_cannot_be_proved(store, monkeypatch):
+    supervisor = AgentExecutionSupervisor()
+    context = _context("b2-provider-lease-unavailable")
+    lease_check = AsyncMock(return_value=False)
+
+    class Inference(_CountingInference):
+        async def complete(self, request):
+            with monkeypatch.context() as patch:
+                patch.setattr(store, "has_active_fresh_execution_lease", lease_check)
+                await request.context_pre_attempt_guard()
+            return await super().complete(request)
+
+    inference = Inference()
+    agent_runtime = runtime(store, inference=inference)
+    with pytest.raises(LeaseAuthorityConflictError) as rejected:
+        await supervisor.run(context, lambda: agent_runtime.execute(context))
+
+    assert rejected.value.code == "FRESH_LEASE_PROVIDER_FENCE_LOST"
+    lease_check.assert_awaited_once_with(
+        context.execution_id, owner_instance_id="worker-a", lease_generation=1,
+    )
+    assert inference.calls == 0
+    assert context.cancellation_event.is_set()
+    row = await store.load_execution(context.execution_id)
+    assert (row.state, row.revision) == ("RUNNING", 1)
+    assert_drained(supervisor, context.execution_id)
 
 
 @pytest.mark.asyncio
@@ -227,12 +259,16 @@ async def test_cancel_during_durable_begin_terminalizes_only_acquired_lease(stor
 @pytest.mark.asyncio
 async def test_default_legacy_and_preclaimed_not_silently_converted(store):
     ctx = _context("b2-legacy")
-    rt = AgentRuntime(context_builder=_ContextBuilder(), inference=_CountingInference(),
+    inference = _CountingInference()
+    inference.complete = AsyncMock(wraps=inference.complete)
+    rt = AgentRuntime(context_builder=_ContextBuilder(), inference=inference,
         tool_execution=None, execution_policy=_AllowPolicy(), durable_store=store)
     result = await rt.execute(ctx)
     row = await store.load_execution(ctx.execution_id)
     assert result.state is AgentLoopState.COMPLETED
     assert row.lease_generation == 0 and row.owner_instance_id is None
+    inference.complete.assert_awaited_once()
+    assert inference.complete.await_args.args[0].context_pre_attempt_guard is None
     experimental = runtime(store)
     experimental._execute_loop = AsyncMock()
     with pytest.raises(ExecutionConflictError):
