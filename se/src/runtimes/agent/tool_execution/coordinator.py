@@ -518,6 +518,7 @@ class AgentToolExecutionCoordinator(ToolExecutionPort):
                     origin_connection_id: str | None,
                 ) -> None:
                     try:
+                        context.ensure_active()
                         if prepare_failed.is_set():
                             raise CapabilityContinuationDispatchGuardError(
                                 "RECOVERY_BATCH_FAIL_CLOSED",
@@ -532,6 +533,7 @@ class AgentToolExecutionCoordinator(ToolExecutionPort):
                             target_connection_id,
                             origin_connection_id,
                         )
+                        context.ensure_active()
                         if prepare_failed.is_set():
                             raise CapabilityContinuationDispatchGuardError(
                                 "RECOVERY_BATCH_FAIL_CLOSED",
@@ -539,10 +541,8 @@ class AgentToolExecutionCoordinator(ToolExecutionPort):
                                 "dispatch authority before this slot sent.",
                                 retryable=True,
                             )
-                        # RemoteClientDriver has no await between returning
-                        # from this guard and RealtimeMultiplexer.invoke().
-                        # Mark only final-send authorization here; entering
-                        # continue_invocation() is deliberately not dispatch.
+                        # RealtimeMultiplexer runs this guard at the send boundary.
+                        # A terminal result from an earlier attempt can already be available.
                         physical_dispatch_authorized.add(
                             raw_action.invocation_id
                         )

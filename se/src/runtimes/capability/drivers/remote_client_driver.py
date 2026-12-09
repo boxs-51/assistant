@@ -31,6 +31,7 @@ class RemoteClientDriver(BaseCapabilityDriver):
         self._realtime = realtime
         self._connection_id = connection_id
         self._dispatch_started_handler = dispatch_started_handler
+        self._before_send_handler: Callable[[RealtimeEnvelope], Awaitable[None] | None] | None = None
 
     @property
     def connection_id(self) -> str:
@@ -39,8 +40,11 @@ class RemoteClientDriver(BaseCapabilityDriver):
     def set_dispatch_started_handler(
         self,
         handler: Callable[[RealtimeEnvelope], Awaitable[None] | None] | None,
+        *,
+        at_transport_boundary: bool = False,
     ) -> None:
-        self._dispatch_started_handler = handler
+        self._dispatch_started_handler = None if at_transport_boundary else handler
+        self._before_send_handler = handler if at_transport_boundary else None
 
     async def execute(
         self,
@@ -89,10 +93,10 @@ class RemoteClientDriver(BaseCapabilityDriver):
                 observed = self._dispatch_started_handler(envelope)
                 if asyncio.iscoroutine(observed):
                     await observed
-            return await self._realtime.invoke(
-                envelope,
-                timeout=timeout,
-            )
+            kwargs: dict[str, Any] = {"timeout": timeout}
+            if self._before_send_handler is not None:
+                kwargs["before_send"] = self._before_send_handler
+            return await self._realtime.invoke(envelope, **kwargs)
         except asyncio.CancelledError:
             await self._realtime.cancel(
                 self._connection_id,

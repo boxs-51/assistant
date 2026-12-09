@@ -7,11 +7,12 @@ remote capability invocation. AgentRuntime is intentionally absent here.
 from __future__ import annotations
 
 import asyncio
+from inspect import isawaitable
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from .multiplexer import ConnectionMultiplexer, RemoteConnectionLost
 from .protocol import RealtimeEnvelope
-from .registry import ConnectionRegistry
+from .registry import ConnectionRegistry, ConnectionStateError
 
 
 class RemoteCapabilityError(RuntimeError):
@@ -113,6 +114,7 @@ class RealtimeMultiplexer:
         await owner.cancel(
             invocation_id,
             connection_id,
+            expected_future=future,
         )
         self._drain_owned_future(future)
 
@@ -144,6 +146,7 @@ class RealtimeMultiplexer:
         envelope: RealtimeEnvelope,
         *,
         timeout: Optional[float] = None,
+        before_send: Callable[[RealtimeEnvelope], Awaitable[None] | None] | None = None,
     ) -> Any:
         if envelope.type != "capability.invoke":
             raise ValueError("RealtimeMultiplexer.invoke requires capability.invoke")
@@ -163,6 +166,20 @@ class RealtimeMultiplexer:
             envelope.invocation_id,
             envelope.connection_id,
         )
+
+        if before_send is not None:
+            try:
+                checked = before_send(envelope)
+                if isawaitable(checked):
+                    await checked
+                if self.registry.require_active_socket(envelope.connection_id) is not socket:
+                    raise ConnectionStateError("The invocation connection changed before dispatch.")
+                if future.done():
+                    # Continuation can receive a terminal result from an earlier attempt.
+                    return await future
+            except BaseException:
+                await self._abandon_pending(envelope.invocation_id, envelope.connection_id, future)
+                raise
 
         try:
             await socket.send_json(

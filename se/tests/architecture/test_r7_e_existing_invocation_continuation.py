@@ -51,6 +51,7 @@ from se.src.runtimes.capability.invocation import (
     InMemoryCapabilityInvocationStore,
 )
 from se.src.runtimes.capability.runtime import CapabilityRuntime
+from se.src.runtimes.connection.realtime import RealtimeMultiplexer
 from se.src.runtimes.connection.registry import ConnectionRegistry, ConnectionStateError
 
 
@@ -68,7 +69,9 @@ class _Realtime:
         self.error = error
         self.calls = []
 
-    async def invoke(self, envelope, timeout=None):
+    async def invoke(self, envelope, timeout=None, *, before_send=None):
+        if before_send is not None:
+            await before_send(envelope)
         self.calls.append(envelope)
         if self.error is not None:
             raise self.error
@@ -88,6 +91,7 @@ async def _runtime(
     realtime: _Realtime | None = None,
     invocation_attempt: int = 1,
     persist_attempts: bool = True,
+    socket=None,
 ):
     definition = CapabilityDefinition(
         id=CAPABILITY_ID,
@@ -118,7 +122,7 @@ async def _runtime(
     connections.register(
         "session-r7e",
         USER_ID,
-        socket=object(),
+        socket=socket if socket is not None else object(),
         metadata={"client_id": CLIENT_ID},
         connection_id=K2,
     )
@@ -130,7 +134,7 @@ async def _runtime(
         authorization=AuthorizationService(),
         catalog=catalog,
         connection_registry=connections,
-        realtime=realtime or _Realtime(),
+        realtime=realtime or (RealtimeMultiplexer(connections) if socket is not None else _Realtime()),
         invocation_lifecycle=lifecycle,
     )
 
@@ -632,12 +636,27 @@ async def test_r7_f4_agent_adapter_enters_exact_r7_e_continuation_path(
 
 
 @pytest.mark.asyncio
-async def test_r12_f3a_dispatch_guard_runs_after_attempt_setup_before_remote_send():
-    realtime = _Realtime()
+@pytest.mark.parametrize("mode,idempotency,source_outcome", [
+    (ExistingInvocationContinuationMode.DISPATCH_NOT_DISPATCHED,
+     CapabilityIdempotency.NON_IDEMPOTENT, RemoteOutcomeState.NOT_DISPATCHED),
+    (ExistingInvocationContinuationMode.REPLAY_SAFE,
+     CapabilityIdempotency.IDEMPOTENT, RemoteOutcomeState.OUTCOME_UNKNOWN),
+    (ExistingInvocationContinuationMode.REPLAY_SAFE,
+     CapabilityIdempotency.IDEMPOTENT, RemoteOutcomeState.IN_FLIGHT),
+])
+async def test_r12_f3a_dispatch_guard_runs_after_attempt_setup_before_remote_send(
+    mode, idempotency, source_outcome,
+):
+    frames = []
+
+    class RecordingSocket:
+        async def send_json(self, payload):
+            frames.append(payload)
+
     runtime, store, invocation, fingerprint = await _runtime(
-        idempotency=CapabilityIdempotency.NON_IDEMPOTENT,
-        outcome=RemoteOutcomeState.NOT_DISPATCHED,
-        realtime=realtime,
+        idempotency=idempotency,
+        outcome=source_outcome,
+        socket=RecordingSocket(),
     )
     observed = []
 
@@ -647,6 +666,7 @@ async def test_r12_f3a_dispatch_guard_runs_after_attempt_setup_before_remote_sen
         target_connection_id,
         origin_connection_id,
     ):
+        assert await runtime.realtime.multiplexer.pending_count(K2) == 1
         observed.append(
             (
                 current_invocation.state,
@@ -669,13 +689,14 @@ async def test_r12_f3a_dispatch_guard_runs_after_attempt_setup_before_remote_sen
         await runtime.continue_invocation(
             invocation.invocation_id,
             target_connection_id=K2,
-            mode=ExistingInvocationContinuationMode.DISPATCH_NOT_DISPATCHED,
+            mode=mode,
             expected_revision=invocation.revision,
             expected_request_fingerprint=fingerprint,
             continuation_dispatch_guard=reject_at_canonical_boundary,
         )
 
-    assert realtime.calls == []
+    assert frames == []
+    assert await runtime.realtime.multiplexer.pending_count(K2) == 0
     assert len(observed) == 1
     state, attempt_number, implementation_id, target, origin = observed[0]
     assert state is CapabilityInvocationState.RUNNING
@@ -689,7 +710,7 @@ async def test_r12_f3a_dispatch_guard_runs_after_attempt_setup_before_remote_sen
     assert persisted is not None
     assert persisted.state is CapabilityInvocationState.WAITING
     assert persisted.wait_reason is CapabilityWaitReason.CONNECTION
-    assert persisted.remote_outcome_state is RemoteOutcomeState.NOT_DISPATCHED
+    assert persisted.remote_outcome_state is source_outcome
     assert [item.attempt_number for item in attempts] == [1, 2]
     assert attempts[-1].state is CapabilityInvocationState.FAILED
 

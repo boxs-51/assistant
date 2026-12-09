@@ -118,6 +118,100 @@ def test_invoke_send_failure_has_no_unretrieved_future():
     asyncio.run(scenario())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [PermissionError, asyncio.CancelledError])
+async def test_rejected_send_guard_releases_registered_invocation_without_a_frame(error_type):
+    socket = _RecordingSocket()
+    realtime = _realtime(socket)
+    envelope = _invoke_envelope("inv-guard-denial")
+    failure = error_type("synthetic dispatch blocked")
+
+    async def guard(current):
+        assert current is envelope
+        assert await realtime.multiplexer.pending_count() == 1
+        assert not socket.messages
+        raise failure
+
+    with pytest.raises(error_type) as rejected:
+        await realtime.invoke(envelope, before_send=guard)
+
+    assert rejected.value is failure
+    assert not socket.messages
+    assert await realtime.multiplexer.pending_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_send_guard_can_allow_one_correlated_frame():
+    socket = _RecordingSocket()
+    realtime = _realtime(socket)
+    envelope = _invoke_envelope("inv-guard-approved")
+    checked = asyncio.Event()
+
+    async def guard(current):
+        assert current is envelope
+        assert await realtime.multiplexer.pending_count() == 1
+        assert not socket.messages
+        checked.set()
+
+    invocation = asyncio.create_task(realtime.invoke(envelope, before_send=guard))
+    try:
+        await asyncio.wait_for(checked.wait(), timeout=1)
+        assert [frame["type"] for frame in socket.messages] == ["capability.invoke"]
+        await realtime.handle_inbound("conn-1", RealtimeEnvelope(
+            type="capability.result", message_id="result-guard-approved",
+            connection_id="conn-1", invocation_id=envelope.invocation_id,
+            payload={"output": {"ok": True}},
+        ))
+        assert await invocation == {"ok": True}
+        assert await realtime.multiplexer.pending_count() == 0
+    finally:
+        if not invocation.done():
+            invocation.cancel()
+        await asyncio.gather(invocation, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_reply_received_during_send_guard_needs_no_second_frame():
+    socket = _RecordingSocket()
+    realtime = _realtime(socket)
+    envelope = _invoke_envelope("inv-result-already-available")
+
+    async def guard(_current):
+        await realtime.handle_inbound("conn-1", RealtimeEnvelope(
+            type="capability.result", message_id="result-already-available",
+            connection_id="conn-1", invocation_id=envelope.invocation_id,
+            payload={"output": {"already_completed": True}},
+        ))
+
+    assert await realtime.invoke(envelope, before_send=guard) == {"already_completed": True}
+    assert not socket.messages
+    assert await realtime.multiplexer.pending_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_rejected_guard_does_not_cancel_a_new_waiter_after_its_own_result():
+    socket = _RecordingSocket()
+    realtime = _realtime(socket)
+    envelope = _invoke_envelope("inv-new-waiter")
+    new_waiter = None
+
+    async def guard(_current):
+        nonlocal new_waiter
+        await realtime.multiplexer.resolve(envelope.invocation_id, {"terminal": True}, "conn-1")
+        new_waiter = await realtime.multiplexer.register(envelope.invocation_id, "conn-1")
+        raise PermissionError("synthetic dispatch blocked")
+
+    try:
+        with pytest.raises(PermissionError):
+            await realtime.invoke(envelope, before_send=guard)
+
+        assert not socket.messages
+        assert new_waiter is not None and not new_waiter.done()
+        assert await realtime.multiplexer.pending_count() == 1
+    finally:
+        await realtime.multiplexer.cancel(envelope.invocation_id, "conn-1")
+
+
 def test_reconcile_send_failure_has_no_unretrieved_future():
     async def scenario():
         realtime = _realtime(_FailingSocket())

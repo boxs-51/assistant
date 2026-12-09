@@ -2060,6 +2060,7 @@ class CapabilityRuntime(BaseRuntime):
         )
         started_at = datetime.now(timezone.utc)
         excluded_implementation_ids: set[str] = set()
+        previous_remote_outcome = invocation.remote_outcome_state
 
         async def try_remote_retry(
             retry_error: dict[str, Any],
@@ -2463,7 +2464,9 @@ class CapabilityRuntime(BaseRuntime):
                     wait_reason=CapabilityWaitReason.CONNECTION,
                     attempt_id=attempt.attempt_id,
                     error=error,
-                    remote_outcome_state=RemoteOutcomeState.NOT_DISPATCHED,
+                    # The guard proves this attempt did not send. Earlier
+                    # attempts retain their durable remote outcome.
+                    remote_outcome_state=previous_remote_outcome,
                 )
                 raise
             except CapabilityError as exc:
@@ -2595,7 +2598,9 @@ class CapabilityRuntime(BaseRuntime):
                     origin_connection_id,
                 )
 
-        driver.set_dispatch_started_handler(mark_started)
+        driver.set_dispatch_started_handler(
+            mark_started, at_transport_boundary=continuation_dispatch_guard is not None,
+        )
 
     def _resolve_execution_driver(
         self,
