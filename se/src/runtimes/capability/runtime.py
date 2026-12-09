@@ -18,6 +18,7 @@ from .contracts.error import (
     CAPABILITY_CONTINUATION_UNSAFE,
     CapabilityContinuationDispatchGuardError,
     CapabilityInitialDispatchGuardError,
+    CAPABILITY_DISPATCH_AUTHORITY_LOST,
     CapabilityError,
     REMOTE_INVOCATION_CONFLICT,
     REMOTE_OUTCOME_UNKNOWN,
@@ -2067,6 +2068,16 @@ class CapabilityRuntime(BaseRuntime):
         started_at = datetime.now(timezone.utc)
         excluded_implementation_ids: set[str] = set()
 
+        async def check_current_dispatch(current: CapabilityInvocation) -> None:
+            assert initial_dispatch_guard is not None
+            await initial_dispatch_guard(current)
+            fingerprint = capability_request_fingerprint(
+                capability_id=capability_id, capability_version=driver.definition.version,
+                arguments=arguments, target=context.target,
+            )
+            if fingerprint != current.request_fingerprint or not self.authorization.is_allowed(identity, driver):
+                raise PermissionError("Tool target, arguments or authorization changed before dispatch.")
+
         async def try_remote_retry(
             retry_error: dict[str, Any],
             *,
@@ -2194,11 +2205,11 @@ class CapabilityRuntime(BaseRuntime):
                 if initial_dispatch_guard is not None:
                     if isinstance(driver, RemoteClientDriver):
                         self._bind_remote_dispatch_started(
-                            driver, invocation, initial_dispatch_guard=initial_dispatch_guard,
+                            driver, invocation, initial_dispatch_guard=check_current_dispatch,
                         )
                     else:
                         driver_options["before_execute"] = lambda: self._check_initial_dispatch(
-                            invocation, initial_dispatch_guard,
+                            invocation, check_current_dispatch,
                         )
                 driver_phase_entered = True
                 raw_output = await self._execute_driver_once(
@@ -2632,7 +2643,9 @@ class CapabilityRuntime(BaseRuntime):
                     origin_connection_id,
                 )
             if initial_dispatch_guard is not None:
-                await self._check_initial_dispatch(invocation, initial_dispatch_guard)
+                await self._check_initial_dispatch(
+                    invocation, initial_dispatch_guard, transport_envelope=_envelope,
+                )
 
         driver.set_dispatch_started_handler(
             mark_started,
@@ -2640,12 +2653,20 @@ class CapabilityRuntime(BaseRuntime):
         )
 
     @staticmethod
-    async def _check_initial_dispatch(invocation: CapabilityInvocation, guard: InitialDispatchGuard) -> None:
+    async def _check_initial_dispatch(
+        invocation: CapabilityInvocation,
+        guard: InitialDispatchGuard,
+        *,
+        transport_envelope=None,
+    ) -> None:
         try:
+            if (transport_envelope is not None
+                    and transport_envelope.payload.get("request_fingerprint") != invocation.request_fingerprint):
+                raise PermissionError("Tool frame differs from the recorded invocation.")
             await guard(invocation)
         except Exception as exc:
             raise CapabilityInitialDispatchGuardError(
-                code="CAPABILITY_DISPATCH_AUTHORITY_LOST",
+                code=CAPABILITY_DISPATCH_AUTHORITY_LOST,
                 message="Capability dispatch requires current execution authority.",
                 category="AUTHORIZATION",
                 retryable=False,

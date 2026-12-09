@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Protocol, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from .context import AgentExecutionContext
+
+if TYPE_CHECKING:
+    from ...capability.contracts.invocation import CapabilityInvocation
 
 
 class ToolExecutionRequest(BaseModel):
@@ -18,6 +21,7 @@ class ToolExecutionRequest(BaseModel):
     connection_id: str | None = None
     arguments: Dict[str, Any] = Field(default_factory=dict)
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    _initial_dispatch_guard: Callable[[CapabilityInvocation], Awaitable[None]] | None = PrivateAttr(default=None)
 
 
 class ToolExecutionResult(BaseModel):

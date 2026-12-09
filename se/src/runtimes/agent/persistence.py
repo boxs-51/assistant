@@ -19,6 +19,7 @@ from ...infrastructure.storage.transcript_representation import (
 )
 from ..capability.contracts.definition import CapabilityIdempotency
 from ..capability.contracts.invocation import (
+    CapabilityInvocation,
     CapabilityInvocationState,
     CapabilityWaitReason,
     RemoteOutcomeState,
@@ -3541,6 +3542,37 @@ class DurableAgentStore:
             raise ExecutionConflictError(
                 "Conflicting durable tool-call arguments for reused tool_call_id."
             )
+
+    async def require_fresh_taskless_tool_dispatch(
+        self,
+        invocation: CapabilityInvocation,
+        *,
+        execution_id: str,
+        owner_user_id: str,
+        iteration_id: str,
+        fresh_lease: Mapping[str, Any],
+    ) -> None:
+        """Recheck a taskless lease together with the exact persisted ToolCall."""
+        if (not owner_user_id or invocation.execution_id != execution_id
+                or invocation.owner_user_id != owner_user_id):
+            raise ExecutionConflictError("Tool invocation changed execution scope.")
+        async with self.uow_factory() as uow:
+            execution = await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
+            if invocation.session_id != execution.session_id:
+                raise ExecutionConflictError("Tool invocation changed session scope.")
+            call = await uow.agents.get_tool_call(execution_id, invocation.tool_call_id)
+            if call is None:
+                raise ExecutionConflictError("Tool dispatch requires its saved ToolCall.")
+            self._validate_existing_tool_call_identity(call, {
+                "execution_id": invocation.execution_id,
+                "iteration_id": iteration_id,
+                "invocation_id": invocation.invocation_id,
+                "tool_call_id": invocation.tool_call_id,
+                "capability_id": invocation.capability_id,
+                "arguments": invocation.arguments,
+            })
+            self._require_fresh_lease_now(execution)
+            await uow.commit()
 
     async def save_tool_call(self, values: Dict[str, Any], *, fresh_lease: Mapping[str, Any] | None = None):
         values = _normalize_json_fields(

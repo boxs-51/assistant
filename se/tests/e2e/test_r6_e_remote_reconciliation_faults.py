@@ -549,6 +549,56 @@ def test_r6_e1_disconnect_before_dispatch_preserves_not_dispatched(tmp_path):
     asyncio.run(scenario())
 
 
+def test_initial_dispatch_guard_preserves_client_connection_and_prevents_send(tmp_path):
+    async def scenario():
+        app, catalog, connections = _build_gateway_app()
+        server, server_task, port = await _start_uvicorn(app)
+        generation = None
+        client_calls = []
+        received = []
+        try:
+            registry = _client_registry(
+                lambda value, **kwargs: client_calls.append(value) or value,
+                idempotency=CapabilityIdempotency.IDEMPOTENT,
+            )
+            generation = await _connect_client(
+                port=port, registry=registry, ledger=ClientInvocationLedger(tmp_path / "guarded.sqlite3"),
+                connection_id="r6e-guard-k1", message_observer=received.append,
+            )
+            runtime, store = _server_runtime(catalog, connections)
+
+            async def require_current(invocation):
+                assert invocation.connection_id == generation.connection_id
+                if invocation.invocation_id == "r6e-guard-denied":
+                    raise PermissionError("synthetic expired execution authority")
+
+            async def call(invocation_id):
+                return await runtime.execute_capability(
+                    CAPABILITY_ID, {"value": invocation_id}, _identity(),
+                    invocation_id=invocation_id, session_id=SESSION_ID,
+                    connection_id=generation.connection_id, timeout_seconds=5,
+                    initial_dispatch_guard=require_current,
+                )
+
+            with pytest.raises(CapabilityError) as denied:
+                await call("r6e-guard-denied")
+            assert denied.value.code == "CAPABILITY_DISPATCH_AUTHORITY_LOST"
+            failed = await store.get("r6e-guard-denied")
+            assert failed.state is CapabilityInvocationState.FAILED
+            assert failed.remote_outcome_state is RemoteOutcomeState.NOT_DISPATCHED
+
+            successful = await call("r6e-guard-allowed")
+            assert successful.success and client_calls == ["r6e-guard-allowed"]
+            assert [item.get("invocation_id") for item in received if item.get("type") == "capability.invoke"] == [
+                "r6e-guard-allowed"
+            ]
+        finally:
+            await _close_generation(generation, shutdown_dispatcher=True)
+            await _stop_uvicorn(server, server_task)
+
+    asyncio.run(scenario())
+
+
 def test_r6_e2_disconnect_while_non_idempotent_tool_running_blocks_fallback(tmp_path):
     async def scenario():
         app, catalog, connections = _build_gateway_app()

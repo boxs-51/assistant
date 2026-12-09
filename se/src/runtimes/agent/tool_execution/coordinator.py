@@ -79,6 +79,10 @@ class AgentToolExecutionCoordinator(ToolExecutionPort):
         ] = {}
         self._ledger_lock = asyncio.Lock()
 
+    @property
+    def supports_initial_dispatch_guard(self) -> bool:
+        return getattr(self._executor, "supports_initial_dispatch_guard", False) is True
+
     def _record_completed(
         self,
         key: tuple[str, str],

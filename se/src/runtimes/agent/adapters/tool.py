@@ -64,6 +64,8 @@ _SBX2_SANDBOX_CAPABILITY_IDS = frozenset(
 class CapabilityToolExecutionAdapter(ToolExecutionPort):
     """Canonical Agent tool gateway over CapabilityRuntime."""
 
+    supports_initial_dispatch_guard = True
+
     def __init__(
         self,
         capability_runtime: Any,
@@ -91,6 +93,8 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
             )
 
         if request.capability_id == "agent.budget.configure":
+            if request._initial_dispatch_guard is not None:
+                return self._denied(request, AGENT_TOOL_POLICY_DENIED)
             if not await context.reserve_tool_call():
                 return self._denied(request, AGENT_TOOL_BUDGET_EXCEEDED)
             try:
@@ -179,6 +183,9 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
             definition.execution_mode is CapabilityExecutionMode.LONG_RUNNING
             or definition.kind is CapabilityKind.AGENT
         )
+        initial_guard = request._initial_dispatch_guard
+        if initial_guard is not None and (definition.kind is not CapabilityKind.TOOL or is_long_running):
+            return self._denied(request, AGENT_TOOL_POLICY_DENIED)
         timeout = context.remaining_for_operation(
             None
             if is_long_running
@@ -229,6 +236,18 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                         pre_dispatch=True,
                     )
 
+        dispatch_options = {}
+        if initial_guard is not None:
+            async def check_dispatch(invocation):
+                await initial_guard(invocation)
+                if (
+                    self._tool_policy.is_visible(agent_id=context.agent_id, capability_id=request.capability_id) is not True
+                    or self._tool_policy.authorize(identity=context.identity, agent_id=context.agent_id,
+                                                   capability_id=request.capability_id) is not PolicyDecision.ALLOW
+                ):
+                    raise PermissionError("Tool grant changed before dispatch.")
+            dispatch_options["initial_dispatch_guard"] = check_dispatch
+
         try:
             result = await self._capability_runtime.execute_capability(
                 capability_id=request.capability_id,
@@ -262,6 +281,7 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                     "tool_call_id": request.tool_call_id,
                     "invocation_id": request.invocation_id,
                 },
+                **dispatch_options,
             )
         except asyncio.CancelledError:
             raise

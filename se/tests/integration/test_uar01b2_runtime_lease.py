@@ -394,3 +394,101 @@ async def test_fresh_development_path_does_not_dispatch_tools_before_b4(store):
     row = await store.load_execution(ctx.execution_id)
     assert row.state == "FAILED" and row.owner_instance_id is None
     assert_drained(supervisor, ctx.execution_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire_before_dispatch", [False, True])
+async def test_fresh_taskless_read_uses_its_durable_tool_call_and_current_lease(tmp_path, expire_before_dispatch):
+    from se.src.infrastructure.storage.repositories.capability_invocations import SqlCapabilityInvocationStore
+    from se.src.runtimes.agent.adapters.tool import CapabilityToolExecutionAdapter
+    from se.src.runtimes.agent.contracts.inference import InferenceMessage, InferenceToolCall, InferenceToolDefinition
+    from se.src.runtimes.agent.contracts.policy import PolicyDecision
+    from se.src.runtimes.agent.tool_execution.coordinator import AgentToolExecutionCoordinator
+    from se.src.runtimes.capability.contracts.definition import CapabilityDefinition, CapabilityEffect
+    from se.src.runtimes.capability.drivers.python_driver import PythonCapabilityDriver
+    from se.src.runtimes.capability.invocation import CapabilityInvocationLifecycle
+    from se.src.runtimes.capability.runtime import CapabilityRuntime
+    from se.tests.integration.test_r12_h1a_stale_running_evacuation import _expire_renewable_fixture, _setup
+
+    engine, factory, store, _ = await _setup(tmp_path, "fresh-read.sqlite")
+    wire = SqlCapabilityInvocationStore(factory)
+    capability = CapabilityRuntime(invocation_lifecycle=CapabilityInvocationLifecycle(wire))
+    context = _context("fresh-read")
+    dispatched = []
+    proposed = []
+
+    class Policies(_AllowPolicy):
+        def check_tool_call(self, context, request):
+            return PolicyDecision.ALLOW
+
+        def is_visible(self, **_scope):
+            return True
+
+        def authorize(self, **_scope):
+            return PolicyDecision.ALLOW
+
+    class ContextBuilder(_ContextBuilder):
+        async def build(self, context, request):
+            snapshot = await super().build(context, request)
+            return snapshot.model_copy(update={
+                "tools": (InferenceToolDefinition(name="synthetic.read", description="Fixture"),),
+                "messages": (tuple(InferenceMessage.model_validate(item) for item in request.prior_messages)
+                             if request.prior_messages else snapshot.messages),
+            })
+
+    class Inference(_CountingInference):
+        async def complete(self, request):
+            await request.context_pre_attempt_guard()
+            response = await super().complete(request)
+            if self.calls == 1:
+                message = response.message.model_copy(update={"tool_calls": (
+                    InferenceToolCall(id="tc", name="synthetic.read", arguments={"name": "sample"}),
+                )})
+                return response.model_copy(update={"message": message})
+            assert any(item.role == "tool" and "fixture result" in str(item.content) for item in request.messages)
+            return response
+
+    class Risk:
+        async def before_dispatch(self, invocation, *args, **kwargs):
+            proposed.append(invocation.invocation_id)
+            if expire_before_dispatch:
+                await _expire_renewable_fixture(store, context.execution_id)
+
+    capability.tool_risk_warnings = Risk()
+    capability.register_capability(PythonCapabilityDriver(
+        CapabilityDefinition(id="synthetic.read", name="Read fixture", description="Fixture",
+                             effects={CapabilityEffect.READ}),
+        lambda **_: dispatched.append("read") or "fixture result",
+    ))
+    policy = Policies()
+    executor = AgentToolExecutionCoordinator(CapabilityToolExecutionAdapter(capability, policy, policy))
+    inference = Inference()
+    agent = AgentRuntime(context_builder=ContextBuilder(), inference=inference, tool_execution=executor,
+                         execution_policy=policy, durable_store=store, fresh_lease_owner_instance_id="reader",
+                         fresh_lease_seconds=30, fresh_lease_interval_seconds=10)
+    supervisor = AgentExecutionSupervisor()
+
+    try:
+        if expire_before_dispatch:
+            with pytest.raises(LeaseAuthorityConflictError):
+                await supervisor.run(context, lambda: agent.execute(context))
+            assert dispatched == [] and inference.calls == 1
+        else:
+            result = await supervisor.run(context, lambda: agent.execute(context))
+            assert result.state is AgentLoopState.COMPLETED
+            assert dispatched == ["read"] and inference.calls == 2
+            projected = await store.load_committed_tool_result(context.execution_id, "tc")
+            assert projected.output == "fixture result" and projected.commit_state == "COMMITTED"
+        assert len(proposed) == 1
+        invocation = await wire.get(proposed[0])
+        assert invocation.state.value == ("FAILED" if expire_before_dispatch else "COMPLETED")
+        if expire_before_dispatch:
+            assert invocation.error["code"] == "CAPABILITY_DISPATCH_AUTHORITY_LOST"
+            assert await store.load_tool_result(context.execution_id, "tc") is None
+        async with factory() as uow:
+            call = await uow.agents.get_tool_call(context.execution_id, "tc")
+            assert call.invocation_id == invocation.invocation_id
+        assert_drained(supervisor, context.execution_id)
+    finally:
+        await supervisor.shutdown()
+        await engine.dispose()

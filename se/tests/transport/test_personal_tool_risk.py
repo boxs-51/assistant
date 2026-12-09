@@ -206,6 +206,35 @@ async def test_guarded_read_warns_before_checking_authority_and_calling_driver(u
 
 
 @pytest.mark.asyncio
+async def test_guarded_read_rejects_arguments_that_changed_before_dispatch():
+    runtime = CapabilityRuntime()
+    reads = []
+    arguments = {"name": "first fixture"}
+
+    class Risk:
+        async def before_dispatch(self, *args, **kwargs):
+            arguments["name"] = "new fixture"
+
+    runtime.tool_risk_warnings = Risk()
+    runtime.register_capability(PythonCapabilityDriver(
+        CapabilityDefinition(id="synthetic.read", name="Read", description="Fixture",
+                             effects={CapabilityEffect.READ}),
+        lambda *, name: reads.append(name),
+    ))
+
+    async def checked(invocation):
+        assert invocation.arguments == {"name": "first fixture"}
+
+    with pytest.raises(CapabilityError) as denied:
+        await runtime.execute_capability(
+            "synthetic.read", arguments, Identity(user_id="owner", auth_type="jwt"),
+            initial_dispatch_guard=checked,
+        )
+    assert denied.value.code == "CAPABILITY_DISPATCH_AUTHORITY_LOST"
+    assert reads == []
+
+
+@pytest.mark.asyncio
 async def test_tool_risk_lookup_failure_stops_the_driver_with_a_public_safe_error():
     class Unavailable:
         async def before_dispatch(self, invocation, arguments, *, chat_turn_id, task_execution_id=None):

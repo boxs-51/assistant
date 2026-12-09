@@ -72,6 +72,7 @@ from .wait_policy import (
     ConfiguredExecutionWaitPolicy,
     ExecutionWaitPolicy,
 )
+from ..capability.contracts.error import CAPABILITY_DISPATCH_AUTHORITY_LOST
 from ..capability.sandbox import SandboxManager
 
 
@@ -643,6 +644,8 @@ class AgentRuntime:
     async def _load_committed_tool_result(
         self,
         request: ToolExecutionRequest,
+        *,
+        fresh_lease: Mapping[str, Any] | None = None,
     ) -> ToolExecutionResult | None:
         if self._durable_store is None:
             return None
@@ -655,6 +658,7 @@ class AgentRuntime:
             record = await committed_loader(
                 request.execution_id,
                 request.tool_call_id,
+                **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}),
             )
         else:
             record = await self._durable_store.load_tool_result(
@@ -1401,7 +1405,10 @@ class AgentRuntime:
             initial_tool_results=resumed_results,
         )
 
-    async def _persist_tool_call(self, request: ToolExecutionRequest, iteration_id: str) -> None:
+    async def _persist_tool_call(
+        self, request: ToolExecutionRequest, iteration_id: str, *,
+        fresh_lease: Mapping[str, Any] | None = None,
+    ) -> None:
         if self._durable_store is None:
             return
         # The provider's tool call ID only identifies a call within this execution.
@@ -1419,13 +1426,16 @@ class AgentRuntime:
                     **request.metadata,
                     "connection_id": request.connection_id,
                 },
-            }
+            },
+            **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}),
         )
 
     async def _persist_tool_result(
         self,
         result: ToolExecutionResult,
         iteration_id: str,
+        *,
+        fresh_lease: Mapping[str, Any] | None = None,
     ) -> None:
         if self._durable_store is None:
             return
@@ -1444,7 +1454,8 @@ class AgentRuntime:
                 "retryable": result.retryable,
                 "extra_metadata": result.metadata,
                 "attempt": result.metadata.get("attempt", 1),
-            }
+            },
+            **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}),
         )
 
     def _has_execution_lifecycle_store(self) -> bool:
@@ -2836,6 +2847,14 @@ class AgentRuntime:
             ) from error
         context.ensure_active()
 
+    async def _require_fresh_taskless_tool_authority(self, context, iteration_id, fresh_lease, invocation):
+        context.ensure_active()
+        await self._durable_store.require_fresh_taskless_tool_dispatch(
+            invocation, execution_id=context.execution_id, owner_user_id=context.identity.user_id,
+            iteration_id=iteration_id, fresh_lease=fresh_lease,
+        )
+        context.ensure_active()
+
     async def _execute_loop(
         self,
         context: AgentExecutionContext,
@@ -3174,9 +3193,10 @@ class AgentRuntime:
                         usage=context.usage,
                     )
 
-                if fresh_lease is not None:
-                    # B2 is a development-only, no-tool integration. B4 must
-                    # install the final dispatch fence before this is removed.
+                if fresh_lease is not None and (
+                    context.task_id is not None
+                    or getattr(self._tool_execution, "supports_initial_dispatch_guard", False) is not True
+                ):
                     raise ExecutionConflictError("FRESH_LEASE_TOOL_DISPATCH_UNSUPPORTED")
 
                 # Canonical assembler snapshots always carry capability_ids,
@@ -3211,6 +3231,11 @@ class AgentRuntime:
                 record.state = transition(record.state, AgentLoopState.WAITING_TOOL)
                 await self._persist_iteration(record, **lease_kwargs)
                 iteration_id = f"{record.execution_id}:iteration:{record.iteration}"
+                if fresh_lease is not None:
+                    for request in tool_requests:
+                        request._initial_dispatch_guard = partial(
+                            self._require_fresh_taskless_tool_authority, context, iteration_id, fresh_lease,
+                        )
                 tool_activities: dict[str, dict[str, Any]] = {}
                 assistant_text = _extract_text(response.message.content).strip()
                 for request in tool_requests:
@@ -3275,7 +3300,7 @@ class AgentRuntime:
                         invocation_id=request.invocation_id,
                         payload=activity,
                     )
-                    await self._persist_tool_call(request, iteration_id)
+                    await self._persist_tool_call(request, iteration_id, **lease_kwargs)
                 await self._reserve_task_tool_calls(
                     context,
                     tool_requests,
@@ -3329,6 +3354,12 @@ class AgentRuntime:
                 latest_tool_results = tuple(
                     _order_tool_results(tool_requests, raw_tool_results)
                 )
+                if fresh_lease is not None and any(
+                    item.error_code == CAPABILITY_DISPATCH_AUTHORITY_LOST for item in latest_tool_results
+                ):
+                    raise LeaseAuthorityConflictError(
+                        "FRESH_LEASE_TOOL_FENCE_LOST", "The Tool attempt requires current execution authority.",
+                    )
                 # UBQ tool admission happens before CapabilityInvocation
                 # creation. Mark only its canonical quota denials as the
                 # existing R7 pre-dispatch commit authority so they become
@@ -3354,16 +3385,14 @@ class AgentRuntime:
                 committed_batch: list[ToolExecutionResult] = []
                 uncommitted_tool_call_ids: set[str] = set()
                 for request, result in zip(tool_requests, latest_tool_results):
-                    await self._persist_tool_result(result, iteration_id)
+                    await self._persist_tool_result(result, iteration_id, **lease_kwargs)
                     if (
                         self._durable_store is None
                         or request.capability_id == "agent.budget.configure"
                     ):
                         committed_result = result
                     else:
-                        committed_result = await self._load_committed_tool_result(
-                            request
-                        )
+                        committed_result = await self._load_committed_tool_result(request, **lease_kwargs)
                     if committed_result is None:
                         # A transport projection is not a terminal outcome.
                         # Existing WAITING/reconciliation authority owns it.
