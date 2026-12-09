@@ -341,6 +341,45 @@ def test_r6_b_remote_success_commits_terminal_outcome():
     asyncio.run(scenario())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_send_lost", [False, True])
+async def test_initial_dispatch_guard_checks_each_actual_target_without_resending(first_send_lost):
+    frames = []
+
+    class Socket:
+        async def send_json(self, payload):
+            frames.append(payload)
+            raise ConnectionError("synthetic loss after send")
+
+    registry = ConnectionRegistry()
+    registry.register("session-1", "user-1", Socket(), connection_id="conn-1")
+    registry.activate("conn-1")
+    realtime = RealtimeMultiplexer(registry)
+    runtime, store, server_calls = _runtime(
+        idempotency=CapabilityIdempotency.IDEMPOTENT, realtime=realtime,
+    )
+    checked = []
+
+    async def guard(invocation):
+        checked.append(invocation.implementation_id)
+        if not first_send_lost or len(checked) > 1:
+            raise PermissionError("synthetic expired lease")
+
+    with pytest.raises(CapabilityError) as denied:
+        await runtime.execute_capability(
+            "tool.remote", {}, _identity(), invocation_id="guarded-invocation",
+            connection_id="conn-1", metadata={"max_attempts": 2}, initial_dispatch_guard=guard,
+        )
+    assert denied.value.code == "CAPABILITY_DISPATCH_AUTHORITY_LOST"
+    assert checked == (["conn-1:tool.remote", "server:tool.remote"] if first_send_lost else ["conn-1:tool.remote"])
+    assert len(frames) == int(first_send_lost)
+    assert server_calls == []
+    invocation = await store.get("guarded-invocation")
+    assert invocation.state is (CapabilityInvocationState.WAITING if first_send_lost else CapabilityInvocationState.FAILED)
+    assert invocation.remote_outcome_state is (RemoteOutcomeState.OUTCOME_UNKNOWN if first_send_lost else RemoteOutcomeState.NOT_DISPATCHED)
+    assert await realtime.multiplexer.pending_count() == 0
+
+
 def test_r6_b_remote_error_is_a_committed_terminal_remote_outcome():
     async def scenario():
         runtime, store, _ = _runtime(

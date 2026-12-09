@@ -111,3 +111,7 @@ class CapabilityError(Exception):
             capability_id=capability_id,
             invocation_id=invocation_id,
         )
+
+
+class CapabilityInitialDispatchGuardError(CapabilityError):
+    """The guarded attempt was rejected before the driver could send."""

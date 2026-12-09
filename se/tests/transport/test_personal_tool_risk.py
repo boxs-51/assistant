@@ -153,6 +153,59 @@ async def test_read_only_driver_warns_before_dispatch_with_the_persisted_project
 
 
 @pytest.mark.asyncio
+async def test_guarded_read_warns_before_checking_authority_and_calling_driver(uow_factory):
+    observations = []
+
+    class Bus:
+        async def publish(self, event):
+            assert event.payload["warning"]["sources"] == ["project", "session", "prompt"]
+            observations.append("warning")
+
+    runtime = CapabilityRuntime()
+    runtime.tool_risk_warnings = ToolRiskWarningService(
+        ToolRiskSettings.model_validate({
+            "project_rules": {"project": [{"capability_id": "file.read"}]},
+            "session_rules": {"session": [{"capability_id": "file.read"}]},
+        }),
+        uow_factory,
+        Bus(),
+    )
+    runtime.register_capability(PythonCapabilityDriver(
+        CapabilityDefinition(id="file.read", name="Read files", description="Fixture",
+                             effects={CapabilityEffect.READ}),
+        lambda **_: observations.append("driver") or {"result": "fixture"},
+    ))
+
+    async def call(invocation_id, guard):
+        return await runtime.execute_capability(
+            "file.read", {"file_paths": ["notes/report.md"]},
+            Identity(user_id="owner", auth_type="jwt"), session_id="session", turn_id="t1",
+            invocation_id=invocation_id, initial_dispatch_guard=guard,
+        )
+
+    async def allow(invocation):
+        assert invocation.capability_id == "file.read" and invocation.invocation_id == "allowed"
+        observations.append("guard")
+
+    assert (await call("allowed", allow)).success
+    assert observations == ["warning", "guard", "driver"]
+    observations.clear()
+
+    async def expired(invocation):
+        assert invocation.invocation_id == "expired"
+        observations.append("guard")
+        raise PermissionError("synthetic lease diagnostic")
+
+    with pytest.raises(CapabilityError) as raised:
+        await call("expired", expired)
+    assert raised.value.code == "CAPABILITY_DISPATCH_AUTHORITY_LOST"
+    assert "synthetic lease diagnostic" not in str(raised.value)
+    assert observations == ["warning", "guard"]
+    invocation = await runtime.invocation_lifecycle.store.get("expired")
+    assert invocation.state.value == "FAILED"
+
+
+@pytest.mark.asyncio
 async def test_tool_risk_lookup_failure_stops_the_driver_with_a_public_safe_error():
     class Unavailable:
         async def before_dispatch(self, invocation, arguments, *, chat_turn_id, task_execution_id=None):

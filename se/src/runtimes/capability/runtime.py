@@ -17,6 +17,7 @@ from .contracts.error import (
     CAPABILITY_CONTINUATION_TARGET_UNAVAILABLE,
     CAPABILITY_CONTINUATION_UNSAFE,
     CapabilityContinuationDispatchGuardError,
+    CapabilityInitialDispatchGuardError,
     CapabilityError,
     REMOTE_INVOCATION_CONFLICT,
     REMOTE_OUTCOME_UNKNOWN,
@@ -90,6 +91,7 @@ ContinuationDispatchGuard = Callable[
     [CapabilityInvocation, str, str | None, str | None],
     Awaitable[None],
 ]
+InitialDispatchGuard = Callable[[CapabilityInvocation], Awaitable[None]]
 
 logger = structlog.get_logger(__name__)
 
@@ -1438,6 +1440,7 @@ class CapabilityRuntime(BaseRuntime):
         timeout_seconds: float | None = None,
         cancellation_event: asyncio.Event | None = None,
         metadata: Optional[Dict[str, Any]] = None,
+        initial_dispatch_guard: InitialDispatchGuard | None = None,
     ) -> CapabilityResult:
         started = time.perf_counter()
         if caller_agent_execution_id is not None:
@@ -1829,6 +1832,7 @@ class CapabilityRuntime(BaseRuntime):
                 ),
                 timeout_seconds=timeout_seconds,
                 chat_turn_id=turn_id if turn_id == invocation.turn_id else None,
+                initial_dispatch_guard=initial_dispatch_guard,
             )
 
         existing = await self.invocation_lifecycle.store.get(
@@ -1989,6 +1993,7 @@ class CapabilityRuntime(BaseRuntime):
                 ),
                 timeout_seconds=timeout_seconds,
                 chat_turn_id=turn_id if turn_id == invocation.turn_id else None,
+                initial_dispatch_guard=initial_dispatch_guard,
             )
         except BaseException:
             persisted = await self.invocation_lifecycle.store.get(
@@ -2052,6 +2057,7 @@ class CapabilityRuntime(BaseRuntime):
         timeout_seconds: float | None,
         continuation_mode: ExistingInvocationContinuationMode | None = None,
         chat_turn_id: str | None = None,
+        initial_dispatch_guard: InitialDispatchGuard | None = None,
     ) -> CapabilityResult:
         logger.info(
             "Executing capability",
@@ -2060,7 +2066,6 @@ class CapabilityRuntime(BaseRuntime):
         )
         started_at = datetime.now(timezone.utc)
         excluded_implementation_ids: set[str] = set()
-        previous_remote_outcome = invocation.remote_outcome_state
 
         async def try_remote_retry(
             retry_error: dict[str, Any],
@@ -2156,6 +2161,7 @@ class CapabilityRuntime(BaseRuntime):
             return True
 
         while True:
+            previous_remote_outcome = invocation.remote_outcome_state
             driver_phase_entered = False
             try:
                 if self.tool_risk_warnings is not None:
@@ -2184,12 +2190,23 @@ class CapabilityRuntime(BaseRuntime):
                         raise asyncio.TimeoutError()
                 if context.cancelled:
                     raise asyncio.CancelledError()
+                driver_options = {}
+                if initial_dispatch_guard is not None:
+                    if isinstance(driver, RemoteClientDriver):
+                        self._bind_remote_dispatch_started(
+                            driver, invocation, initial_dispatch_guard=initial_dispatch_guard,
+                        )
+                    else:
+                        driver_options["before_execute"] = lambda: self._check_initial_dispatch(
+                            invocation, initial_dispatch_guard,
+                        )
                 driver_phase_entered = True
                 raw_output = await self._execute_driver_once(
                     driver,
                     context,
                     capability_id=capability_id,
                     arguments=arguments,
+                    **driver_options,
                 )
                 break
             except ConnectionStateError as exc:
@@ -2469,6 +2486,22 @@ class CapabilityRuntime(BaseRuntime):
                     remote_outcome_state=previous_remote_outcome,
                 )
                 raise
+            except CapabilityInitialDispatchGuardError as exc:
+                error = exc.model_dump()
+                await self.invocation_lifecycle.finish_attempt(
+                    attempt, CapabilityInvocationState.FAILED, error=error,
+                )
+                reconcile = previous_remote_outcome in {
+                    RemoteOutcomeState.IN_FLIGHT, RemoteOutcomeState.OUTCOME_UNKNOWN,
+                }
+                await self.invocation_lifecycle.transition(
+                    invocation,
+                    CapabilityInvocationState.WAITING if reconcile else CapabilityInvocationState.FAILED,
+                    wait_reason=CapabilityWaitReason.CONNECTION if reconcile else None,
+                    attempt_id=attempt.attempt_id, error=error,
+                    remote_outcome_state=previous_remote_outcome,
+                )
+                raise
             except CapabilityError as exc:
                 error = exc.model_dump()
                 await self.invocation_lifecycle.finish_attempt(
@@ -2569,6 +2602,7 @@ class CapabilityRuntime(BaseRuntime):
         invocation: CapabilityInvocation,
         *,
         continuation_dispatch_guard: ContinuationDispatchGuard | None = None,
+        initial_dispatch_guard: InitialDispatchGuard | None = None,
         selected_implementation_id: str | None = None,
         target_connection_id: str | None = None,
         origin_connection_id: str | None = None,
@@ -2597,10 +2631,28 @@ class CapabilityRuntime(BaseRuntime):
                     target_connection_id,
                     origin_connection_id,
                 )
+            if initial_dispatch_guard is not None:
+                await self._check_initial_dispatch(invocation, initial_dispatch_guard)
 
         driver.set_dispatch_started_handler(
-            mark_started, at_transport_boundary=continuation_dispatch_guard is not None,
+            mark_started,
+            at_transport_boundary=continuation_dispatch_guard is not None or initial_dispatch_guard is not None,
         )
+
+    @staticmethod
+    async def _check_initial_dispatch(invocation: CapabilityInvocation, guard: InitialDispatchGuard) -> None:
+        try:
+            await guard(invocation)
+        except Exception as exc:
+            raise CapabilityInitialDispatchGuardError(
+                code="CAPABILITY_DISPATCH_AUTHORITY_LOST",
+                message="Capability dispatch requires current execution authority.",
+                category="AUTHORIZATION",
+                retryable=False,
+                safe_for_client=True,
+                capability_id=invocation.capability_id,
+                invocation_id=invocation.invocation_id,
+            ) from exc
 
     def _resolve_execution_driver(
         self,
@@ -2680,10 +2732,18 @@ class CapabilityRuntime(BaseRuntime):
         *,
         capability_id: str,
         arguments: Mapping[str, Any],
+        before_execute: Callable[[], Awaitable[None]] | None = None,
     ) -> Any:
+        async def execute():
+            if before_execute is not None:
+                await before_execute()
+                if context.cancelled:
+                    raise asyncio.CancelledError()
+            return await driver.execute(context, dict(arguments))
+
         return await CapabilityRuntime._await_invocation_operation(
             context,
-            lambda: driver.execute(context, dict(arguments)),
+            execute,
             task_name=f"capability:{capability_id}:{context.invocation_id}",
         )
 
