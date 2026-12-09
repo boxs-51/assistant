@@ -28,6 +28,8 @@ class GatewayRealtimeClient:
     No other caller is allowed to consume inbound frames directly.
     """
 
+    supports_post_approval_authority = True
+
     def __init__(
         self,
         base_url: str,
@@ -80,6 +82,7 @@ class GatewayRealtimeClient:
 
         self._inbound_condition = threading.Condition()
         self._inbound: Deque[Dict[str, Any]] = deque()
+        self._authority_replies: dict[str, dict[str, Any] | None] = {}
 
         self._disconnect_error: Optional[BaseException] = None
 
@@ -162,6 +165,7 @@ class GatewayRealtimeClient:
                     "client_id": self.client_id,
                     "connection_id": self.connection_id,
                     "session_id": self.session_id,
+                    "capability_authority_v1": self.supports_post_approval_authority,
                 },
             )
 
@@ -414,6 +418,65 @@ class GatewayRealtimeClient:
     # Incoming message handling
     # ------------------------------------------------------------------
 
+    def confirm_dispatch_authority(self, invocation: dict[str, Any], cancellation_event: threading.Event) -> bool:
+        payload = invocation.get("payload") or {}
+        dispatch_id = payload.get("dispatch_id")
+        fingerprint = payload.get("request_fingerprint")
+        if (
+            not self.supports_post_approval_authority
+            or not isinstance(dispatch_id, str)
+            or dispatch_id != invocation.get("message_id")
+            or not isinstance(fingerprint, str)
+            or invocation.get("connection_id") != self.connection_id
+            or cancellation_event.is_set()
+        ):
+            return False
+
+        deadline = time.monotonic() + self.timeout
+        with self._inbound_condition:
+            if dispatch_id in self._authority_replies:
+                return False
+            self._authority_replies[dispatch_id] = None
+
+        try:
+            self.send(
+                "capability.authority.check",
+                {"dispatch_id": dispatch_id, "request_fingerprint": fingerprint},
+                invocation["invocation_id"], execution_id=invocation.get("execution_id"),
+            )
+            with self._inbound_condition:
+                while self.is_connected and not cancellation_event.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    reply = self._authority_replies[dispatch_id]
+                    if reply is None:
+                        self._inbound_condition.wait(timeout=min(remaining, 0.1))
+                        continue
+                    return (
+                        all(reply.get(key) == invocation.get(key) for key in (
+                            "invocation_id", "session_id", "connection_id", "execution_id",
+                        ))
+                        and reply["payload"].get("request_fingerprint") == fingerprint
+                        and reply["payload"].get("allowed") is True
+                    )
+                return False
+        finally:
+            with self._inbound_condition:
+                self._authority_replies.pop(dispatch_id, None)
+
+    def _record_dispatch_authority(self, message: dict[str, Any]) -> None:
+        payload = message.get("payload")
+        if not isinstance(payload, dict):
+            return
+        dispatch_id = payload.get("dispatch_id")
+        if not isinstance(dispatch_id, str):
+            return
+        with self._inbound_condition:
+            if dispatch_id in self._authority_replies and self._authority_replies[dispatch_id] is None:
+                self._authority_replies[dispatch_id] = message
+                self._inbound_condition.notify_all()
+
     def _receiver_loop(self) -> None:
         error: Optional[BaseException] = None
 
@@ -441,7 +504,9 @@ class GatewayRealtimeClient:
                 # entries. Capability invoke/cancel/reconcile and
                 # execution.waiting are callback-owned unsolicited frames;
                 # retaining them here would leak one deque item per event.
-                if self._is_waiter_message(message):
+                if message.get("type") == "capability.authority.decision":
+                    self._record_dispatch_authority(message)
+                elif self._is_waiter_message(message):
                     self._push_inbound(message)
 
                 if self._on_message is not None:

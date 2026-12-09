@@ -355,8 +355,9 @@ async def _close_generation(
         generation.dispatcher.shutdown()
 
 
-def _server_runtime(catalog, connection_runtime):
-    store = InMemoryCapabilityInvocationStore()
+def _server_runtime(catalog, connection_runtime, *, store=None):
+    if store is None:
+        store = InMemoryCapabilityInvocationStore()
     lifecycle = CapabilityInvocationLifecycle(store)
     runtime = CapabilityRuntime(
         authorization=AuthorizationService(),
@@ -592,6 +593,82 @@ def test_initial_dispatch_guard_preserves_client_connection_and_prevents_send(tm
             assert [item.get("invocation_id") for item in received if item.get("type") == "capability.invoke"] == [
                 "r6e-guard-allowed"
             ]
+        finally:
+            await _close_generation(generation, shutdown_dispatcher=True)
+            await _stop_uvicorn(server, server_task)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("decision", ["approve", "revoke", "deny", "legacy"])
+def test_remote_tool_rechecks_current_authority_after_local_approval(tmp_path, decision):
+    class LegacyRealtime(GatewayRealtimeClient):
+        supports_post_approval_authority = False
+
+    async def scenario():
+        app, catalog, connections = _build_gateway_app()
+        server, server_task, port = await _start_uvicorn(app)
+        generation = None
+        received = []
+        events = []
+        grant_current = True
+
+        def read(value, **kwargs):
+            events.append("driver")
+            return value
+
+        def approve(_request):
+            nonlocal grant_current
+            events.append("hitl")
+            grant_current = decision != "revoke"
+            return decision != "deny"
+
+        async def require_current(invocation):
+            assert invocation.invocation_id == "r6e-post-approval"
+            events.append("check")
+            if not grant_current:
+                raise PermissionError("fixture grant withdrawn during approval")
+
+        try:
+            registry = _client_registry(read, idempotency=CapabilityIdempotency.IDEMPOTENT)
+            registry.tools[CAPABILITY_ID]["metadata"]["base_risk"] = "HIGH"
+            generation = await _connect_client(
+                port=port, registry=registry, ledger=ClientInvocationLedger(tmp_path / "guarded.sqlite3"),
+                connection_id="r6e-post-approval-k1", message_observer=received.append,
+                realtime_cls=LegacyRealtime if decision == "legacy" else GatewayRealtimeClient,
+            )
+            generation.dispatcher.local_executor.hitl.set_approval_callback(approve)
+            runtime, store = _server_runtime(catalog, connections)
+            operation = runtime.execute_capability(
+                CAPABILITY_ID, {"value": "synthetic"}, _identity(), execution_id="fixture-execution",
+                invocation_id="r6e-post-approval", session_id=SESSION_ID,
+                connection_id=generation.connection_id, timeout_seconds=5,
+                initial_dispatch_guard=require_current, require_post_approval_authority=True,
+            )
+            if decision == "approve":
+                assert (await operation).success
+                assert events == ["check", "hitl", "check", "driver"]
+            else:
+                with pytest.raises(CapabilityError) as stopped:
+                    await operation
+                assert stopped.value.code == (
+                    "HITL_DENIED" if decision == "deny" else "CAPABILITY_DISPATCH_AUTHORITY_LOST"
+                )
+                failed = await store.get("r6e-post-approval")
+                assert failed.state is CapabilityInvocationState.FAILED
+                if decision == "deny":
+                    assert events == ["check", "hitl"]
+                else:
+                    assert failed.remote_outcome_state is RemoteOutcomeState.NOT_DISPATCHED
+                    assert events == (["check", "hitl", "check"] if decision == "revoke" else [])
+            assert any(item["type"] == "capability.invoke" for item in received) is (decision != "legacy")
+            if decision in {"approve", "revoke"}:
+                await _wait_until_async(lambda: any(item["type"] == "capability.authority.decision" for item in received))
+                reply, = (item for item in received if item["type"] == "capability.authority.decision")
+                assert reply["payload"]["allowed"] is (decision == "approve")
+            else:
+                assert all(item["type"] != "capability.authority.decision" for item in received)
+            assert await connections.realtime.multiplexer.pending_count() == 0
         finally:
             await _close_generation(generation, shutdown_dispatcher=True)
             await _stop_uvicorn(server, server_task)

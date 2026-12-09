@@ -247,6 +247,7 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                 ):
                     raise PermissionError("Tool grant changed before dispatch.")
             dispatch_options["initial_dispatch_guard"] = check_dispatch
+            dispatch_options["require_post_approval_authority"] = True
 
         try:
             result = await self._capability_runtime.execute_capability(

@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from .....infrastructure.event_bus.ws_manager import WebSocketConnectionManager
 from .....runtimes.capability.contracts.registration import ClientCapabilityRegistration
-from .....runtimes.connection.protocol import RealtimeEnvelope
+from .....runtimes.connection.protocol import CAPABILITY_AUTHORITY_V1, RealtimeEnvelope
 from .....runtimes.agent.contracts.resume import (
     ResumeClaimConsumeSpec,
     ResumeClaimIntent,
@@ -55,6 +55,7 @@ async def _ensure_connection(websocket, identity, connection_runtime, envelope):
         metadata={
             "client_id": envelope.payload.get("client_id", ""),
             "transport": "websocket",
+            CAPABILITY_AUTHORITY_V1: envelope.payload.get(CAPABILITY_AUTHORITY_V1) is True,
         },
         connection_id=connection_id,
     )

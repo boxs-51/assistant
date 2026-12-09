@@ -77,16 +77,19 @@ class ConnectionMultiplexer:
         invocation_id: str,
         error: BaseException,
         connection_id: Optional[str] = None,
+        *,
+        expected_future: asyncio.Future[Any] | None = None,
     ) -> bool:
         async with self._lock:
             pending = self._pending.get(invocation_id)
-            if pending is not None and (
-                connection_id is not None
-                and pending.connection_id != connection_id
+            if (
+                pending is None
+                or (connection_id is not None and pending.connection_id != connection_id)
+                or (expected_future is not None and pending.future is not expected_future)
             ):
                 return False
-            pending = self._pending.pop(invocation_id, None)
-        if pending is None or pending.future.done():
+            del self._pending[invocation_id]
+        if pending.future.done():
             return False
         pending.future.set_exception(error)
         return True

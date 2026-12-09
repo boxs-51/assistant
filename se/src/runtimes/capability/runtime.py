@@ -71,6 +71,7 @@ from ...runtimes.connection.registry import (
 from ...runtimes.connection.realtime import (
     RealtimeMultiplexer,
     RemoteCapabilityError,
+    RemoteDispatchAuthorityUnavailable,
 )
 from ...runtimes.connection.multiplexer import RemoteConnectionLost
 from ...domain.schemas.identity import Identity
@@ -1442,7 +1443,10 @@ class CapabilityRuntime(BaseRuntime):
         cancellation_event: asyncio.Event | None = None,
         metadata: Optional[Dict[str, Any]] = None,
         initial_dispatch_guard: InitialDispatchGuard | None = None,
+        require_post_approval_authority: bool = False,
     ) -> CapabilityResult:
+        if require_post_approval_authority and initial_dispatch_guard is None:
+            raise ValueError("The final Tool authority check requires an execution guard.")
         started = time.perf_counter()
         if caller_agent_execution_id is not None:
             if execution_id is None:
@@ -1834,6 +1838,7 @@ class CapabilityRuntime(BaseRuntime):
                 timeout_seconds=timeout_seconds,
                 chat_turn_id=turn_id if turn_id == invocation.turn_id else None,
                 initial_dispatch_guard=initial_dispatch_guard,
+                require_post_approval_authority=require_post_approval_authority,
             )
 
         existing = await self.invocation_lifecycle.store.get(
@@ -1995,6 +2000,7 @@ class CapabilityRuntime(BaseRuntime):
                 timeout_seconds=timeout_seconds,
                 chat_turn_id=turn_id if turn_id == invocation.turn_id else None,
                 initial_dispatch_guard=initial_dispatch_guard,
+                require_post_approval_authority=require_post_approval_authority,
             )
         except BaseException:
             persisted = await self.invocation_lifecycle.store.get(
@@ -2059,6 +2065,7 @@ class CapabilityRuntime(BaseRuntime):
         continuation_mode: ExistingInvocationContinuationMode | None = None,
         chat_turn_id: str | None = None,
         initial_dispatch_guard: InitialDispatchGuard | None = None,
+        require_post_approval_authority: bool = False,
     ) -> CapabilityResult:
         logger.info(
             "Executing capability",
@@ -2077,6 +2084,21 @@ class CapabilityRuntime(BaseRuntime):
             )
             if fingerprint != current.request_fingerprint or not self.authorization.is_allowed(identity, driver):
                 raise PermissionError("Tool target, arguments or authorization changed before dispatch.")
+            if require_post_approval_authority and isinstance(driver, RemoteClientDriver) and self.catalog is not None:
+                active = self.routing_policy.select(
+                    self.catalog, capability_id, preferred_implementation_id=selected_implementation_id,
+                    context=CapabilityRequestContext(
+                        owner_id=identity.user_id, connection_id=driver.connection_id,
+                        scopes=frozenset(identity.scopes), target=context.target,
+                    ),
+                    excluded_implementation_ids=frozenset(excluded_implementation_ids),
+                )
+                if (active.implementation_id != selected_implementation_id
+                        or active.connection_id != driver.connection_id
+                        or self.catalog.get_definition(capability_id).version != driver.definition.version):
+                    raise PermissionError("The registered Tool target changed before dispatch.")
+            if context.cancelled or context.remaining_seconds == 0:
+                raise PermissionError("Tool authority expired or was cancelled before dispatch.")
 
         async def try_remote_retry(
             retry_error: dict[str, Any],
@@ -2206,6 +2228,7 @@ class CapabilityRuntime(BaseRuntime):
                     if isinstance(driver, RemoteClientDriver):
                         self._bind_remote_dispatch_started(
                             driver, invocation, initial_dispatch_guard=check_current_dispatch,
+                            require_post_approval_authority=require_post_approval_authority,
                         )
                     else:
                         driver_options["before_execute"] = lambda: self._check_initial_dispatch(
@@ -2497,7 +2520,11 @@ class CapabilityRuntime(BaseRuntime):
                     remote_outcome_state=previous_remote_outcome,
                 )
                 raise
-            except CapabilityInitialDispatchGuardError as exc:
+            except (RemoteDispatchAuthorityUnavailable, CapabilityInitialDispatchGuardError) as failure:
+                exc = (
+                    failure if isinstance(failure, CapabilityInitialDispatchGuardError)
+                    else self._dispatch_authority_error(invocation)
+                )
                 error = exc.model_dump()
                 await self.invocation_lifecycle.finish_attempt(
                     attempt, CapabilityInvocationState.FAILED, error=error,
@@ -2512,7 +2539,9 @@ class CapabilityRuntime(BaseRuntime):
                     attempt_id=attempt.attempt_id, error=error,
                     remote_outcome_state=previous_remote_outcome,
                 )
-                raise
+                if exc is failure:
+                    raise
+                raise exc from failure
             except CapabilityError as exc:
                 error = exc.model_dump()
                 await self.invocation_lifecycle.finish_attempt(
@@ -2614,6 +2643,7 @@ class CapabilityRuntime(BaseRuntime):
         *,
         continuation_dispatch_guard: ContinuationDispatchGuard | None = None,
         initial_dispatch_guard: InitialDispatchGuard | None = None,
+        require_post_approval_authority: bool = False,
         selected_implementation_id: str | None = None,
         target_connection_id: str | None = None,
         origin_connection_id: str | None = None,
@@ -2647,9 +2677,16 @@ class CapabilityRuntime(BaseRuntime):
                     invocation, initial_dispatch_guard, transport_envelope=_envelope,
                 )
 
+        async def check_after_approval(envelope) -> None:
+            assert initial_dispatch_guard is not None
+            await self._check_initial_dispatch(
+                invocation, initial_dispatch_guard, transport_envelope=envelope,
+            )
+
         driver.set_dispatch_started_handler(
             mark_started,
             at_transport_boundary=continuation_dispatch_guard is not None or initial_dispatch_guard is not None,
+            after_approval=check_after_approval if require_post_approval_authority else None,
         )
 
     @staticmethod
@@ -2665,15 +2702,19 @@ class CapabilityRuntime(BaseRuntime):
                 raise PermissionError("Tool frame differs from the recorded invocation.")
             await guard(invocation)
         except Exception as exc:
-            raise CapabilityInitialDispatchGuardError(
-                code=CAPABILITY_DISPATCH_AUTHORITY_LOST,
-                message="Capability dispatch requires current execution authority.",
-                category="AUTHORIZATION",
-                retryable=False,
-                safe_for_client=True,
-                capability_id=invocation.capability_id,
-                invocation_id=invocation.invocation_id,
-            ) from exc
+            raise CapabilityRuntime._dispatch_authority_error(invocation) from exc
+
+    @staticmethod
+    def _dispatch_authority_error(invocation: CapabilityInvocation) -> CapabilityInitialDispatchGuardError:
+        return CapabilityInitialDispatchGuardError(
+            code=CAPABILITY_DISPATCH_AUTHORITY_LOST,
+            message="Capability dispatch requires current execution authority.",
+            category="AUTHORIZATION",
+            retryable=False,
+            safe_for_client=True,
+            capability_id=invocation.capability_id,
+            invocation_id=invocation.invocation_id,
+        )
 
     def _resolve_execution_driver(
         self,

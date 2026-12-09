@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from se.src.runtimes.connection.protocol import RealtimeEnvelope
+from se.src.runtimes.connection.protocol import CAPABILITY_AUTHORITY_V1, RealtimeEnvelope
 from se.src.runtimes.connection.registry import ConnectionRegistry
 from se.src.runtimes.connection.realtime import (
     RealtimeMultiplexer,
@@ -20,7 +20,7 @@ class FakeSocket:
         self.messages.append(payload)
 
 
-def make_active_connection() -> tuple[ConnectionRegistry, FakeSocket]:
+def make_active_connection(*, post_approval=False) -> tuple[ConnectionRegistry, FakeSocket]:
     registry = ConnectionRegistry()
     socket = FakeSocket()
     registry.register(
@@ -28,9 +28,64 @@ def make_active_connection() -> tuple[ConnectionRegistry, FakeSocket]:
         "user-1",
         socket,
         connection_id="conn-1",
+        metadata={CAPABILITY_AUTHORITY_V1: True} if post_approval else None,
     )
     registry.activate("conn-1")
     return registry, socket
+
+
+@pytest.mark.parametrize("cancel_before_decision", [False, True])
+def test_dispatch_authority_is_bound_to_one_pending_invocation(cancel_before_decision):
+    async def scenario():
+        registry, socket = make_active_connection(post_approval=True)
+        realtime = RealtimeMultiplexer(registry)
+        invocation = RealtimeEnvelope(
+            type="capability.invoke", message_id="fixture-dispatch",
+            connection_id="conn-1", invocation_id="inv-1", execution_id="exec-1",
+            payload={"request_fingerprint": "fixture-fingerprint"},
+        )
+        arrived, release = asyncio.Event(), asyncio.Event()
+
+        async def check(original):
+            assert original.payload["request_fingerprint"] == "fixture-fingerprint"
+            arrived.set()
+            await release.wait()
+
+        task = asyncio.create_task(realtime.invoke(invocation, after_approval=check))
+        await asyncio.sleep(0)
+        assert socket.messages[0]["payload"]["dispatch_id"] == "fixture-dispatch"
+        result = RealtimeEnvelope(
+            type="capability.result", message_id="fixture-result",
+            connection_id="conn-1", invocation_id="inv-1", payload={"output": True},
+        )
+        assert not await realtime.handle_inbound("conn-1", result)
+        confirm = RealtimeEnvelope(
+            type="capability.authority.check", message_id="fixture-confirm",
+            connection_id="conn-1", invocation_id="inv-1", execution_id="exec-1",
+            payload={"dispatch_id": "fixture-dispatch", "request_fingerprint": "fixture-fingerprint"},
+        )
+        stale = confirm.model_copy(update={"payload": {**confirm.payload, "dispatch_id": "previous-dispatch"}})
+        assert not await realtime.handle_inbound("conn-1", stale)
+        checking = asyncio.create_task(realtime.handle_inbound("conn-1", confirm))
+        await asyncio.wait_for(arrived.wait(), timeout=1)
+        assert not await realtime.handle_inbound("conn-1", confirm)
+        if cancel_before_decision:
+            assert await realtime.cancel("conn-1", "inv-1")
+            release.set()
+            assert not await checking
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert [entry["type"] for entry in socket.messages] == ["capability.invoke", "capability.cancel"]
+        else:
+            release.set()
+            assert await checking
+            assert socket.messages[-1]["payload"] == {**confirm.payload, "allowed": True}
+            assert await realtime.handle_inbound("conn-1", result)
+            assert await task is True
+        assert not await realtime.handle_inbound("conn-1", confirm)
+        assert await realtime.multiplexer.pending_count() == 0
+
+    asyncio.run(scenario())
 
 
 def test_invoke_correlates_result_and_is_idempotent() -> None:

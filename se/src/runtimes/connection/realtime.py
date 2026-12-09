@@ -7,11 +7,12 @@ remote capability invocation. AgentRuntime is intentionally absent here.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from inspect import isawaitable
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from .multiplexer import ConnectionMultiplexer, RemoteConnectionLost
-from .protocol import RealtimeEnvelope
+from .protocol import CAPABILITY_AUTHORITY_V1, RealtimeEnvelope
 from .registry import ConnectionRegistry, ConnectionStateError
 
 
@@ -33,6 +34,22 @@ class RemoteCapabilityError(RuntimeError):
 
 
 ProgressHandler = Callable[[RealtimeEnvelope], Awaitable[None] | None]
+DispatchAuthorityCheck = Callable[[RealtimeEnvelope], Awaitable[None]]
+
+
+class RemoteDispatchAuthorityUnavailable(RuntimeError):
+    """The selected connection cannot perform the required authority check."""
+
+
+@dataclass
+class _PendingDispatchAuthority:
+    request: RealtimeEnvelope
+    socket: Any
+    terminal: asyncio.Future[Any]
+    check: DispatchAuthorityCheck
+    deadline: float
+    checked: bool = False
+    allowed: bool = False
 
 
 class RealtimeMultiplexer:
@@ -66,6 +83,7 @@ class RealtimeMultiplexer:
         )
         self.default_timeout = float(default_timeout)
         self.progress_handler = progress_handler
+        self._dispatch_authority: dict[str, _PendingDispatchAuthority] = {}
 
     @staticmethod
     def _reconciliation_correlation_id(
@@ -147,6 +165,7 @@ class RealtimeMultiplexer:
         *,
         timeout: Optional[float] = None,
         before_send: Callable[[RealtimeEnvelope], Awaitable[None] | None] | None = None,
+        after_approval: DispatchAuthorityCheck | None = None,
     ) -> Any:
         if envelope.type != "capability.invoke":
             raise ValueError("RealtimeMultiplexer.invoke requires capability.invoke")
@@ -162,6 +181,12 @@ class RealtimeMultiplexer:
             raise TimeoutError("Realtime invocation timeout must be > 0")
 
         socket = self.registry.require_active_socket(envelope.connection_id)
+        if after_approval is not None:
+            if self.registry.get(envelope.connection_id).metadata.get(CAPABILITY_AUTHORITY_V1) is not True:
+                raise RemoteDispatchAuthorityUnavailable("The Client must support the final Tool authority check.")
+            envelope = envelope.model_copy(update={"payload": {
+                **envelope.payload, "dispatch_id": envelope.message_id,
+            }})
         future = await self.multiplexer.register(
             envelope.invocation_id,
             envelope.connection_id,
@@ -181,55 +206,90 @@ class RealtimeMultiplexer:
                 await self._abandon_pending(envelope.invocation_id, envelope.connection_id, future)
                 raise
 
+        authority = None
+        if after_approval is not None:
+            authority = _PendingDispatchAuthority(
+                envelope, socket, future, after_approval,
+                deadline=asyncio.get_running_loop().time() + effective_timeout,
+            )
+            self._dispatch_authority[envelope.invocation_id] = authority
         try:
-            await socket.send_json(
-                envelope.model_dump(mode="json")
-            )
-        except asyncio.CancelledError:
-            await self._abandon_pending(
-                envelope.invocation_id,
-                envelope.connection_id,
-                future,
-            )
-            raise
-        except Exception as exc:
-            # Once send_json has been attempted the server cannot prove that
-            # the peer received zero bytes.  Normalize the transport failure
-            # to the R6 "may have executed" boundary.
-            failure = RemoteConnectionLost(
-                envelope.connection_id,
-                envelope.invocation_id,
-            )
-            # Do not reject the Future and then raise the same failure
-            # directly: that leaves an exception-bearing Future with no
-            # remaining awaiter.  The caller owns the direct exception path,
-            # so abandon/cancel the local correlation Future instead.
-            await self._abandon_pending(
-                envelope.invocation_id,
-                envelope.connection_id,
-                future,
-            )
-            raise failure from exc
+            try:
+                await socket.send_json(envelope.model_dump(mode="json"))
+            except asyncio.CancelledError:
+                await self._abandon_pending(envelope.invocation_id, envelope.connection_id, future)
+                raise
+            except Exception as exc:
+                # A failed send leaves the wire outcome uncertain.
+                await self._abandon_pending(envelope.invocation_id, envelope.connection_id, future)
+                raise RemoteConnectionLost(envelope.connection_id, envelope.invocation_id) from exc
 
+            try:
+                return await asyncio.wait_for(asyncio.shield(future), timeout=effective_timeout)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                await self._cancel_remote_and_abandon(envelope.connection_id, envelope.invocation_id, future)
+                raise
+        finally:
+            if authority is not None and self._dispatch_authority.get(envelope.invocation_id) is authority:
+                del self._dispatch_authority[envelope.invocation_id]
+
+    async def _confirm_dispatch_authority(self, envelope: RealtimeEnvelope) -> bool:
+        invocation_id = envelope.invocation_id
+        pending = self._dispatch_authority.get(invocation_id)
+        if pending is None or pending.checked or pending.terminal.done():
+            return False
+        request = pending.request
+        fingerprint = request.payload.get("request_fingerprint")
+        if (
+            envelope.connection_id != request.connection_id
+            or envelope.execution_id != request.execution_id
+            or envelope.payload.get("dispatch_id") != request.message_id
+            or not isinstance(fingerprint, str)
+            or envelope.payload.get("request_fingerprint") != fingerprint
+        ):
+            return False
+        pending.checked = True
+        loop = asyncio.get_running_loop()
+        remaining = pending.deadline - loop.time()
+        if remaining <= 0:
+            return False
+        denial = None
         try:
-            return await asyncio.wait_for(
-                asyncio.shield(future),
-                timeout=effective_timeout,
-            )
+            await asyncio.wait_for(pending.check(request), timeout=remaining)
         except asyncio.TimeoutError:
-            await self._cancel_remote_and_abandon(
-                envelope.connection_id,
-                envelope.invocation_id,
-                future,
+            return False
+        except Exception as exc:
+            denial = exc
+        if (
+            self._dispatch_authority.get(invocation_id) is not pending
+            or pending.terminal.done()
+            or loop.time() >= pending.deadline
+            or not self.registry.is_active(request.connection_id)
+            or self.registry.get_socket(request.connection_id) is not pending.socket
+        ):
+            return False
+
+        result = RealtimeEnvelope(
+            type="capability.authority.decision", message_id=f"authority-{request.message_id}",
+            connection_id=request.connection_id, session_id=request.session_id,
+            execution_id=request.execution_id, invocation_id=invocation_id, trace_id=request.trace_id,
+            payload={"dispatch_id": request.message_id, "request_fingerprint": fingerprint,
+                     "allowed": denial is None},
+        )
+        try:
+            await pending.socket.send_json(result.model_dump(mode="json"))
+        except Exception:
+            await self.multiplexer.reject(
+                invocation_id, RemoteConnectionLost(request.connection_id, invocation_id), request.connection_id,
+                expected_future=pending.terminal,
             )
-            raise
-        except asyncio.CancelledError:
-            await self._cancel_remote_and_abandon(
-                envelope.connection_id,
-                envelope.invocation_id,
-                future,
+            return False
+        pending.allowed = denial is None
+        if denial is not None:
+            await self.multiplexer.reject(
+                invocation_id, denial, request.connection_id, expected_future=pending.terminal,
             )
-            raise
+        return True
 
     async def reconcile(
         self,
@@ -322,7 +382,7 @@ class RealtimeMultiplexer:
         connection_id: str,
         invocation_id: str,
     ) -> bool:
-        cancelled = await self.multiplexer.cancel(invocation_id)
+        cancelled = await self.multiplexer.cancel(invocation_id, connection_id)
         if not cancelled:
             return False
 
@@ -352,6 +412,7 @@ class RealtimeMultiplexer:
             "capability.cancelled",
             "capability.progress",
             "capability.reconciliation",
+            "capability.authority.check",
         }
         if envelope.type in correlated_types and envelope.connection_id != connection_id:
             raise ValueError(
@@ -361,7 +422,13 @@ class RealtimeMultiplexer:
         if envelope.type in correlated_types and not self.registry.is_active(connection_id):
             return False
 
+        if envelope.type == "capability.authority.check":
+            return await self._confirm_dispatch_authority(envelope)
+
         if envelope.type == "capability.result":
+            authority = self._dispatch_authority.get(envelope.invocation_id)
+            if authority is not None and not authority.allowed:
+                return False
             return await self.multiplexer.resolve(
                 envelope.invocation_id or "",
                 envelope.payload.get("output"),

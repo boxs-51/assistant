@@ -4,6 +4,9 @@ from typing import Any, Dict, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+CAPABILITY_AUTHORITY_V1 = "capability_authority_v1"
+
+
 RealtimeMessageType = Literal[
     "connection.register",
     "connection.registered",
@@ -13,6 +16,8 @@ RealtimeMessageType = Literal[
     "capability.registered",
     "capability.unregister",
     "capability.invoke",
+    "capability.authority.check",
+    "capability.authority.decision",
     "capability.progress",
     "capability.result",
     "capability.error",
@@ -56,6 +61,8 @@ class RealtimeEnvelope(BaseModel):
     def validate_correlation_contract(self) -> "RealtimeEnvelope":
         invocation_required = {
             "capability.invoke",
+            "capability.authority.check",
+            "capability.authority.decision",
             "capability.progress",
             "capability.result",
             "capability.error",

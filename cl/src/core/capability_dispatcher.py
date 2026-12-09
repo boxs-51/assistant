@@ -21,6 +21,7 @@ from .local_capability_executor import (
     LocalExecutionCancelled,
     LocalExecutionDenied,
 )
+from .realtime_client import RealtimeConnectionError
 
 
 @dataclass
@@ -396,7 +397,15 @@ class CapabilityDispatcher:
                     principal_id=principal_id,
                     invocation_id=envelope.get("invocation_id"),
                 )
-                require_current_registration()
+            if "dispatch_id" in (envelope.get("payload") or {}):
+                realtime = self.realtime
+                try:
+                    allowed = realtime.confirm_dispatch_authority(envelope, cancellation_event)
+                except RealtimeConnectionError as exc:
+                    raise LocalExecutionAuthorityLost("Tool authority could not be verified with the Server.") from exc
+                if not allowed:
+                    raise LocalExecutionAuthorityLost("The Server denied current Tool authority.")
+            require_current_registration()
 
         return self.local_executor.execute(
             capability_id,

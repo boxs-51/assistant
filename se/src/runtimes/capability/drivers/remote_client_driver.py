@@ -5,7 +5,7 @@ import uuid
 from typing import Any, Awaitable, Callable, Mapping
 
 from ...connection.protocol import RealtimeEnvelope
-from ...connection.realtime import RealtimeMultiplexer
+from ...connection.realtime import DispatchAuthorityCheck, RealtimeMultiplexer
 from ..contracts.context import CapabilityExecutionContext
 from ..contracts.definition import CapabilityDefinition
 from ..fingerprint import capability_request_fingerprint
@@ -32,6 +32,7 @@ class RemoteClientDriver(BaseCapabilityDriver):
         self._connection_id = connection_id
         self._dispatch_started_handler = dispatch_started_handler
         self._before_send_handler: Callable[[RealtimeEnvelope], Awaitable[None] | None] | None = None
+        self._after_approval_handler: DispatchAuthorityCheck | None = None
 
     @property
     def connection_id(self) -> str:
@@ -42,9 +43,11 @@ class RemoteClientDriver(BaseCapabilityDriver):
         handler: Callable[[RealtimeEnvelope], Awaitable[None] | None] | None,
         *,
         at_transport_boundary: bool = False,
+        after_approval: DispatchAuthorityCheck | None = None,
     ) -> None:
         self._dispatch_started_handler = None if at_transport_boundary else handler
         self._before_send_handler = handler if at_transport_boundary else None
+        self._after_approval_handler = after_approval
 
     async def execute(
         self,
@@ -96,6 +99,8 @@ class RemoteClientDriver(BaseCapabilityDriver):
             kwargs: dict[str, Any] = {"timeout": timeout}
             if self._before_send_handler is not None:
                 kwargs["before_send"] = self._before_send_handler
+            if self._after_approval_handler is not None:
+                kwargs["after_approval"] = self._after_approval_handler
             return await self._realtime.invoke(envelope, **kwargs)
         except asyncio.CancelledError:
             await self._realtime.cancel(
