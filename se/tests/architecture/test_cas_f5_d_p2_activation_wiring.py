@@ -463,6 +463,8 @@ async def test_p2_direct_composes_workflow_runtime_adapter_handler_projection(st
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_p2_agent_composes_real_agent_inference_adapter_handler_projection(stream):
+    from se.tests.transport.test_ps_p1_multimodal_persistence_red import event, harness, readback
+
     provider_runtime, hydration, executor = _composition_runtime()
     adapter = ProviderInferenceAdapter(
         provider_runtime,
@@ -484,7 +486,6 @@ async def test_p2_agent_composes_real_agent_inference_adapter_handler_projection
     agents.register(agent)
 
     runtime = WorkflowRuntime()
-    runtime.event_bus = _RecordingBus()
     runtime.container = SimpleNamespace(
         provider_runtime=provider_runtime,
         direct_chat_runtime=None,
@@ -497,24 +498,41 @@ async def test_p2_agent_composes_real_agent_inference_adapter_handler_projection
     canonical = _asset_message()
     original = deepcopy(canonical)
 
-    await runtime._handle_context_built(
-        BaseEvent(
-            event_name="context.event.built",
-            session_id="session-agent-p2",
-            turn_id="turn-agent-p2",
-            payload={
-                "identity": _identity(),
-                "request_body": {
-                    "_chat_execution_mode": "AGENT",
-                    "agent_id": "agent-p2",
-                    "model": "logical-model",
-                    "messages": canonical,
-                    "metadata": {},
-                    "config": {"stream": stream},
-                },
-            },
-        )
+    engine, factory, bus = await harness()
+    runtime.event_bus = bus
+    publish_original = bus.publish
+    public_events = []
+
+    ingress = event(
+        "context.event.built",
+        identity=_identity(),
+        request_body={
+            "_chat_execution_mode": "AGENT",
+            "agent_id": "agent-p2",
+            "model": "logical-model",
+            "messages": canonical,
+            "metadata": {},
+            "config": {"stream": stream},
+        },
     )
+
+    async def publish_with_readback(item):
+        if item.event_name == "chat.command.persist_legacy_agent_final":
+            bus.events.append(item)
+            await bus.session._on_stream_completed(item)
+            return
+        if item.event_name in {
+            "provider.chat.responded", "provider.stream.chunk_emitted", "provider.stream.completed",
+        }:
+            rows, _ = await readback(factory)
+            public_events.append((item, rows))
+        await publish_original(item)
+
+    bus.publish = publish_with_readback
+    try:
+        await runtime._handle_context_built(ingress)
+    finally:
+        await engine.dispose()
 
     _assert_transient_projection(
         executor,
@@ -522,12 +540,16 @@ async def test_p2_agent_composes_real_agent_inference_adapter_handler_projection
         hydration=hydration,
     )
     assert canonical == original
-    event_names = [item.event_name for item in runtime.event_bus.published]
-    assert event_names == (
+    assert [item.event_name for item, _ in public_events] == (
         ["provider.stream.chunk_emitted", "provider.stream.completed"]
         if stream
         else ["provider.chat.responded"]
     )
+    for item, rows in public_events:
+        assert rows == [{"type": "text", "data": "done"}]
+        assert item.payload["_server_committed_projection"] is True
+        assert (item.session_id, item.turn_id) == (ingress.session_id, ingress.turn_id)
+    assert bus.events[-1].event_name == "chat.output.committed"
 
 
 @pytest.mark.asyncio
@@ -557,4 +579,7 @@ async def test_p2_actual_legacy_provider_event_stays_closed_with_installed_hook(
         "provider.failed"
     ]
     failure = provider_runtime.event_bus.published[0]
-    assert "trusted owner" in failure.payload["error"].lower()
+    expected = {"error": "Provider operation failed.", "status_code": 500}
+    if stream:
+        expected["_server_stream_aborted"] = True
+    assert failure.payload == expected

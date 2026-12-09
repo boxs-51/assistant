@@ -409,7 +409,11 @@ class ScriptedToolPort:
     async def execute_many(self, context, requests, *, max_parallel):
         self.calls += 1
         await asyncio.sleep(0.05)
-        return list(reversed(self.results))
+        invocation_by_call = {request.tool_call_id: request.invocation_id for request in requests}
+        return [
+            result.model_copy(update={"invocation_id": invocation_by_call[result.tool_call_id]})
+            for result in reversed(self.results)
+        ]
 
 
 @pytest.mark.asyncio
@@ -683,25 +687,18 @@ async def test_agent_runtime_orders_tool_results_by_tool_call_id():
     class ReorderingToolPort:
         async def execute_many(self, context, requests, *, max_parallel):
             from se.src.runtimes.agent.contracts import ToolExecutionResult
+            outputs = {"call-a": 3, "call-b": 7}
             return [
                 ToolExecutionResult(
-                    execution_id=context.execution_id,
-                    iteration=1,
-                    invocation_id="inv-b",
-                    tool_call_id="call-b",
-                    capability_id="calculator.add",
+                    execution_id=request.execution_id,
+                    iteration=request.iteration,
+                    invocation_id=request.invocation_id,
+                    tool_call_id=request.tool_call_id,
+                    capability_id=request.capability_id,
                     success=True,
-                    output=7,
-                ),
-                ToolExecutionResult(
-                    execution_id=context.execution_id,
-                    iteration=1,
-                    invocation_id="inv-a",
-                    tool_call_id="call-a",
-                    capability_id="calculator.add",
-                    success=True,
-                    output=3,
-                ),
+                    output=outputs[request.tool_call_id],
+                )
+                for request in reversed(requests)
             ]
 
     runtime = AgentRuntime(
