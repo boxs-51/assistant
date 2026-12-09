@@ -2909,7 +2909,7 @@ class DurableAgentStore:
         takeover_now_utc: datetime,
         observed_revision: int | None = None,
     ):
-        """Publish one non-task stale RUNNING execution as WAITING(RECOVERY)."""
+        """Publish one legacy taskless stale execution as WAITING(RECOVERY)."""
 
         if (
             not isinstance(takeover_now_utc, datetime)
@@ -2960,6 +2960,7 @@ class DurableAgentStore:
                 raise ExecutionConflictError(
                     "Task-scoped R12-E recovery requires TaskBudgetService."
                 )
+            self._reject_unfenced_fresh_row(execution)
 
             current_state = str(execution.state)
             current_revision = int(execution.revision)

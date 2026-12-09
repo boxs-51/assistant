@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
@@ -178,7 +179,7 @@ async def _seed_execution(
         await uow.commit()
 
 
-def _control_plane(store, budget, *, max_rows: int = 1000):
+def _control_plane(store, budget, *, max_rows: int = 1000, clock=None):
     scanner = StaleLeaseScanCoordinator(
         store,
         policy=StaleLeaseScanPolicy(
@@ -187,6 +188,7 @@ def _control_plane(store, budget, *, max_rows: int = 1000):
             max_rows=max_rows,
             max_duration_seconds=5.0,
         ),
+        clock=clock,
     )
     return H1ARecoveryControlPlane(
         scanner,
@@ -220,6 +222,55 @@ async def test_h1a_non_task_expired_running_evacuates_to_waiting(tmp_path):
         assert loaded.owner_instance_id is None
         assert loaded.lease_expires_at is None
         assert loaded.lease_generation == 4
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_h1a_expired_fresh_taskless_chat_finishes_without_replay(tmp_path):
+    engine, _, store, budget = await _setup(
+        tmp_path, "h1a_fresh_taskless.sqlite"
+    )
+    execution = {
+        "id": "exec-h1a-fresh-chat",
+        "session_id": "session-h1a-fresh-chat",
+        "agent_id": "agent-h1a",
+        "correlation_id": "corr-h1a-fresh-chat",
+        "request": {"prompt": "Synthetic chat"},
+    }
+    try:
+        stale = await store.create_leased_taskless_execution(
+            execution, owner_instance_id="stopped-worker", lease_seconds=60,
+        )
+        live = await store.create_leased_taskless_execution(
+            {**execution, "id": "exec-h1a-live-chat"},
+            owner_instance_id="live-worker", lease_seconds=3600,
+        )
+        cutoff = stale.lease_expires_at.replace(tzinfo=timezone.utc) + timedelta(seconds=1)
+        clock = SimpleNamespace(now_utc=lambda: cutoff, monotonic=monotonic)
+        recovery = _control_plane(store, budget, clock=clock)
+        report = await recovery.sweep_once()
+        loaded = await store.load_execution(stale.id)
+
+        assert (report.failed, report.waiting, report.deferred) == (1, 0, 0)
+        assert loaded.state == "FAILED"
+        assert loaded.error == (
+            "R12_STALE_RECOVERY_UNRECOVERABLE:FRESH_TASKLESS_LEASE_EXPIRED"
+        )
+        assert loaded.revision == stale.revision + 1
+        assert loaded.lease_generation == stale.lease_generation + 1
+        assert loaded.owner_instance_id is None
+        assert loaded.lease_expires_at is None
+        assert loaded.current_checkpoint_id is None
+        assert loaded.context_state["_uar_fresh_lease"] == stale.context_state[
+            "_uar_fresh_lease"
+        ]
+        receipt = loaded.context_state["r12_h1a_terminal_receipt_v1"]
+        assert receipt["source_revision"] == stale.revision
+        assert receipt["observed_owner_instance_id"] == stale.owner_instance_id
+        assert (await recovery.sweep_once()).observed == 0
+        assert (await store.load_execution(stale.id)).revision == loaded.revision
+        assert (await store.load_execution(live.id)).state == "RUNNING"
     finally:
         await engine.dispose()
 

@@ -2095,7 +2095,7 @@ class AgentRepository(BaseRepository):
             }
         )
         row = await self.lock_execution_mutation(execution_id)
-        if row is None or self._marked_task_lease(row):
+        if row is None or self._fresh_marker(row.context_state):
             return None
         result = await self.session.execute(
             update(AgentExecutionRecord)

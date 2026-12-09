@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Final
@@ -245,6 +246,19 @@ class H1ARecoveryControlPlane:
             return "NOOP", None
 
         task_id = getattr(current, "task_id", None)
+        context_state = getattr(current, "context_state", None)
+        if (
+            task_id is None
+            and isinstance(context_state, Mapping)
+            and "_uar_fresh_lease" in context_state
+        ):
+            # A fresh taskless chat has no legacy R12 reactivation authority.
+            return await self._terminalize(
+                observation,
+                task_id=None,
+                takeover_now_utc=takeover_now_utc,
+                reason_code="FRESH_TASKLESS_LEASE_EXPIRED",
+            )
         try:
             if task_id is None:
                 await self._store.commit_recovery_waiting_checkpoint(
