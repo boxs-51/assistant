@@ -910,23 +910,18 @@ def test_r12_f1_active_batch_inference_id_depends_on_canonical_runtime_order():
 
     assign = 'record.inference_request_id = request_id'
     batch = 'record.tool_call_ids = [item.tool_call_id for item in tool_requests]'
+    persist_iteration = "await self._persist_iteration(record, **lease_kwargs)"
 
     # One logical request id is assigned once for the AgentIteration.
     assert source.count(assign) == 1
     assign_index = source.index(assign)
-    persist_request_index = source.index(
-        "await self._persist_iteration(record)",
-        assign_index,
-    )
+    persist_request_index = source.index(persist_iteration, assign_index)
     provider_index = source.index(
         "response = await self._inference.complete(",
         persist_request_index,
     )
     batch_index = source.index(batch, provider_index)
-    persist_batch_index = source.index(
-        "await self._persist_iteration(record)",
-        batch_index,
-    )
+    persist_batch_index = source.index(persist_iteration, batch_index)
 
     assert assign_index < persist_request_index < provider_index
     assert provider_index < batch_index < persist_batch_index

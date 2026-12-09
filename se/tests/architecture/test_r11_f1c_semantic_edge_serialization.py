@@ -66,7 +66,7 @@ def test_r11_f1c_fresh_tool_call_rejects_existing_invocation_before_insert():
     assert "lock_invocation_gc_serialization_fence" in source
     assert "Fresh AgentToolCall invocation_id is already bound" in source
     assert source.index("lock_invocation_gc_serialization_fence") < source.index(
-        "uow.agents.save_tool_call(values)"
+        "uow.agents.save_tool_call(values,"
     )
 
 

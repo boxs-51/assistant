@@ -13,6 +13,9 @@ TOOL_RESULT_MODEL = Path(
     "se/src/infrastructure/storage/models/sql/agent/tool_result.py"
 )
 AGENT_PERSISTENCE = Path("se/src/runtimes/agent/persistence.py")
+INVOCATION_REPOSITORY = Path(
+    "se/src/infrastructure/storage/repositories/capability_invocations.py"
+)
 RESUME_PLANNING = Path("se/src/runtimes/agent/resume_planning.py")
 MEMORY_PROMOTION = Path("se/src/context/memory_promotion.py")
 
@@ -124,15 +127,21 @@ def test_agent_result_persists_retryable_independently_without_success_coupling(
 
 def test_r7_success_projection_sets_retryable_false_in_persistence_and_resume() -> None:
     persistence = _read(AGENT_PERSISTENCE)
+    repository = _read(INVOCATION_REPOSITORY)
     resume = _read(RESUME_PLANNING)
+    projection = repository.split("def terminal_tool_projection(", 1)[1].split(
+        "def pending_invocation_snapshot(", 1
+    )[0]
 
-    for source in (persistence, resume):
+    assert "_terminal_projection_from_invocation = staticmethod(terminal_tool_projection)" in persistence
+    assert "self._terminal_projection_from_invocation(" in persistence
+    for source in (projection, resume):
         assert '"success": succeeded' in source
         assert '"error_code": None if succeeded else' in source
         assert '"error_message": None if succeeded else' in source
         assert '"retryable": False if succeeded else' in source
 
-    assert '"commit_state": "COMMITTED"' in persistence
+    assert '"commit_state": "COMMITTED"' in projection
 
 
 def test_v3_exact_success_eligibility_and_malformed_row_fail_closed_are_frozen() -> None:
