@@ -265,3 +265,59 @@ async def test_personal_terminal_task_errors_use_public_messages(real_jwt_gatewa
             assert body[field]["error_code"] == "DURABLE_EXECUTION_FAILED"
             assert private_detail not in observed.text
         assert (await store.load_task("historical-task")).error == private_detail
+
+
+@pytest.mark.asyncio
+async def test_personal_expired_task_execution_has_public_reason(real_jwt_gateway):
+    from se.src.runtimes.agent.recovery_control_plane import H1ARecoveryControlPlane
+    from se.src.runtimes.agent.stale_lease_scanner import StaleLeaseScanCoordinator
+    from se.tests.integration.test_r12_h1a_stale_running_evacuation import _expire_renewable_fixture
+
+    gateway = real_jwt_gateway
+    store = DurableAgentStore(gateway.uow_factory)
+    budget_service = TaskBudgetService(
+        gateway.uow_factory, default_limits=_limits(), default_policy=TaskBudgetPolicy(),
+    )
+    registry = AgentRegistry()
+    agent = "qa-expired-execution"
+    registry.register(AgentDefinition(name=agent, goal="QA", instruction="Use a fixture"))
+    coordinator = MultiAgentCoordinator(registry, durable_store=store, task_budget_service=budget_service)
+    coordinator.personal_agent_admission = True
+    gateway.app.state.container.multi_agent_coordinator = coordinator
+    gateway.app.include_router(router)
+    base = "/v1/multi-agent"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway.app),
+                                 base_url="http://testserver", headers=gateway.headers("member")) as client:
+        session = await client.post(base + "/sessions", json={"agent_ids": [agent]})
+        assert session.status_code == 201
+        session_id = session.json()["session_id"]
+        created = await client.post(base + "/tasks", json={
+            "session_id": session_id, "assigned_agent_id": agent, "input": {"prompt": "Synthetic task"},
+        })
+        assert created.status_code == 201, created.text
+        task_id = created.json()["task_id"]
+        await budget_service.transition_task(task_id, allowed_source_states=("ASSIGNED",), target_state="RUNNING")
+        execution_id = "qa-expired-root"
+        await budget_service.start_root_task_scoped_execution(
+            task_id, execution_id=execution_id,
+            execution_values={"id": execution_id, "task_id": task_id, "session_id": session_id,
+                              "agent_id": agent, "correlation_id": "synthetic-correlation",
+                              "state": "RUNNING", "revision": 1},
+            lease_owner_instance_id="synthetic-stopped-worker", lease_seconds=90,
+        )
+        await _expire_renewable_fixture(store, execution_id)
+        recovery = H1ARecoveryControlPlane(StaleLeaseScanCoordinator(store), store, budget_service)
+        assert (await recovery.sweep_once()).failed == 1
+
+        response = await client.get(f"{base}/executions/{execution_id}")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["state"] == "FAILED"
+        assert body["error"] == "Agent execution stopped after its lease expired."
+        assert body["result"] == {"error_code": "AGENT_EXECUTION_LEASE_EXPIRED",
+                                  "error_message": body["error"], "failure_domain": "AGENT",
+                                  "retryable": False}
+        assert "synthetic-stopped-worker" not in response.text
+        assert "R12_STALE_RECOVERY_UNRECOVERABLE" not in response.text
+        task = await client.get(f"{base}/tasks/{task_id}")
+        assert task.status_code == 200 and task.json()["status"] == "RUNNING"

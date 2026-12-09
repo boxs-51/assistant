@@ -36,3 +36,29 @@ async def test_pg_b3_renewable_contract(pg_store, case, monkeypatch):
     else:
         await {"root_race": _root_race, "resume_replay": _resume_replay,
                "resume_race": _resume_race}[case](pg_store)
+
+
+@pytest.mark.asyncio
+async def test_pg_renewable_root_expiry_records_one_capacity_release(pg_store):
+    from se.tests.integration.test_r12_h1a_stale_running_evacuation import (
+        _control_plane,
+        _expire_renewable_fixture,
+    )
+    from se.tests.integration.test_uar01b3_renewable_task_finish import root
+
+    service, lease, source = await root(pg_store)
+    assert (await service.get_budget(lease.task_id)).active_executions == 1
+    expiry = await _expire_renewable_fixture(pg_store, source.id)
+    recovery = _control_plane(pg_store, service)
+    report = await recovery.sweep_once()
+    assert (report.failed, report.waiting, report.deferred) == (1, 0, 0), report
+    saved = await pg_store.load_execution(source.id)
+    assert saved.state == "FAILED" and saved.revision == source.revision + 1
+    assert saved.lease_generation == lease.lease_generation
+    assert saved.owner_instance_id is None and saved.lease_expires_at is None
+    receipt = saved.context_state["r12_h1a_terminal_receipt_v1"]
+    assert receipt["observed_lease_expires_at"] == expiry.isoformat()
+    before_recheck = await service.get_budget(lease.task_id)
+    assert (before_recheck.active_executions, before_recheck.used_executions) == (0, 1)
+    assert (await recovery.sweep_once()).observed == 0
+    assert (await service.get_budget(lease.task_id)).revision == before_recheck.revision

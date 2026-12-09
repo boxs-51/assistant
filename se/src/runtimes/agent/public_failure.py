@@ -6,6 +6,10 @@ from ...provider.exceptions import provider_failure_message
 
 
 FAILURE_STATES = frozenset({"FAILED", "TIMEOUT", "CANCELLED"})
+_RENEWABLE_LEASE_EXPIRY_ERRORS = frozenset({
+    "R12_STALE_RECOVERY_UNRECOVERABLE:FRESH_TASK_LEASE_EXPIRED",
+    "R12_STALE_RECOVERY_UNRECOVERABLE:FRESH_TASKLESS_LEASE_EXPIRED",
+})
 
 
 def project_personal_failure(
@@ -13,6 +17,15 @@ def project_personal_failure(
 ) -> tuple[str | None, dict[str, Any] | None]:
     if state not in FAILURE_STATES:
         return error, result
+
+    if state == "FAILED" and error in _RENEWABLE_LEASE_EXPIRY_ERRORS:
+        message = "Agent execution stopped after its lease expired."
+        return message, {
+            "error_code": "AGENT_EXECUTION_LEASE_EXPIRED",
+            "error_message": message,
+            "failure_domain": "AGENT",
+            "retryable": False,
+        }
 
     fields = result or {}
     if state == "CANCELLED" and error is None and not any(
