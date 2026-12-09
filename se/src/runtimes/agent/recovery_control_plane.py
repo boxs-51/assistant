@@ -247,17 +247,17 @@ class H1ARecoveryControlPlane:
 
         task_id = getattr(current, "task_id", None)
         context_state = getattr(current, "context_state", None)
-        if (
-            task_id is None
-            and isinstance(context_state, Mapping)
-            and "_uar_fresh_lease" in context_state
-        ):
-            # A fresh taskless chat has no legacy R12 reactivation authority.
+        if isinstance(context_state, Mapping) and "_uar_fresh_lease" in context_state:
+            # Renewable executions have no legacy R12 reactivation authority.
+            reason = (
+                "FRESH_TASKLESS_LEASE_EXPIRED" if task_id is None
+                else "FRESH_TASK_LEASE_EXPIRED"
+            )
             return await self._terminalize(
                 observation,
-                task_id=None,
+                task_id=task_id,
                 takeover_now_utc=takeover_now_utc,
-                reason_code="FRESH_TASKLESS_LEASE_EXPIRED",
+                reason_code=reason,
             )
         try:
             if task_id is None:

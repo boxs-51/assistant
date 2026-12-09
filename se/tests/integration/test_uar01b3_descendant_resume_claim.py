@@ -56,3 +56,34 @@ async def test_descendant_resume_generation_and_replay(graph, kind, delegated):
     final = await svc.get_budget(old.task_id)
     assert final.active_executions == before.active_executions
     assert final.active_parallel_agents == before.active_parallel_agents
+
+
+@pytest.mark.asyncio
+async def test_resumed_fork_releases_its_parallel_slot_on_lease_expiry(graph):
+    from se.tests.integration.test_r12_h1a_stale_running_evacuation import (
+        _control_plane,
+        _expire_renewable_fixture,
+    )
+
+    service, store, old_lease, plan = await seed(graph, "fork", True)
+    spec = await spec_for(store, plan, owner=old_lease.owner_instance_id)
+    resumed = await store.consume_resume_claim(spec)
+    lease = resumed.renewable_lease
+    before = await service.get_budget(lease.task_id)
+    await _expire_renewable_fixture(store, plan.execution_id)
+
+    report = await _control_plane(store, service).sweep_once()
+    assert (report.failed, report.waiting, report.deferred) == (1, 0, 0), report
+    saved = await store.load_execution(plan.execution_id)
+    assert saved.state == "FAILED" and saved.revision == 5
+    assert saved.lease_generation == lease.lease_generation == 2
+    assert saved.owner_instance_id is None and saved.lease_expires_at is None
+    assert saved.current_checkpoint_id == plan.checkpoint_id
+    after = await service.get_budget(lease.task_id)
+    assert after.active_executions == before.active_executions - 1
+    assert after.active_parallel_agents == before.active_parallel_agents - 1
+    assert after.active_branches == before.active_branches
+    assert after.used_executions == before.used_executions
+    async with store.uow_factory() as uow:
+        assert await uow.agents.require_released_task_source(saved) == lease
+        await uow.commit()

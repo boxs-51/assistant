@@ -11,7 +11,11 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 
 from ....domain.schemas.renewable_task_lease import RenewableTaskLease
-from ....domain.schemas.task_budget import renewable_resume_reservation_fingerprint
+from ....domain.schemas.task_budget import (
+    TaskBudgetReservationKind,
+    renewable_resume_reservation_fingerprint,
+    task_budget_reservation_fingerprint,
+)
 from ....domain.schemas.tool_risk import TOOL_RISK_ATTEMPT_SOURCES, ToolRiskWarning
 from ..interfaces.repository import BaseRepository
 from ..transcript_representation import (
@@ -1661,20 +1665,22 @@ class AgentRepository(BaseRepository):
         self._require_task_lease_row(row, owner_instance_id, lease_generation)
         return row
 
-    async def lock_renewable_task_finish(self, execution_id, lease):
-        """Lock original scope, also allowing exact released-state receipt lookup."""
+    async def _lock_renewable_task_release_scope(self, execution_id, lease):
         task = await self.lock_task_gc_serialization_fence(lease.task_id)
         budget = await self.get_task_budget_for_update(lease.task_id)
         branch = await self.get_task_branch_for_update(lease.branch_id)
         row = await self.lock_execution_mutation(execution_id)
-        if (not self._marked_task_lease(row) or row.task_id != lease.task_id
-                or row.branch_id != lease.branch_id
-                or row.context_state["_uar_fresh_lease"] != lease.marker()
-                or not lease.matches_execution(row)
-                or row.lease_generation != lease.lease_generation
+        if (self._require_task_lease_identity(row) != lease
                 or budget is None
                 or budget.incarnation_generation != lease.task_budget_incarnation_generation):
             self._fresh_conflict("Task finish authority or incarnation lost.")
+        return row, task, budget, branch
+
+    async def lock_renewable_task_finish(self, execution_id, lease):
+        """Lock original scope, also allowing exact released-state receipt lookup."""
+        row, task, budget, branch = await self._lock_renewable_task_release_scope(
+            execution_id, lease,
+        )
         if row.state == "RUNNING":
             self._require_task_lease_row(row, lease.owner_instance_id, lease.lease_generation)
             await self._require_task_lease_scope(row, lease, task, budget, branch)
@@ -1751,6 +1757,82 @@ class AgentRepository(BaseRepository):
         if await self.get_task_budget_reservation(lease.task_id, "RELEASE_EXECUTION", key,
                 expected_incarnation_generation=lease.task_budget_incarnation_generation) is not None:
             self._fresh_conflict("Task release receipt already exists before finish.")
+        return await self._persist_renewable_task_release(
+            row, budget, lease, values, fingerprint,
+        )
+
+    async def fail_expired_renewable_task_execution(
+        self, execution_id: str, *, task_id: str, source_revision: int,
+        observed_owner_instance_id: str, observed_lease_generation: int,
+        observed_lease_expires_at: datetime, takeover_now_utc: datetime,
+        reason_code: str,
+    ):
+        """Record an exact expired owner as FAILED without granting a runner lease."""
+        _require_lease_owner(observed_owner_instance_id)
+        _require_lease_generation(observed_lease_generation)
+        _require_lease_utc_datetime(observed_lease_expires_at, field="observed_lease_expires_at")
+        _require_lease_utc_datetime(takeover_now_utc, field="takeover_now_utc")
+        if type(source_revision) is not int or source_revision < 0:
+            raise ValueError("source_revision must be a non-negative integer")
+
+        row = await self.get_execution(execution_id)
+        lease = self._require_task_lease_identity(row)
+        if (
+            lease.task_id != task_id
+            or lease.owner_instance_id != observed_owner_instance_id
+            or lease.lease_generation != observed_lease_generation
+            or observed_lease_expires_at > min(takeover_now_utc, datetime.now(timezone.utc))
+        ):
+            self._fresh_conflict("Renewable Task expiry observation does not match.")
+
+        row, task, budget, branch = await self._lock_renewable_task_release_scope(
+            execution_id, lease,
+        )
+        key = f"{execution_id}:{source_revision + 1}"
+        error = f"R12_STALE_RECOVERY_UNRECOVERABLE:{reason_code}"
+        receipt = {
+            "execution_id": execution_id,
+            "source_revision": source_revision,
+            "target_revision": source_revision + 1,
+            "target_state": "FAILED",
+            "reason_code": reason_code,
+            "observed_owner_instance_id": observed_owner_instance_id,
+            "observed_lease_generation": observed_lease_generation,
+            "observed_lease_expires_at": observed_lease_expires_at.isoformat(),
+            "takeover_now_utc": takeover_now_utc.isoformat(),
+            "renewable_lease": lease.marker(),
+        }
+        fingerprint = task_budget_reservation_fingerprint(
+            TaskBudgetReservationKind.RELEASE_EXECUTION, key, receipt,
+        )
+        existing = await self.get_task_budget_reservation(
+            lease.task_id, "RELEASE_EXECUTION", key,
+            expected_incarnation_generation=lease.task_budget_incarnation_generation,
+        )
+        if existing is not None:
+            if (existing.payload_fingerprint != fingerprint or row.revision != source_revision + 1
+                    or row.state != "FAILED" or row.error != error
+                    or row.owner_instance_id is not None or row.lease_expires_at is not None
+                    or row.context_state.get("r12_h1a_terminal_receipt_v1") != receipt):
+                self._fresh_conflict("Renewable Task expiry receipt no longer matches.")
+            return row
+        if (row.state != "RUNNING" or row.revision != source_revision
+                or row.owner_instance_id != observed_owner_instance_id
+                or row.lease_expires_at != observed_lease_expires_at):
+            self._fresh_conflict("Renewable Task expiry source changed.")
+        await self._require_task_lease_scope(row, lease, task, budget, branch)
+        return await self._persist_renewable_task_release(
+            row, budget, lease,
+            {"state": "FAILED", "error": error, "completed_at": takeover_now_utc,
+             "wait_reason": None, "wait_expires_at": None},
+            fingerprint, expired_at=observed_lease_expires_at, terminal_receipt=receipt,
+        )
+
+    async def _persist_renewable_task_release(
+        self, row, budget, lease, values, fingerprint, *, expired_at=None, terminal_receipt=None,
+    ):
+        execution_id = row.id
+        source_revision = row.revision
         updated_budget = await self.compare_and_set_task_budget(
             lease.task_id, budget.revision,
             {"active_executions": budget.active_executions - 1,
@@ -1758,20 +1840,26 @@ class AgentRepository(BaseRepository):
             expected_incarnation_generation=lease.task_budget_incarnation_generation)
         if updated_budget is None:
             self._fresh_conflict("Task release budget CAS lost.")
-        self._require_task_lease_row(row, lease.owner_instance_id, lease.lease_generation)
+        if expired_at is None:
+            self._require_task_lease_row(row, lease.owner_instance_id, lease.lease_generation)
+        elif row.lease_expires_at != expired_at or expired_at > datetime.now(timezone.utc):
+            self._fresh_conflict("Renewable Task expiry changed during release.")
         state = dict(row.context_state)
         state.pop("_uar_runner_claim", None)
         # WAITING retains historical admission mode, never an active claim.
         # Missing mode must not be interpreted as SQL-only authority.
         if values["state"] != "WAITING":
             state.pop("_uar_runner_seed", None)
+        if terminal_receipt is not None:
+            state["r12_h1a_terminal_receipt_v1"] = terminal_receipt
         updated = await self._compare_and_set_execution(execution_id, source_revision,
             {**values, "owner_instance_id": None, "lease_expires_at": None,
              "context_state": state})
         if updated is None:
             self._fresh_conflict("Task release execution CAS lost.")
         await self.save_task_budget_reservation({
-            "task_id": lease.task_id, "kind": "RELEASE_EXECUTION", "reservation_key": key,
+            "task_id": lease.task_id, "kind": "RELEASE_EXECUTION",
+            "reservation_key": f"{execution_id}:{source_revision + 1}",
             "payload_fingerprint": fingerprint,
             "task_budget_incarnation_generation": lease.task_budget_incarnation_generation,
         })

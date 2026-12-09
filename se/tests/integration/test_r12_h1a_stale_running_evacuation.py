@@ -198,6 +198,15 @@ def _control_plane(store, budget, *, max_rows: int = 1000, clock=None):
     )
 
 
+async def _expire_renewable_fixture(store, execution_id):
+    expiry = datetime.now(timezone.utc) - timedelta(seconds=1)
+    async with store.uow_factory() as uow:
+        fixture = await uow.agents.get_execution(execution_id)
+        fixture.lease_expires_at = expiry
+        await uow.commit()
+    return expiry
+
+
 @pytest.mark.asyncio
 async def test_h1a_non_task_expired_running_evacuates_to_waiting(tmp_path):
     engine, factory, store, budget = await _setup(
@@ -271,6 +280,72 @@ async def test_h1a_expired_fresh_taskless_chat_finishes_without_replay(tmp_path)
         assert (await recovery.sweep_once()).observed == 0
         assert (await store.load_execution(stale.id)).revision == loaded.revision
         assert (await store.load_execution(live.id)).state == "RUNNING"
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_h1a_expired_renewable_root_releases_its_active_slot(tmp_path, monkeypatch):
+    from se.tests.integration.test_uar01b3_renewable_task_budget import (
+        _create_running_task,
+        admit,
+        service_for,
+    )
+
+    engine, factory, store, _ = await _setup(tmp_path, "h1a_renewable_root.sqlite")
+    task_id = "qa-renewable-task"
+    execution_id = "qa-renewable-execution"
+    try:
+        service = service_for(store)
+        await _create_running_task(service, task_id)
+        admission = await admit(service, task_id, execution_id)
+        expiry = await _expire_renewable_fixture(store, execution_id)
+
+        before = await service.get_budget(task_id)
+        recovery = _control_plane(store, service)
+        save_reservation = AgentRepository.save_task_budget_reservation
+
+        async def fail_release_receipt(repo, values):
+            assert values["kind"] == "RELEASE_EXECUTION"
+            await save_reservation(repo, values)
+            raise RuntimeError("Synthetic interruption before the expiry commit")
+
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(AgentRepository, "save_task_budget_reservation", fail_release_receipt)
+            assert (await recovery.sweep_once()).deferred == 1
+        assert (await service.get_budget(task_id)).model_dump() == before.model_dump()
+        assert (await store.load_execution(execution_id)).state == "RUNNING"
+
+        report = await recovery.sweep_once()
+        assert (report.failed, report.waiting, report.deferred) == (1, 0, 0), report
+
+        saved = await store.load_execution(execution_id)
+        assert saved.state == "FAILED" and saved.revision == 2
+        assert saved.error == "R12_STALE_RECOVERY_UNRECOVERABLE:FRESH_TASK_LEASE_EXPIRED"
+        assert saved.owner_instance_id is None and saved.lease_expires_at is None
+        assert saved.lease_generation == admission.lease.lease_generation
+        assert saved.context_state["_uar_fresh_lease"] == admission.lease.marker()
+        assert "_uar_runner_seed" not in saved.context_state
+        assert saved.current_checkpoint_id is None
+        terminal_receipt = saved.context_state["r12_h1a_terminal_receipt_v1"]
+        assert terminal_receipt["observed_lease_expires_at"] == expiry.isoformat()
+
+        after = await service.get_budget(task_id)
+        assert (before.active_executions, after.active_executions) == (1, 0)
+        assert (after.active_branches, after.used_executions) == (1, 1)
+        async with factory() as uow:
+            assert await uow.agents.require_released_task_source(saved) == admission.lease
+            await uow.commit()
+        assert await service.fail_unrecoverable_task_scoped_execution(
+            task_id, execution_id=execution_id, source_revision=1,
+            observed_owner_instance_id=admission.lease.owner_instance_id,
+            observed_lease_generation=admission.lease.lease_generation,
+            observed_lease_expires_at=expiry,
+            takeover_now_utc=datetime.fromisoformat(terminal_receipt["takeover_now_utc"]),
+            reason_code=terminal_receipt["reason_code"],
+        ) == 2
+        assert (await recovery.sweep_once()).observed == 0
+        assert (await service.get_budget(task_id)).revision == after.revision
     finally:
         await engine.dispose()
 

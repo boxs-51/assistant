@@ -4352,6 +4352,18 @@ class TaskBudgetService:
                             f"Unknown task-scoped execution: {execution_id}"
                         )
 
+                    state = getattr(execution, "context_state", None)
+                    if isinstance(state, Mapping) and "_uar_fresh_lease" in state:
+                        terminal = await uow.agents.fail_expired_renewable_task_execution(
+                            execution_id, task_id=task_id, source_revision=source_revision,
+                            observed_owner_instance_id=observed_owner_instance_id,
+                            observed_lease_generation=observed_lease_generation,
+                            observed_lease_expires_at=observed_lease_expires_at,
+                            takeover_now_utc=takeover_now_utc, reason_code=reason_code,
+                        )
+                        await uow.commit()
+                        return terminal.revision
+
                     budget_record = await uow.agents.get_task_budget(task_id)
                     if budget_record is None:
                         raise TaskBudgetRequiredError(
