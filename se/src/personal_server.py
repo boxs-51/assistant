@@ -127,8 +127,7 @@ def create_personal_app(config: ConfigSchema):
     # loopback/auth/routing checks enforced by the CLI path.
     secure_config = prepare_personal_config(config)
     from . import main as main_module
-    app = main_module.create_app(secure_config)
-    app.state.personal_agent_durability = True
+    app = main_module.create_app(secure_config, personal_profile=True)
     driver = secure_config.storage.drivers.get("sqlite")
     if driver is not None and driver.enabled:
         database = Path(driver.options["path"])

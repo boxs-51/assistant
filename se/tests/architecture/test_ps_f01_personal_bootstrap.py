@@ -94,10 +94,13 @@ def test_f08_factory_keeps_boot_config_without_changing_server_main(monkeypatch)
     seen = []
     from types import SimpleNamespace
     app = SimpleNamespace(state=SimpleNamespace())
-    monkeypatch.setattr(main_module, "create_app", lambda configured: seen.append(configured) or app)
+    def create_app(configured, *, personal_profile=False):
+        seen.append((configured, personal_profile))
+        return app
+
+    monkeypatch.setattr(main_module, "create_app", create_app)
     assert personal().create_personal_app(cfg) is app
-    assert app.state.personal_agent_durability is True
-    assert seen == [cfg]
+    assert seen == [(cfg, True)]
 
 
 def test_f16_personal_storage_paths_are_independent_of_launch_cwd(tmp_path):
@@ -174,9 +177,13 @@ def test_f21_personal_factory_fences_unsafe_caller_supplied_config(monkeypatch):
     seen = []
     from types import SimpleNamespace
     app = SimpleNamespace(state=SimpleNamespace())
-    monkeypatch.setattr(main_module, "create_app", lambda cfg: seen.append(cfg) or app)
+    def create_app(configured, *, personal_profile):
+        assert personal_profile is True
+        seen.append(configured)
+        return app
+
+    monkeypatch.setattr(main_module, "create_app", create_app)
     assert mod.create_personal_app(base_config()) is app
-    assert app.state.personal_agent_durability is True
     assert len(seen) == 1
     assert seen[0].gateway.host == "127.0.0.1"
     assert seen[0].auth.enable is True and seen[0].auth.allow_guest is False
@@ -194,7 +201,7 @@ async def test_personal_lifespan_has_one_owner_per_database(tmp_path, monkeypatc
         started.append(app)
         yield
 
-    monkeypatch.setattr(main_module, "create_app", lambda _: FastAPI(lifespan=lifespan))
+    monkeypatch.setattr(main_module, "create_app", lambda _, **kwargs: FastAPI(lifespan=lifespan))
 
     def create(path):
         raw = base_config().model_dump(mode="python")

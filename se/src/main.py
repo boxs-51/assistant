@@ -1633,7 +1633,7 @@ async def lifespan(app: FastAPI):
         logger.info("Shutdown sequence completed cleanly.")
 
 
-def create_app(config: ConfigSchema | None = None) -> FastAPI:
+def create_app(config: ConfigSchema | None = None, *, personal_profile: bool = False) -> FastAPI:
     """Tạo instance FastAPI và đăng ký Middlewares, Routers."""
     if config is None:
         config = ConfigManager().get_instance("se/config/default.yaml").initialize()
@@ -1643,6 +1643,8 @@ def create_app(config: ConfigSchema | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app_instance.state.bootstrap_config = config
+    if personal_profile:
+        app_instance.state.personal_agent_durability = True
 
     # Middleware Stack
     create_middleware_stack(app_instance, config.auth, config.assets)
