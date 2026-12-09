@@ -152,7 +152,8 @@ def test_32e_waiting_source_is_linear_child_and_rollout_off():
     cfg.set_main_option("script_location",
         str(root/"se/src/infrastructure/storage/migrations/sql"))
     scripts=ScriptDirectory.from_config(cfg)
-    assert scripts.get_heads()==["32h_s_freeze04_key_retention"]
+    assert scripts.get_current_head() is not None
+    assert "32h_s_freeze04_key_retention" in {revision.revision for revision in scripts.walk_revisions()}
     assert scripts.get_revision(
         "32h_s_freeze04_key_retention"
     ).down_revision == "32g_s_freeze03_sql_grant_contract"

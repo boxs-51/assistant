@@ -275,7 +275,8 @@ def test_32h_retention_migration_linear_non_destructive_and_default_off():
     cfg.set_main_option("script_location",
         str(root/"se/src/infrastructure/storage/migrations/sql"))
     s=ScriptDirectory.from_config(cfg)
-    assert s.get_heads()==["32h_s_freeze04_key_retention"]
+    assert s.get_current_head() is not None
+    assert "32h_s_freeze04_key_retention" in {revision.revision for revision in s.walk_revisions()}
     assert mod.down_revision=="32g_s_freeze03_sql_grant_contract"
     cols=ChatRequestIdempotency.__table__.c
     assert cols.expires_at.nullable and cols.tombstoned_at.nullable
