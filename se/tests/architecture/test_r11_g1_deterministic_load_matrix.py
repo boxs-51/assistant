@@ -35,6 +35,7 @@ from se.tests.architecture.test_r11_a_branch_budget_memory_baseline import (
 from se.tests.architecture.test_r11_a_persistence_baseline import (
     _MeasuredUow,
     _SqlMetrics,
+    _assert_batched_checkpoint_cost,
     _measure_waiting_commit,
     _message as _persistence_message,
     _new_database,
@@ -353,13 +354,7 @@ async def test_r11_g1_large_pending_batch_is_atomic_ordered_and_batched(
 
         assert write_metrics["commits"] == 1
         assert write_metrics["rollbacks"] == 0
-        assert write_metrics["select"] - baseline["select"] == pending_count
-        assert write_metrics["insert"] - baseline["insert"] == 1
-        assert write_metrics["flushes"] == baseline["flushes"]
-        assert (
-            write_metrics["sql"] - baseline["sql"]
-            == pending_count + 1
-        )
+        _assert_batched_checkpoint_cost(write_metrics, baseline, pending_count)
     finally:
         await engine.dispose()
 

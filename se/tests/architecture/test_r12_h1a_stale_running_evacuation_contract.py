@@ -82,10 +82,12 @@ def test_h1a_closes_identity_blocker_only_by_stopping_before_reactivation() -> N
     ):
         assert phrase in contract
 
-    context_start = runtime.index("context_state = {")
-    context_end = runtime.index("values = {", context_start)
+    context_start = runtime.index("    def _execution_context_state(")
+    context_end = runtime.index("    def _root_admission_scope(", context_start)
     context_state_writer = runtime[context_start:context_end]
+    assert '"context_state": self._execution_context_state(context)' in context_state_writer
     assert '"identity"' not in context_state_writer
+    assert "context.identity" not in context_state_writer
 
     for authority_field in (
         "auth_type",

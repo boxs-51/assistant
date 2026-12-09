@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from se.src.infrastructure.storage.core.unit_of_work import SqlAlchemyUnitOfWork  # noqa: F401 - register the complete SQL model graph before create_all
 from se.src.infrastructure.storage.models.sql.agent import (
     AgentExecutionCheckpointRecord,
     AgentExecutionRecord,
@@ -315,6 +316,17 @@ def _nearest_rank_percentiles(values: list[int]) -> dict[str, int]:
     return {"p50_ns": at(50), "p95_ns": at(95), "p99_ns": at(99)}
 
 
+def _assert_batched_checkpoint_cost(sample, baseline, pending_count):
+    # Each invocation needs one replay-safety read. A non-empty batch also
+    # looks up its checkpoint and locks and reloads the owning execution once.
+    batch = int(pending_count > 0)
+    assert sample["select"] - baseline["select"] == pending_count + 2 * batch
+    assert sample["update"] - baseline["update"] == batch
+    assert sample["insert"] - baseline["insert"] == batch
+    assert sample["flushes"] == baseline["flushes"]
+    assert sample["sql"] - baseline["sql"] == pending_count + 4 * batch
+
+
 async def _seed_reconstruction_source(
     sessions,
     *,
@@ -455,14 +467,8 @@ async def test_r11_a_current_waiting_checkpoint_write_amplification_baseline(
     assert all(sample["commits"] == 1 for sample in samples.values())
     assert all(sample["rollbacks"] == 0 for sample in samples.values())
 
-    # R11-E1 preserves one replay-safety lookup per invocation, but pending
-    # snapshot persistence is one executemany operation with no per-row ORM
-    # flush.  The caller still owns exactly one transaction.
     for count, sample in samples.items():
-        assert sample["select"] - baseline["select"] == count
-        assert sample["insert"] - baseline["insert"] == (1 if count else 0)
-        assert sample["flushes"] == baseline["flushes"]
-        assert sample["sql"] - baseline["sql"] == count + (1 if count else 0)
+        _assert_batched_checkpoint_cost(sample, baseline, count)
 
 
 def test_r11_a_full_snapshot_growth_exposes_quadratic_copy_baseline():
@@ -575,17 +581,12 @@ async def test_r11_a_baseline_probe_is_reproducible_and_reports_all_dimensions(
     assert r11_d0["select"] - before0["select"] == 13
     assert r11_d0["insert"] - before0["insert"] == 3
 
-    # Active R11-E1 evidence: representation/base writer cost is unchanged at
-    # N=0, replay proof still performs one SELECT per pending invocation, while
-    # row persistence contributes at most one INSERT execution and zero extra
-    # ORM flushes regardless of batch size.
-    assert pending[0] == frozen_r11_d_pending[0]
+    # At N=0, current provenance fences add three writes and two reads to
+    # the historical R11-D baseline. The transaction and flush counts hold.
     active0 = pending[0]
+    assert active0 == {**r11_d0, "sql": 25, "select": 17, "update": 4}
     for count, sample in pending.items():
-        assert sample["select"] - active0["select"] == count
-        assert sample["insert"] - active0["insert"] == (1 if count else 0)
-        assert sample["flushes"] == active0["flushes"]
-        assert sample["sql"] - active0["sql"] == count + (1 if count else 0)
+        _assert_batched_checkpoint_cost(sample, active0, count)
 
     assert growth == {
         10: {
