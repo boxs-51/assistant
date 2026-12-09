@@ -4716,8 +4716,17 @@ class TaskBudgetService:
         self,
         task_id: str,
         calls: Sequence[dict[str, Any]],
+        *,
+        task_projection_fence: Mapping[str, Any] | None = None,
+        iteration_id: str | None = None,
     ) -> TaskBudget:
         """Atomically reserve all not-yet-reserved logical tool calls."""
+        if (task_projection_fence is not None or iteration_id is not None) and (
+            not isinstance(task_projection_fence, Mapping)
+            or not isinstance(iteration_id, str) or not iteration_id
+        ):
+            raise TaskBudgetConflictError("INVALID_RENEWABLE_TOOL_ACCOUNTING_AUTHORITY")
+
         normalized: list[tuple[str, dict[str, Any], str, str]] = []
         seen: dict[str, str] = {}
         for raw in calls:
@@ -4748,6 +4757,7 @@ class TaskBudgetService:
 
         if not normalized:
             raise ValueError("calls must not be empty")
+        payloads = [payload for _, payload, _, _ in normalized]
 
         dual = self._user_budget_dual_accounting
         binding, preflight_generation = (
@@ -4789,6 +4799,15 @@ class TaskBudgetService:
                             raise TaskBudgetLegacyBecameEnrolledError(
                                 "legacy tool batch observed a durable UBQ binding"
                             )
+
+                    if task_projection_fence is not None:
+                        await uow.agents.lock_task_tool_accounting(
+                            task_id, task_projection_fence, iteration_id, payloads,
+                        )
+                    else:
+                        guard = getattr(uow.agents, "require_unmarked_tool_accounting", None)
+                        if callable(guard):
+                            await guard(task_id, payloads)
 
                     budget_record = await uow.agents.get_task_budget(task_id)
                     if budget_record is None:
@@ -4862,6 +4881,10 @@ class TaskBudgetService:
                             )
 
                     if not missing:
+                        if task_projection_fence is not None:
+                            await uow.agents.lock_task_tool_accounting(
+                                task_id, task_projection_fence, iteration_id, payloads,
+                            )
                         await uow.commit()
                         return budget
 
@@ -4924,6 +4947,10 @@ class TaskBudgetService:
                             )
 
                     result = _budget_from_record(updated)
+                    if task_projection_fence is not None:
+                        await uow.agents.lock_task_tool_accounting(
+                            task_id, task_projection_fence, iteration_id, payloads,
+                        )
                     await uow.commit()
                     return result
             except IntegrityError:

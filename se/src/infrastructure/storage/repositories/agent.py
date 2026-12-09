@@ -1240,20 +1240,75 @@ class AgentRepository(BaseRepository):
         if any(self._fresh_marker(state) for state in states):
             self._fresh_conflict("Task inference accounting requires its runner fence.")
 
-    async def lock_task_inference_accounting(self, task_id, fresh_lease, iteration_id, request_id):
-        """Bind accounting to the active runner and its durable request slot."""
+    async def _lock_task_accounting_iteration(self, task_id, fresh_lease, iteration_id):
         if not isinstance(fresh_lease, Mapping) or not isinstance(fresh_lease.get("execution_id"), str):
-            self._fresh_conflict("Invalid Task inference fence.")
+            self._fresh_conflict("Invalid Task accounting fence.")
         row = await self.lock_task_projection_lease(fresh_lease["execution_id"], fresh_lease)
         claim = row.context_state.get("_uar_runner_claim")
         iteration = await self.get_iteration(iteration_id)
         if (row.task_id != task_id or claim != {
                 "lease_generation": row.lease_generation, "execution_revision": row.revision}
                 or iteration is None or iteration.execution_id != row.id
-                or not isinstance(request_id, str) or not request_id
-                or iteration.inference_request_id != request_id
                 or iteration.id != f"{row.id}:iteration:{iteration.iteration}"):
+            self._fresh_conflict("Task accounting runner/iteration authority changed.")
+        return row, iteration
+
+    async def lock_task_inference_accounting(self, task_id, fresh_lease, iteration_id, request_id):
+        """Bind accounting to the active runner and its durable request slot."""
+        row, iteration = await self._lock_task_accounting_iteration(task_id, fresh_lease, iteration_id)
+        if not isinstance(request_id, str) or not request_id or iteration.inference_request_id != request_id:
             self._fresh_conflict("Task inference runner/request authority changed.")
+        self._require_task_lease_row(row, row.owner_instance_id, row.lease_generation)
+        return row
+
+    async def require_unmarked_tool_accounting(self, task_id, calls):
+        """Keep the legacy reservation path outside known renewable ToolCalls."""
+        await self.lock_task_gc_serialization_fence(task_id)
+        executions = AgentExecutionRecord
+        tool_calls = AgentToolCallRecord
+        execution_ids = {call.get("execution_id") for call in calls
+                         if isinstance(call.get("execution_id"), str) and call["execution_id"]}
+        tool_ids = [str(call["tool_call_id"]) for call in calls]
+        matching_call = select(tool_calls.id).where(
+            tool_calls.execution_id == executions.id,
+            tool_calls.tool_call_id.in_(tool_ids),
+        ).exists()
+        states = (await self.session.execute(
+            select(executions.context_state).where(
+                executions.task_id == task_id,
+                or_(executions.id.in_(execution_ids), matching_call),
+            )
+        )).scalars().all()
+        if any(self._fresh_marker(state) for state in states):
+            self._fresh_conflict("Task ToolCall accounting requires its runner fence.")
+
+    async def lock_task_tool_accounting(self, task_id, fresh_lease, iteration_id, calls):
+        """Check the current runner and every member of the persisted ToolCall batch."""
+        row, iteration = await self._lock_task_accounting_iteration(task_id, fresh_lease, iteration_id)
+        keys = [str(call["tool_call_id"]) for call in calls]
+        if iteration.state != "WAITING_TOOL" or keys != list(iteration.tool_call_ids or ()):
+            self._fresh_conflict("Task ToolCall accounting requires the exact pending iteration batch.")
+        records = (await self.session.execute(
+            select(AgentToolCallRecord).where(
+                AgentToolCallRecord.execution_id == row.id,
+                AgentToolCallRecord.iteration_id == iteration_id,
+                AgentToolCallRecord.tool_call_id.in_(keys),
+            )
+        )).scalars().all()
+        by_id = {record.tool_call_id: record for record in records}
+        kind = TaskBudgetReservationKind.TOOL_CALL
+        for key, call in zip(keys, calls):
+            stored = by_id.get(key)
+            if stored is None:
+                self._fresh_conflict("Task ToolCall accounting requires a saved ToolCall.")
+            expected = {
+                "execution_id": row.id,
+                "tool_call_id": key,
+                "capability_id": stored.capability_id,
+                "arguments": dict(stored.arguments or {}),
+            }
+            if task_budget_reservation_fingerprint(kind, key, call) != task_budget_reservation_fingerprint(kind, key, expected):
+                self._fresh_conflict("Task ToolCall accounting payload changed.")
         self._require_task_lease_row(row, row.owner_instance_id, row.lease_generation)
         return row
 
