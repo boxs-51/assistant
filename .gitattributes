@@ -1,0 +1,3 @@
+# Server Agent policy pins the exact bytes of these files.
+/agents/v1/coordinator/manifest.json text eol=lf
+/agents/v1/coordinator/instruction.md text eol=lf
