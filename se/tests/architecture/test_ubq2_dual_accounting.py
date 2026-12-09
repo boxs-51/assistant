@@ -179,16 +179,14 @@ def test_ubq2_all_task_budget_replay_and_cas_calls_are_incarnation_bound() -> No
 
 def test_ubq2_postgresql_v7_parity_has_an_explicit_deployment_gate() -> None:
     workflow = _text(".github/workflows/architecture-baseline.yml").lower()
-    requirements = _text("requirements-test.txt").lower()
     gate = _text(
         "docs/user_budget_quota/UBQ_2_POSTGRESQL_V7_EVIDENCE_GATE.md"
     )
 
-    # Current CI has no executable PostgreSQL fixture/service. If one is
-    # introduced, this assertion forces the explicit gate to be revisited
-    # rather than silently treating SQLite as cross-dialect proof.
+    # Installing the opt-in R14 driver leaves this workflow on SQLite.
+    # Introducing automatic PostgreSQL coverage requires revisiting the gate.
     assert "postgres:" not in workflow
-    assert "asyncpg" not in requirements
+    assert "r14_pg01_test_enabled" not in workflow
 
     required_evidence = (
         "OPEN / REQUIRED BEFORE ANY POSTGRESQL 26a / UBQ-2 RUNTIME DEPLOYMENT",

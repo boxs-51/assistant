@@ -251,7 +251,7 @@ def test_ubq5_t0_freezes_hidden_provider_timeout_owner_inventory() -> None:
     assert "call_budget = self._new_call_budget()" in embedding
     assert "self._remaining_timeout(call_budget)" in embedding
     assert '"timeout": context.config.provider.timeout' in provider_runtime
-    assert "httpx.AsyncClient(timeout=config.provider.timeout)" in main
+    assert "httpx.AsyncClient(timeout=config.provider.timeout, **personal_http_options)" in main
 
     for path in (
         "se/src/provider/handlers/embedding_handler.py",
@@ -276,8 +276,8 @@ def test_ubq5_t0_freezes_remote_capability_timeout_and_reconciliation_boundaries
     text = _doc()
 
     assert "timeout = context.remaining_seconds" in remote_driver
-    assert "return await self._realtime.invoke(" in remote_driver
-    assert "timeout=timeout" in remote_driver
+    assert 'kwargs: dict[str, Any] = {"timeout": timeout}' in remote_driver
+    assert "return await self._realtime.invoke(envelope, **kwargs)" in remote_driver
 
     assert "Realtime invocation timeout must be > 0" in realtime
     assert "Realtime reconciliation timeout must be > 0" in realtime
@@ -319,15 +319,19 @@ def test_ubq5_t0_marks_adjacent_gateway_and_agent_timers_keep_or_out_of_scope() 
     embeddings_router = _read(
         "se/src/transport/gateway/api/v1/embeddings_router.py"
     )
+    dispatch = _read("se/src/transport/gateway/api/v1/provider_dispatch.py")
     coordinator = _read("se/src/runtimes/agent/coordinator.py")
     scanner = _read("se/src/runtimes/agent/stale_lease_scanner.py")
     chat_router = _read("se/src/transport/gateway/api/v1/chat_router.py")
     text = _doc()
 
     for router in (files_router, models_router, embeddings_router):
-        assert "asyncio.wait_for" in router
-        assert "config.provider.timeout" in router
-        assert "asyncio.TimeoutError" in router
+        assert "await dispatch_provider_event(" in router
+        assert "timeout=config.provider.timeout" in router
+
+    assert "await asyncio.wait_for(future, timeout=timeout)" in dispatch
+    assert "except asyncio.TimeoutError" in dispatch
+    assert "HTTPException(status_code=504, detail=timeout_message)" in dispatch
 
     assert "execution_limits.timeout_seconds" in coordinator
     assert "remaining_duration" in scanner

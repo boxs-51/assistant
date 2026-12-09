@@ -3,10 +3,10 @@
 Status: **OPEN / REQUIRED BEFORE ANY POSTGRESQL 26a / UBQ-2 RUNTIME DEPLOYMENT**
 
 UBQ-2 V7 freezes equivalent logical TaskBudget-incarnation behavior for SQLite
-and PostgreSQL. The repository Architecture Baseline currently runs Python
-tests on Linux and Windows without a PostgreSQL service, and `se/tests` has
-no PostgreSQL pytest fixture. Therefore SQLite execution is **not** accepted as
-cross-dialect proof.
+and PostgreSQL. Architecture Baseline runs on Linux and Windows without a
+PostgreSQL service. The repository includes an opt-in R14 PostgreSQL fixture for
+an isolated test database. Closing this gate requires exact-candidate evidence
+for the V7 cases below on PostgreSQL.
 
 The safe repository default remains:
 
