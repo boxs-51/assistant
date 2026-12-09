@@ -11,7 +11,7 @@ from ...provider.policies.routing_policy import RoutingPolicy
 from ...provider.executor import ProviderExecutor
 from ...provider.exceptions import (
     NoAvailableProviderError,
-    ProviderError,
+    ProviderDeadlineExceededError,
     ProviderTimeoutError,
     provider_failure_payload as _provider_failure_payload,
 )
@@ -422,13 +422,14 @@ class ProviderRuntime(BaseRuntime):
                 }
             ))
         except Exception as e:
-            logger.error("Unhandled error in ProviderRuntime", error_type=type(e).__name__)
+            timed_out = isinstance(e, (ProviderTimeoutError, ProviderDeadlineExceededError))
+            logger.error("Provider chat failed", error_type=type(e).__name__)
             await self.event_bus.publish(BaseEvent(
                 event_name="provider.failed",
                 session_id=session_id,
                 turn_id=event.turn_id,
                 payload={
-                    **_provider_failure_payload(e, status_code=500),
+                    **_provider_failure_payload(e, status_code=504 if timed_out else 500),
                     **({"_server_stream_aborted": True} if stream_aborted else {}),
                 }
             ))

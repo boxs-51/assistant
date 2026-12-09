@@ -35,8 +35,9 @@ def test_ubq5b_projects_timeout_truth_without_expanding_other_authority() -> Non
         "PROVIDER_STREAM_IDLE_TIMEOUT",
     ):
         assert code in exceptions
-    assert '"timeout_scope"' in provider_runtime
-    assert '"timeout_seconds"' in provider_runtime
+    assert '"timeout_scope"' in exceptions
+    assert '"timeout_seconds"' in exceptions
+    assert "provider_failure_payload as _provider_failure_payload" in provider_runtime
     assert "ProviderDeadlineExceededError" in agent_runtime
     assert "(ProviderTimeoutError, ProviderDeadlineExceededError)" in agent_runtime
     assert "timeout_code = timeout_error.code" in agent_runtime

@@ -175,8 +175,8 @@ class _Approval:
         self.allow = allow
         self.calls = []
 
-    def request_approval(self, *args):
-        self.calls.append(args)
+    def request_approval(self, name, args, risk_level, reason="", *, cancellation_event=None):
+        self.calls.append((name, args, risk_level, reason, cancellation_event))
         return self.allow
 
 
@@ -189,14 +189,17 @@ def test_high_risk_local_approval_precedes_target_and_unknown_is_not_replay_safe
 
     denied = _Approval(False)
     executor = LocalCapabilityExecutor(_Registry(target), denied)
+    cancellation_event = threading.Event()
     with pytest.raises(LocalExecutionDenied):
         executor.execute(
             CAPABILITY_ID,
             {},
             {"execution_id": "e", "invocation_id": "i", "trace_id": "t"},
-            threading.Event(),
+            cancellation_event,
         )
-    assert denied.calls
+    (name, args, risk, _, received_event), = denied.calls
+    assert (name, args, risk) == (CAPABILITY_ID, "{}", "HIGH")
+    assert received_event is cancellation_event
     assert target_calls == []
 
     allowed = _Approval(True)
@@ -438,6 +441,7 @@ def test_near_bound_f7t_result_crosses_real_tcp_websocket_after_durable_terminal
         )
         server, server_task, port = await _start_realtime_gateway(app)
         ledger = ClientInvocationLedger(tmp_path / "client-invocations.sqlite3")
+        approval = _Approval(True)
         client = ClientRuntime(
             f"http://127.0.0.1:{port}",
             _NetworkRegistry(output),
@@ -445,7 +449,7 @@ def test_near_bound_f7t_result_crosses_real_tcp_websocket_after_durable_terminal
             client_id=client_id,
             owner_id=owner_id,
             invocation_ledger=ledger,
-            hitl=_Approval(True),
+            hitl=approval,
         )
 
         try:
@@ -478,6 +482,7 @@ def test_near_bound_f7t_result_crosses_real_tcp_websocket_after_durable_terminal
             )
 
             assert received == output
+            assert [call[:3] for call in approval.calls] == [(CAPABILITY_ID, "{}", "HIGH")]
             received_item = received["data"]["$f7t_media"]["items"][0]
             assert len(
                 base64.b64decode(received_item["data_base64"], validate=True)

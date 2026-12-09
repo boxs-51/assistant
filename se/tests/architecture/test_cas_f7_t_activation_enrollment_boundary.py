@@ -119,9 +119,9 @@ def test_a1_wires_exact_two_post_committed_seams_and_supervised_drain():
     assert "f7t_canonicalizer=f7t_canonicalizer" in main
     assert "if asset_service is not None:" in main
     assert (
-        main.index("await container.agent_execution_supervisor.quiesce()")
-        < main.index("await container.agent_runtime.quiesce_f7t_publication()")
-        < main.index("await eventing_manager.quiesce()")
+        main.index('await clean(container.agent_execution_supervisor, "quiesce")')
+        < main.index('await clean(container.agent_runtime, "quiesce_f7t_publication")')
+        < main.index('await clean(eventing_manager, "quiesce")')
     )
 
     schedule_start = runtime.index(

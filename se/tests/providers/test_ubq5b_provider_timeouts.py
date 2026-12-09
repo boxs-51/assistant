@@ -3,21 +3,24 @@ from __future__ import annotations
 import asyncio
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
 
+from se.src.domain.schemas.event import BaseEvent
 from se.src.infrastructure.config.schemas import ProviderSettings
 from se.src.provider.exceptions import (
     PROVIDER_FIRST_RESPONSE_TIMEOUT,
     PROVIDER_STREAM_IDLE_TIMEOUT,
+    ProviderCallTimeoutError,
     ProviderDeadlineExceededError,
     ProviderFirstResponseTimeoutError,
     ProviderStreamIdleTimeoutError,
 )
 from se.src.provider.executor import ProviderExecutor
 from se.src.provider.retry_contracts import ProviderCallBudget
-from se.src.runtimes.provider.runtime import _provider_failure_payload
+from se.src.runtimes.provider.runtime import ProviderRuntime, _provider_failure_payload
 
 
 class _Breaker:
@@ -188,3 +191,46 @@ def test_ubq5b_direct_failure_payload_preserves_timeout_truth() -> None:
     assert payload["timeout_scope"] == "provider_stream_idle"
     assert payload["timeout_seconds"] == pytest.approx(2.5)
     assert payload["provider"] == "p1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_type,stream,code,scope",
+    [
+        (ProviderCallTimeoutError, False, "PROVIDER_CALL_TIMEOUT", "provider_call"),
+        (ProviderFirstResponseTimeoutError, True, "PROVIDER_FIRST_RESPONSE_TIMEOUT", "provider_first_response"),
+        (ProviderStreamIdleTimeoutError, True, "PROVIDER_STREAM_IDLE_TIMEOUT", "provider_stream_idle"),
+        (ProviderDeadlineExceededError, False, "PROVIDER_DEADLINE_EXCEEDED", None),
+    ],
+)
+async def test_chat_runtime_reports_provider_timeout_as_correlated_504(error_type, stream, code, scope):
+    options = {"timeout_seconds": 2.5} if scope is not None else {}
+    error = error_type("synthetic private provider detail", provider_name="p1", **options)
+
+    async def failing_stream(*args, **kwargs):
+        raise error
+        yield  # pragma: no cover
+
+    runtime = ProviderRuntime(circuit_breaker_manager=None)
+    runtime.chat_handler = SimpleNamespace(
+        execute_with_fallback=AsyncMock(side_effect=error), stream_with_fallback=failing_stream,
+    )
+    publish = AsyncMock()
+    runtime.event_bus = SimpleNamespace(publish=publish)
+    await runtime._handle_execute_chat(BaseEvent(
+        event_name="provider.chat.execute", session_id="session-1", turn_id="turn-1",
+        payload={"request_body": {"config": {"stream": stream}}},
+    ))
+
+    publish.assert_awaited_once()
+    terminal = publish.await_args.args[0]
+    assert (terminal.event_name, terminal.session_id, terminal.turn_id) == (
+        "provider.failed", "session-1", "turn-1",
+    )
+    assert terminal.payload["status_code"] == 504
+    assert terminal.payload["error_code"] == code
+    assert terminal.payload["failure_domain"] == "PROVIDER"
+    assert terminal.payload.get("timeout_scope") == scope
+    assert terminal.payload.get("timeout_seconds") == (2.5 if scope is not None else None)
+    assert terminal.payload.get("_server_stream_aborted", False) is stream
+    assert "synthetic private" not in terminal.payload["error"]

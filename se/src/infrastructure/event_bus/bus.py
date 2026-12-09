@@ -152,10 +152,16 @@ class EventDispatcher:
                             "error_type": type(e).__name__,
                         }
                     )
-                    dlq_future = self._dependency_container.event_bus.publish(
-                        dlq_event
-                    )
-                    dlq_future.add_done_callback(_observe_background_future)
+                    try:
+                        dlq_future = self._dependency_container.event_bus.publish(dlq_event)
+                        dlq_future.add_done_callback(_observe_background_future)
+                    except Exception as publication_error:
+                        logger.error(
+                            "Could not enqueue event handler diagnostics",
+                            event_name=event.event_name,
+                            handler_name=handler_name,
+                            error_type=type(publication_error).__name__,
+                        )
                     raise
 
     async def _is_event_processed(self, event_id: str) -> bool:

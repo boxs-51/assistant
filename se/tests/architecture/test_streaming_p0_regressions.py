@@ -207,8 +207,8 @@ class _DispatcherContainer:
 
 
 @pytest.mark.asyncio
-async def test_dlq_publish_does_not_mask_original_handler_exception():
-    """Regression for asyncio.create_task(EventBus.publish(...Future...))."""
+@pytest.mark.parametrize("diagnostic_available", [True, False], ids=["queued", "unavailable"])
+async def test_dlq_publish_does_not_mask_original_handler_exception(diagnostic_available, monkeypatch):
     registry = EventRegistry()
     bus = EventBus(
         registry,
@@ -233,14 +233,30 @@ async def test_dlq_publish_does_not_mask_original_handler_exception():
         payload={"chunk": {"ok": True}},
     )
 
+    if not diagnostic_available:
+        def unavailable(_event):
+            raise OSError("diagnostic queue unavailable")
+
+        monkeypatch.setattr(bus, "publish", unavailable)
+
     with pytest.raises(RuntimeError, match="original-handler-error"):
         await dispatcher._execute_handler(failing_handler, source_event)
+
+    if not diagnostic_available:
+        assert bus.queue.empty()
+        return
 
     priority, _sequence, dlq_event, dlq_future = bus.queue.get_nowait()
     assert priority == EventPriority.HIGH
     assert dlq_event.event_name == "system.event.failed"
-    assert dlq_event.payload["failed_handler"] == "failing_handler"
-    assert dlq_event.payload["error_message"] == "original-handler-error"
+    assert dlq_event.session_id == source_event.session_id
+    assert dlq_event.payload == {
+        "failed_event": {"event_name": source_event.event_name, "event_id": source_event.event_id},
+        "failed_handler": "failing_handler",
+        "error_message": "Event handler failed.",
+        "stack_trace": "redacted",
+        "error_type": "RuntimeError",
+    }
     dlq_future.cancel()
 
 
