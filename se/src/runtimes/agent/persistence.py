@@ -1000,7 +1000,6 @@ class DurableAgentStore:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
             grant = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
             if require_active_owner:
-                await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
                 if task is None:
                     raise PermissionError("Agent task access denied.")
@@ -1644,7 +1643,6 @@ class DurableAgentStore:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
             grant = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
             if require_active_owner:
-                await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
                 if task is None:
                     raise PermissionError("Agent task access denied.")
@@ -1825,7 +1823,6 @@ class DurableAgentStore:
                 await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
             grant = await self._lock_renewable_activation_grant(uow, context, catalog) if renewable else None
             if require_active_owner:
-                await uow.agents.lock_task_gc_serialization_fence(bootstrap.task_id)
                 task = await uow.agents.get_owned_task_for_update(bootstrap.task_id, principal)
                 if task is None:
                     raise PermissionError("Agent task access denied.")
