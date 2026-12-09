@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from ...domain.schemas.agent_execution import AgentExecutionLimits
 from ...domain.schemas.identity import Identity
 from ...domain.schemas.renewable_task_lease import RenewableTaskLease, runner_principal_fingerprint
+from ...domain.schemas.task_budget import TaskBudgetReservationKind, task_budget_reservation_fingerprint
 from ...infrastructure.storage.repositories.agent import AgentRepository, LeaseAuthorityConflictError
 from ...infrastructure.storage.repositories.capability_invocations import (
     CapabilityInvocationRepository,
@@ -25,6 +26,7 @@ from ..capability.contracts.invocation import (
     RemoteOutcomeState,
     TERMINAL_INVOCATION_STATES,
 )
+from ..capability.fingerprint import capability_request_fingerprint
 from .contracts.clock import ExecutionClock
 from .contracts.context import AgentExecutionContext
 from .contracts.aggregate import (
@@ -3543,23 +3545,26 @@ class DurableAgentStore:
                 "Conflicting durable tool-call arguments for reused tool_call_id."
             )
 
-    async def require_fresh_taskless_tool_dispatch(
+    async def require_fresh_tool_dispatch(
         self,
+        context: AgentExecutionContext,
         invocation: CapabilityInvocation,
         *,
-        execution_id: str,
-        owner_user_id: str,
         iteration_id: str,
         fresh_lease: Mapping[str, Any],
+        catalog=None,
     ) -> None:
-        """Recheck a taskless lease together with the exact persisted ToolCall."""
+        """Recheck the current lease, saved ToolCall and any Task quota receipt."""
+        execution_id = context.execution_id
+        owner_user_id = context.identity.user_id
         if (not owner_user_id or invocation.execution_id != execution_id
                 or invocation.owner_user_id != owner_user_id):
             raise ExecutionConflictError("Tool invocation changed execution scope.")
         async with self.uow_factory() as uow:
-            execution = await self._lock_fresh_lease_in_uow(uow, execution_id, fresh_lease)
-            if invocation.session_id != execution.session_id:
-                raise ExecutionConflictError("Tool invocation changed session scope.")
+            execution = await self._lock_projection_lease_in_uow(uow, execution_id, fresh_lease)
+            if (invocation.session_id != execution.session_id or context.session_id != execution.session_id
+                    or context.task_id != execution.task_id or context.branch_id != execution.branch_id):
+                raise ExecutionConflictError("Tool invocation changed session or Task scope.")
             call = await uow.agents.get_tool_call(execution_id, invocation.tool_call_id)
             if call is None:
                 raise ExecutionConflictError("Tool dispatch requires its saved ToolCall.")
@@ -3571,7 +3576,28 @@ class DurableAgentStore:
                 "capability_id": invocation.capability_id,
                 "arguments": invocation.arguments,
             })
-            self._require_fresh_lease_now(execution)
+            expected_request = capability_request_fingerprint(
+                capability_id=call.capability_id, capability_version=invocation.capability_version,
+                arguments=call.arguments, target=invocation.target,
+            )
+            if expected_request != invocation.request_fingerprint:
+                raise ExecutionConflictError("Tool invocation differs from its saved arguments.")
+            if execution.task_id is not None:
+                await self.require_live_task_runner_grant_in_uow(
+                    uow, execution, context, fresh_lease, catalog=catalog,
+                )
+                kind = TaskBudgetReservationKind.TOOL_CALL
+                receipt = await uow.agents.get_task_budget_reservation(
+                    execution.task_id, kind.value, call.tool_call_id,
+                    expected_incarnation_generation=fresh_lease["task_lease"]["task_budget_incarnation_generation"],
+                )
+                expected_charge = task_budget_reservation_fingerprint(kind, call.tool_call_id, {
+                    "execution_id": execution.id, "tool_call_id": call.tool_call_id,
+                    "capability_id": call.capability_id, "arguments": call.arguments,
+                })
+                if receipt is None or receipt.payload_fingerprint != expected_charge:
+                    raise ExecutionConflictError("Tool dispatch requires its saved Task quota receipt.")
+            self._require_projection_lease_now(execution, fresh_lease)
             await uow.commit()
 
     async def save_tool_call(self, values: Dict[str, Any], *, fresh_lease: Mapping[str, Any] | None = None):

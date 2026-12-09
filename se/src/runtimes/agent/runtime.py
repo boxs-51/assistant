@@ -358,6 +358,9 @@ class AgentRuntime:
         self,
         context: AgentExecutionContext,
         requests: Sequence[ToolExecutionRequest],
+        *,
+        fresh_lease: Mapping[str, Any] | None = None,
+        iteration_id: str | None = None,
     ) -> None:
         if not requests or not self._uses_task_budget(context):
             return
@@ -368,6 +371,8 @@ class AgentRuntime:
                 self._task_tool_call_payload(request)
                 for request in requests
             ],
+            **({"task_projection_fence": fresh_lease, "iteration_id": iteration_id}
+               if fresh_lease is not None else {}),
         )
 
     def _task_publication_guard(self, context, fresh_lease):
@@ -2847,11 +2852,11 @@ class AgentRuntime:
             ) from error
         context.ensure_active()
 
-    async def _require_fresh_taskless_tool_authority(self, context, iteration_id, fresh_lease, invocation):
+    async def _require_fresh_tool_authority(self, context, iteration_id, fresh_lease, invocation):
         context.ensure_active()
-        await self._durable_store.require_fresh_taskless_tool_dispatch(
-            invocation, execution_id=context.execution_id, owner_user_id=context.identity.user_id,
-            iteration_id=iteration_id, fresh_lease=fresh_lease,
+        await self._durable_store.require_fresh_tool_dispatch(
+            context, invocation, iteration_id=iteration_id, fresh_lease=fresh_lease,
+            catalog=self.personal_agent_catalog,
         )
         context.ensure_active()
 
@@ -3193,10 +3198,8 @@ class AgentRuntime:
                         usage=context.usage,
                     )
 
-                if fresh_lease is not None and (
-                    context.task_id is not None
-                    or getattr(self._tool_execution, "supports_initial_dispatch_guard", False) is not True
-                ):
+                if (fresh_lease is not None
+                        and getattr(self._tool_execution, "supports_initial_dispatch_guard", False) is not True):
                     raise ExecutionConflictError("FRESH_LEASE_TOOL_DISPATCH_UNSUPPORTED")
 
                 # Canonical assembler snapshots always carry capability_ids,
@@ -3234,7 +3237,7 @@ class AgentRuntime:
                 if fresh_lease is not None:
                     for request in tool_requests:
                         request._initial_dispatch_guard = partial(
-                            self._require_fresh_taskless_tool_authority, context, iteration_id, fresh_lease,
+                            self._require_fresh_tool_authority, context, iteration_id, fresh_lease,
                         )
                 tool_activities: dict[str, dict[str, Any]] = {}
                 assistant_text = _extract_text(response.message.content).strip()
@@ -3304,6 +3307,8 @@ class AgentRuntime:
                 await self._reserve_task_tool_calls(
                     context,
                     tool_requests,
+                    iteration_id=iteration_id,
+                    **lease_kwargs,
                 )
                 try:
                     timeout_operation = "tool"

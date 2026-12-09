@@ -8,7 +8,10 @@ from se.src.domain.schemas.agent import AgentDefinition
 from se.src.domain.schemas.identity import Identity
 from se.src.domain.schemas.task_budget import TaskBudgetPolicy
 from se.src.infrastructure.storage.models.sql import agent as models
-from se.src.infrastructure.storage.models.sql.capability import CapabilityInvocationRecord
+from se.src.infrastructure.storage.models.sql.capability.invocation import (
+    CapabilityInvocationAttemptRecord,
+    CapabilityInvocationRecord,
+)
 from se.src.runtimes.agent.persistence import (DurableAgentStore, LeaseAuthorityConflictError,
     RetryControlError, ForkControlError, AggregateControlError)
 from se.src.runtimes.agent.task_budget import TaskBudgetService, TaskBudgetConflictError
@@ -30,7 +33,7 @@ async def graph(tmp_path):
         "AgentTaskAggregateAdmissionRecord", "AgentTranscriptChunkRecord",
         "AgentTranscriptPayloadNodeRecord", "AgentTranscriptRepresentationRecord")
     async with engine.begin() as conn:
-        for model in [getattr(models, n) for n in names] + [CapabilityInvocationRecord]:
+        for model in [getattr(models, n) for n in names] + [CapabilityInvocationRecord, CapabilityInvocationAttemptRecord]:
             await conn.run_sync(model.__table__.create)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     factory = lambda: _Uow(sessions)
