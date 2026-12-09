@@ -37,9 +37,10 @@ class StoredTasks:
     def __init__(self, *records):
         self.records={item.id:item for item in records}
         self.calls=[]
-    async def load_task(self, task_id):
-        self.calls.append(task_id)
-        return self.records.get(task_id)
+    async def load_owned_task(self, task_id, owner_user_id):
+        self.calls.append((task_id, owner_user_id))
+        task = self.records.get(task_id)
+        return task if task is not None and task.created_by == owner_user_id else None
 
 
 @pytest.mark.asyncio
@@ -51,7 +52,7 @@ async def test_f03_owner_can_read_completed_task_from_durable_after_new_coordina
     assert payload.task_id=="task-psf03"
     assert payload.status is AgentTaskStatus.COMPLETED
     assert payload.output["output"]=="provider-finished"
-    assert store.calls==["task-psf03"]
+    assert store.calls==[("task-psf03", "personal-owner")]
     assert coordinator._sessions=={} and coordinator._tasks=={}
 
 
@@ -61,16 +62,18 @@ async def test_f03_new_owner_cannot_read_foreign_durable_task():
     coordinator=MultiAgentCoordinator(AgentRegistry(), durable_store=store)
     with pytest.raises(HTTPException) as err:
         await get_agent_task("task-psf03",coordinator=coordinator,identity=owner("other-user"))
-    assert err.value.status_code in (403,404)
-    assert "provider-finished" not in str(err.value.detail)
+    assert err.value.status_code == 403
+    assert err.value.detail == "Agent task access denied."
+    assert store.calls == [("task-psf03", "other-user")]
 
 
 @pytest.mark.asyncio
-async def test_f03_missing_durable_task_returns_not_found():
+async def test_f03_missing_durable_task_returns_the_same_owner_denial():
     coordinator=MultiAgentCoordinator(AgentRegistry(), durable_store=StoredTasks())
     with pytest.raises(HTTPException) as err:
         await get_agent_task("missing-task",coordinator=coordinator,identity=owner())
-    assert err.value.status_code==404
+    assert err.value.status_code == 403
+    assert err.value.detail == "Agent task access denied."
 
 
 @pytest.mark.asyncio
