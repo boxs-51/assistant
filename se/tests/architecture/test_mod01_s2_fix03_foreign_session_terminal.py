@@ -48,6 +48,7 @@ async def test_foreign_session_gateway_has_one_sanitized_terminal(stream):
         loaded.append(event)
     pipeline.bus.subscribe("provider.failed", observe_failure)
     pipeline.bus.subscribe("session.event.loaded", observe_loaded)
+    baseline_failure_handlers = tuple(pipeline.registry.get_handlers("provider.failed"))
     dispatcher_task = asyncio.create_task(pipeline.dispatcher.start())
     body = {
         "model": "mock",
@@ -91,7 +92,7 @@ async def test_foreign_session_gateway_has_one_sanitized_terminal(stream):
         assert FOREIGN_SESSION not in repr(terminal)
         assert "synthetic-other-org" not in repr(terminal)
         # The Gateway must unsubscribe its per-request failure handler.
-        assert len(pipeline.registry.get_handlers("provider.failed")) == 1
+        assert tuple(pipeline.registry.get_handlers("provider.failed")) == baseline_failure_handlers
         assert pipeline.uow.commits == 0
         assert not pipeline.repo.added_messages
         assert len(failures) == 1

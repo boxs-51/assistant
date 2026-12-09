@@ -24,7 +24,7 @@ async def _invoke(
             raise selection_error
         return selection, identity, True
     runtime._select_authorized_agent=select
-    runtime._selection_policy=lambda: SimpleNamespace(version="mod01-s2-v1")
+    runtime._selection_policy=lambda: SimpleNamespace(mode="ENFORCED", version="mod01-s2-v1")
     runtime._policy_fingerprint=lambda _: "pinned"
     async def publish(event):
         steps.append(("event",event.event_name,event.payload))
@@ -169,10 +169,11 @@ async def test_session_failed_terminal_drains_only_after_sql_commit():
 async def test_a2_durable_preclaim_sql_exception_never_reaches_provider_payload(
     monkeypatch,
 ):
-    steps,_ = await _invoke(
+    steps,service = await _invoke(
         monkeypatch, waiting=False,
         claim_error=RuntimeError("SENSITIVE_SQL_SECRET_IN_EXCEPTION"),
     )
+    service.claim_execution.assert_awaited_once()
     failures = [item[2] for item in steps
                 if len(item) == 3 and item[:2] == ("event", "provider.failed")]
     assert len(failures) == 1
