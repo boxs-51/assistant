@@ -20,10 +20,11 @@ from se.tests.e2e.test_r6_e_remote_reconciliation_faults import (
 from se.src.runtimes.capability.contracts.definition import CapabilityIdempotency
 INVOCATION = "b5-gateway-crash-r6"
 
-async def gateway_child(database, port, trigger, mode):
+async def gateway_child(database, port, trigger, mode, *, owner_user_id=None):
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "se.tests.e2e._b5_gateway_crash_worker",
         str(database), str(port), str(trigger), mode,
+        *([owner_user_id] if owner_user_id else []),
         cwd=str(Path(__file__).resolve().parents[3]),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
     )

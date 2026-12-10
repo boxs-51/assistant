@@ -20,7 +20,7 @@ from se.tests.integration.test_uar01b3_descendant_waiting import graph
 from se.tests.integration.test_uar01b4_resume_committed_tools import prepare_tool_resume, save_resume_receipt
 
 
-async def marked_expired_resume(graph, *, terminal=True):
+async def marked_expired_resume(graph, *, terminal=True, expire=True):
     service, store, context, spec = await prepare_tool_resume(graph, terminal=terminal)
     sessions, _, _ = graph
     # Lineage-only SQLite graph intentionally omits the AgentSession table;
@@ -43,7 +43,10 @@ async def marked_expired_resume(graph, *, terminal=True):
     row = await store.load_execution(context.execution_id)
     assert row.state == "RUNNING"
     assert "_uar_fresh_lease" in row.context_state
-    expiry = await _expire_renewable_fixture(store, context.execution_id)
+    expiry = (
+        await _expire_renewable_fixture(store, context.execution_id)
+        if expire else None
+    )
     row = await store.load_execution(context.execution_id)
     return service, store, context, row, expiry
 

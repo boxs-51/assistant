@@ -277,3 +277,10 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - Frozen source scoped 3/3 PASS: .test-runtime/b5-gateway-pid-r6-crash-final.xml.
 - Full details: docs/checkpoints/current/PS_B5_GATEWAY_PID_CRASH_R6_20261210.md.
 - Next RED-first: authoritative R12-E expired Task receipt -> orphan R6 invocation CAS within a SQL transaction; duplicate, ABA, PG parity; B4 HOLD, ENFORCED OFF, RELEASE HOLD.
+
+## 2026-12-10 - Unified B5 Gateway PID crash / R12-E to F1 hold
+- Base cbe7cd27. Real Gateway PID dies after ClientInvocationLedger terminal, before receipt for the SAME B5 marked Task/R6 ToolCall.
+- R12-E takeover succeeds with SQL recovery receipt and unchanged used_tool_calls; F1 correctly defers RECOVERY_RECONCILIATION_REQUIRED, so F2/F3 do not run on this orphan.
+- Scoped tests: 3 TCP E2E PASS and 3 F1/F2/F3 clean-input controls PASS; no PG run or production edits.
+- Checkpoint: docs/checkpoints/current/PS_B5_GATEWAY_PID_R12_E_F1_F2_F3_CHAIN_20261210.md.
+- Next authority: bind orphan R6 CAS and terminal projection to R12-E expired Task receipt before F1; RED-first duplicates, ABA, rollback and PG parity. B4 HOLD / ENFORCED OFF / RELEASE HOLD.

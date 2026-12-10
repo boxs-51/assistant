@@ -105,3 +105,5 @@ On each actual release, record branch, exact reviewed HEAD, affected owner docum
 
 
 - [B5 actual Gateway PID crash, R6 terminal-frame fail-closed evidence](checkpoints/current/PS_B5_GATEWAY_PID_CRASH_R6_20261210.md): test-only OS-killed Gateway and client-ledger reconciliation; production orphan RUNNING->WAITING authority still HOLD.
+
+- [B5 Gateway PID crash / unified R12-E to F1 HOLD](checkpoints/current/PS_B5_GATEWAY_PID_R12_E_F1_F2_F3_CHAIN_20261210.md): same Task + R6 invocation physical PID crash, atomic R12-E, F1 fail-closed and separate F2/F3 positive controls; incomplete automated orphan recovery.

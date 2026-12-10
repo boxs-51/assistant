@@ -9,6 +9,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import se.src.infrastructure.storage.core.unit_of_work  # noqa: F401
 from se.src.infrastructure.storage.repositories.capability_invocations import SqlCapabilityInvocationStore
+from se.src.runtimes.capability.contracts.invocation import ExistingInvocationContinuationMode
+from se.tests.integration.test_r7_f_resume_claim_atomicity import (
+    CAPABILITY as B5_CAPABILITY, USER as B5_USER, INVOCATION as B5_INVOCATION,
+    K2 as B5_CONNECTION,
+)
 from se.src.runtimes.capability.contracts.error import CapabilityError
 from se.src.runtimes.capability.contracts.error import REMOTE_RESULT_RECONCILIATION_REQUIRED
 from se.tests.integration.test_uar01b3_lineage_activation import _Uow
@@ -20,11 +25,13 @@ INVOCATION = "b5-gateway-crash-r6"
 SESSION = "r6e-session-1"
 
 
-async def main(db_path, port, marker_file, mode):
+async def main(db_path, port, marker_file, mode, owner_user_id=None):
     engine = create_async_engine("sqlite+aiosqlite:///" + db_path)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     runtime_store = SqlCapabilityInvocationStore(lambda: _Uow(sessions))
-    app, catalog, connections = _build_gateway_app()
+    app, catalog, connections = _build_gateway_app(
+        websocket_user_id=(owner_user_id or B5_USER) if mode == "b5_dispatch" else "r6e-user-1",
+    )
     capability, wire = _server_runtime(catalog, connections, store=runtime_store)
     config = uvicorn.Config(
         app, host="127.0.0.1", port=int(port), log_level="error",
@@ -38,7 +45,19 @@ async def main(db_path, port, marker_file, mode):
         print("B5_GATEWAY_PID_READY", os.getpid(), mode, flush=True)
         trigger = Path(marker_file)
         await _wait_until_async(trigger.is_file, timeout=25)
-        if mode == "dispatch":
+        if mode == "b5_dispatch":
+            observed = await wire.get(B5_INVOCATION)
+            assert observed is not None
+            assert observed.capability_id == B5_CAPABILITY
+            print("B5_GATEWAY_MARKED_DISPATCH_BEGIN", os.getpid(), observed.revision, flush=True)
+            result = await capability.continue_invocation(
+                B5_INVOCATION, target_connection_id=B5_CONNECTION,
+                mode=ExistingInvocationContinuationMode.DISPATCH_NOT_DISPATCHED,
+                expected_revision=observed.revision,
+                expected_request_fingerprint=observed.request_fingerprint,
+            )
+            print("B5_GATEWAY_MARKED_DISPATCH_RESULT", result, flush=True)
+        elif mode == "dispatch":
             print("B5_GATEWAY_DISPATCH_BEGIN", os.getpid(), flush=True)
             result = await capability.execute_capability(
                 CAPABILITY_ID, {"value": "crash-window"},
