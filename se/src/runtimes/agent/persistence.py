@@ -2456,7 +2456,6 @@ class DurableAgentStore:
                         or claim.checkpoint_id != row.current_checkpoint_id
                         or claim.plan_fingerprint != resume_plan.plan_fingerprint
                         or resume_plan_fingerprint(resume_plan) != claim.plan_fingerprint
-                        or resume_plan.has_tool_dispatch_actions
                         or consumed.execution_id != row.id or consumed.checkpoint_id != claim.checkpoint_id
                         or consumed.consumed_execution_revision != revision
                         or consumed.source_execution_revision != claim.expected_execution_revision
@@ -3896,6 +3895,30 @@ class DurableAgentStore:
             record = await uow.agents.get_tool_result(execution_id, tool_call_id)
             await uow.commit()
             return record
+
+    async def require_leased_resume_dispatch_receipts(self, context, plan, fresh_lease, *, catalog=None):
+        async with self.uow_factory() as uow:
+            row = await self._lock_projection_lease_in_uow(uow, context.execution_id, fresh_lease)
+            await self.require_live_task_runner_grant_in_uow(uow, row, context, fresh_lease, catalog=catalog)
+            if row.revision != plan.expected_execution_revision + 1 or row.current_checkpoint_id != plan.checkpoint_id:
+                raise ExecutionConflictError("Leased resume runner claim changed.")
+            for action in plan.invocation_actions:
+                if action.action is ResumeInvocationActionKind.REUSE_COMMITTED:
+                    continue
+                call = await uow.agents.get_tool_call(row.id, action.tool_call_id)
+                if call is None or call.invocation_id != action.invocation_id:
+                    raise ExecutionConflictError("Leased resume saved ToolCall changed.")
+                kind = TaskBudgetReservationKind.TOOL_CALL
+                receipt = await uow.agents.get_task_budget_reservation(
+                    row.task_id, kind.value, call.tool_call_id,
+                    expected_incarnation_generation=fresh_lease["task_lease"]["task_budget_incarnation_generation"])
+                fingerprint = task_budget_reservation_fingerprint(kind, call.tool_call_id, {
+                    "execution_id": row.id, "tool_call_id": call.tool_call_id,
+                    "capability_id": call.capability_id, "arguments": call.arguments})
+                if receipt is None or receipt.payload_fingerprint != fingerprint:
+                    raise ExecutionConflictError("Leased resume dispatch requires its saved Task quota receipt.")
+            self._require_projection_lease_now(row, fresh_lease)
+            await uow.commit()
 
     async def load_leased_resume_tool_results(
         self, context: AgentExecutionContext, plan: ResumePlan,

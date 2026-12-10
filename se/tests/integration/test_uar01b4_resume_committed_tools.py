@@ -136,16 +136,38 @@ async def test_leased_resume_only_adopts_committed_tool_batch_before_ack(graph, 
             ack.assert_awaited_once()
             agent._execute_loop.assert_awaited_once()
         else:
-            with pytest.raises(ExecutionConflictError, match="RENEWABLE_RESUME_PREACK_UNSUPPORTED"):
+            with pytest.raises(ExecutionConflictError, match="saved Task quota receipt"):
                 await agent.run_owned_task_resume(supervisor, context, spec, on_ready=ack)
             ack.assert_not_awaited()
             agent._execute_loop.assert_not_awaited()
             row = await store.load_execution(context.execution_id)
-            assert row.state == "WAITING" and row.revision == spec.plan.expected_execution_revision
+            assert row.state == "WAITING" and row.revision == spec.plan.expected_execution_revision + 2
         assert tools.mock_calls == []
         after = await service.get_budget(context.task_id)
         assert after.active_executions == before.active_executions
         assert after.active_parallel_agents == before.active_parallel_agents
+        assert after.used_tool_calls == before.used_tool_calls
+    finally:
+        await supervisor.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_leased_resume_not_dispatched_fails_closed_without_saved_quota(graph):
+    service, store, context, spec = await prepare_tool_resume(graph, terminal=False)
+    agent = runtime(service, store)
+    agent._tool_execution = AsyncMock()
+    agent._execute_loop = AsyncMock()
+    ack = AsyncMock()
+    supervisor = AgentExecutionSupervisor()
+    before = await service.get_budget(context.task_id)
+    try:
+        with pytest.raises(ExecutionConflictError, match="saved Task quota receipt"):
+            await agent.run_owned_task_resume(supervisor, context, spec, on_ready=ack)
+        ack.assert_not_awaited()
+        agent._execute_loop.assert_not_awaited()
+        agent._tool_execution.continue_invocations.assert_not_awaited()
+        agent._tool_execution.execute_many.assert_not_awaited()
+        after = await service.get_budget(context.task_id)
         assert after.used_tool_calls == before.used_tool_calls
     finally:
         await supervisor.shutdown()

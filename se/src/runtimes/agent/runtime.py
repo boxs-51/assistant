@@ -1185,7 +1185,7 @@ class AgentRuntime:
 
         if consumed.renewable_lease is not None and (
                 fresh_lease != consumed.renewable_lease.projection_fence(context.execution_id)
-                or plan.has_tool_dispatch_actions):
+):
             raise ExecutionConflictError("RENEWABLE_RESUME_PREACK_FENCE_REQUIRED")
         await self._activate_claimed_resume_context(
             context, plan, consumed, fresh_lease=fresh_lease,
@@ -1194,6 +1194,10 @@ class AgentRuntime:
         context.begin_iteration_budget()
         try:
             records = ()
+            if fresh_lease is not None and plan.has_tool_dispatch_actions:
+                await self._durable_store.require_leased_resume_dispatch_receipts(
+                    context, plan, fresh_lease, catalog=self.personal_agent_catalog)
+                raise ExecutionConflictError("RENEWABLE_RESUME_DISPATCH_NOT_YET_ENABLED")
             if fresh_lease is None:
                 resumed_results = await self._execute_resume_plan_actions(context, plan)
             elif plan.ordered_tool_call_ids or plan.invocation_actions:
@@ -2506,7 +2510,7 @@ class AgentRuntime:
     async def run_owned_task_resume(self, supervisor, context, spec, *, on_ready):
         plan = spec.plan
         if (spec.lease_owner_instance_id != self._fresh_lease_owner_instance_id
-                or not callable(on_ready) or plan.has_tool_dispatch_actions or context.resume_pending_tool_calls
+                or not callable(on_ready) or context.resume_pending_tool_calls
                 or resume_plan_fingerprint(plan) != plan.plan_fingerprint
                 or context.identity.user_id != plan.target_user_id
                 or any(getattr(context, k) != getattr(plan, k) for k in (
