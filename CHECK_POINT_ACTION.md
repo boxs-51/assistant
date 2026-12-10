@@ -9,6 +9,24 @@ Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02
 
 ## Current action — read this first
 
+### 2026-12-11 - Main Issue/CI reconciliation and R06 resume
+
+Main 2eff71ab; E:/assistant, development/personal-20261210. All 14 open Issue bodies reviewed; scope-level source/evidence mapping, not full Alpha acceptance. No Issue/PR mutations.
+
+| Issues | Personal disposition and evidence/gap |
+|---|---|
+| #649 | PARTIAL: scoped SQL/CAS restore and Memory migration tests; full historical DB integrity matrix unverified. |
+| #652, #663 | PARTIAL: client_invocation_ledger.py, HITL/ledger tests and composed MCP approval/deny/restart; complete cross-OS lifecycle proof missing. |
+| #653, #664 | PARTIAL: UAR/Skill/identity contracts and scoped tests; Agent Memory parity and mixed-client matrix open. |
+| #656 | PARTIAL DOC: README, index, Personal roadmap and this ledger; independent review not proven. |
+| #650, #661 | HOLD: OTP/logout source/tests present; distributed Redis/PG17 proof deferred, auth guarantees preserved. |
+| #651, #662 | SECURITY_HOLD: portable baseline is not physical Native proof; no activation. |
+| #655, #665 | BLOCKED: exact-main CI failed before pytest; full regression and release evidence missing. |
+| #654, #657 | DEFERRED: expansion and historical Alpha execution order; retain technical obligations. |
+
+Totals 6 PARTIAL / 4 HOLD / 2 BLOCKED / 2 DEFERRED; 0 closed. CI run 48593781017: Linux setup Python FAIL, Windows 2 dependency install FAIL, all tests skipped. Raw logs unavailable. fb2d7b84 fixes conflicting asyncpg 0.31/0.32 pins; direct-pin scan RED -> GREEN {}, full install/CI unverified. R06 Client 2/2 PASS on fb2d7b84, JUnit .test-runtime/r06-main-2eff71ab-client.xml. Server lifecycle/readback timeout 45s, no JUnit, matching test processes 0. Alembic heads timeout 12s. No behavioral RED established. Next bounded R06 selectors then composed restore and R03/R04/R07. B4/PG01/release HOLD, ENFORCED OFF, no multi-channel or live DB/provider. No push in this slice.
+
+
 Candidate `add4e68132906c81b7b74fc948711825766ee9d4` reuses the ordered committed Tool batch before the renewable Task resume ACK. Thirty R7/resume tests and seven Tool loopback tests passed. Missing Tool dispatch remains outside the current leased ResumeClaim path. ENFORCED OFF and release HOLD. [Resume evidence](docs/personal_server/IMPLEMENTATION.md#dùng-lại-kết-quả-tool-đã-commit-khi-agent-task-tiếp-tục)
 
 Candidate `4f2a34e219729d31de90f81de667d150f17b9b67` rechecks Server authority before a new leased Remote Tool enters the Desktop driver after HITL. Thirty-eight Agent and risk tests, 45 transport tests and 469 Desktop tests passed. Three SQLite/loopback root Task scenarios covered approval, grant revocation and lease expiry during HITL. The current Personal profile passed signed MCP approval/denial, restart and six WebView2 restore checks. Pending Tool continuation and invocation-bound HITL V2 consent remain open. ENFORCED OFF and release HOLD. [Server authority evidence](docs/personal_server/IMPLEMENTATION.md#kiểm-quyền-server-ở-bước-cuối-sau-hitl)
