@@ -245,3 +245,21 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - Read-only environment preflight: tools/r14_pg01_preflight.py (project venv, --strict).
 
 **Last change:** 2026-11-17; Windows Job Object cleanup P1 exact-SHA tests PASS; independent review pending, no A2, Main unchanged.
+
+
+---
+
+## 2026-12-10 — B5 marked renewable Task / active development handoff
+
+**Active integration branch:** integration/personal-20261210; **frozen code/test source:** 1b269a29efd9d680c80758a7812a1a9081fd7e41.
+**Development only:** B4 HOLD / ENFORCED OFF / RELEASE HOLD, no merge, push or deploy.
+**Main E:/assistant:** untouched dirty WIP; saved Git-status SHA-256 matched before/after work.
+
+- B5-E R12 expired marked Task takeover: c98bbb2d (exact transaction-local SQL lease/receipt/budget proof).
+- B5-F1/F2 renewable recovery: 4652c7b7 (source authority and new marked runner claim/lease; grant-bound epoch still HOLD).
+- B5-F3 physical Tool continuation: a85be804 (R6 terminal/reuse, TCP dispatch, receipt tamper and generation ABA guarded).
+- B5 real worker PID death/restart: 1b269a29 (OS kill worker A, R12 takeover, independently restarted worker B, no second Tool charge).
+- **Fresh 18/18 PASS, 0 FAIL/ERROR/SKIP on frozen source**, seven bounded serial SQLite batches. Evidence: docs/checkpoints/current/PS_B5_FINAL_ACCEPTANCE_20261210.md; XML .test-runtime/b5-final-acceptance-01.xml through -07.xml.
+- **Still HOLD:** PostgreSQL parity; kill actual Uvicorn Gateway mid Tool frame; grant-epoch revoke/regrant reproof; full B3/B4 release matrix; cooperative R7-G RECOVERY without canonical R12-E receipt.
+
+**Next checkpoint action:** bounded PostgreSQL RED-first and grant-epoch authority proof, then true Gateway-PID in-flight crash/reconnect before any B4 release proposal.

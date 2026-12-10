@@ -93,3 +93,10 @@ The Git history preserves original paths and full contents. Existing AE-R0..R14 
 When a new contract supersedes an old one, update **this index plus the old document's authority classification**. Archive physically only when no live doc, source, test, release gate or external consumer requires the old path; otherwise retain it, mark its status, and link to the replacement. Never mass-delete evidence, rewrite historical results or convert prior approvals to fresh authorization.
 
 On each actual release, record branch, exact reviewed HEAD, affected owner documents, external callers, test matrix and explicit release state. The AOS-2 draft is **not the only current system contract**, and this navigation page does not transfer authority from AE, CTX, CAS, Skill, Provider or Auth owners.
+
+
+## B5 marked Task recovery — development evidence (2026-12-10)
+
+- [B5 final scoped acceptance, 18/18 frozen-source tests](checkpoints/current/PS_B5_FINAL_ACCEPTANCE_20261210.md).
+- [R12-E expired lease takeover](checkpoints/current/PS_B5_E_MARKED_EXPIRED_TAKEOVER_20261210.md), [R12-F2 renewable reactivation](checkpoints/current/PS_B5_F2_MARKED_RECOVERY_LEASE_20261210.md), [R12-F3 physical TCP Tool continuation](checkpoints/current/PS_B5_F3_TCP_RECOVERY_20261210.md), and [two-PID worker crash/restart](checkpoints/current/PS_B5_TWO_PID_RECOVERY_20261210.md).
+- Classification: DEVELOPMENT EVIDENCE ONLY; B4 HOLD / ENFORCED OFF / RELEASE HOLD. PostgreSQL parity, grant epoch reproof and real Uvicorn Gateway PID mid-send crash are NOT certified.
