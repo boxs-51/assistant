@@ -4143,6 +4143,15 @@ class TaskBudgetService:
                     except SafePointReconstructionError as exc:
                         raise TaskBudgetConflictError(str(exc)) from exc
 
+                    # B5: prove the expired marked runner in the same UoW
+                    # before staging its REF_BACKED recovery checkpoint.
+                    await uow.agents.arm_expired_marked_task_recovery(
+                        execution_id,
+                        observed_owner_instance_id=observed_owner_instance_id,
+                        observed_lease_generation=observed_lease_generation,
+                        observed_lease_expires_at=observed_lease_expires_at,
+                        takeover_now_utc=takeover_now_utc,
+                    )
                     budget = _budget_from_record(budget_record)
                     if budget.active_executions <= 0:
                         raise TaskBudgetConflictError(

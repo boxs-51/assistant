@@ -105,6 +105,7 @@ class AgentRepository(BaseRepository):
         self.session = session
         self._staged_task_checkpoints = {}
         self._task_publication_proofs = {}
+        self._expired_task_recovery_proofs = {}
 
     async def _insert_immutable_do_nothing(
         self,
@@ -1400,6 +1401,86 @@ class AgentRepository(BaseRepository):
     def _marked_task_lease(cls, row):
         return row is not None and row.task_id is not None and cls._fresh_marker(row.context_state)
 
+    async def arm_expired_marked_task_recovery(
+        self, execution_id, *, observed_owner_instance_id, observed_lease_generation,
+        observed_lease_expires_at, takeover_now_utc,
+    ):
+        """Prove the expired Task lease under canonical locks, in this UoW only."""
+        candidate = await self.get_execution(execution_id)
+        if not self._marked_task_lease(candidate):
+            return None
+        lease = self._require_task_lease_identity(candidate)
+        task = await self.lock_task_gc_serialization_fence(lease.task_id)
+        budget = await self.get_task_budget_for_update(lease.task_id)
+        branch = await self.get_task_branch_for_update(lease.branch_id)
+        row = await self.lock_execution_mutation(execution_id)
+        expiry = row.lease_expires_at
+        if expiry is not None and expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        expected = _require_lease_utc_datetime(
+            observed_lease_expires_at, field="observed_lease_expires_at",
+        )
+        cutoff = _require_lease_utc_datetime(takeover_now_utc, field="takeover_now_utc")
+        now = datetime.now(timezone.utc)
+        if (
+            self._require_task_lease_identity(row) != lease
+            or row.state != "RUNNING"
+            or row.owner_instance_id != observed_owner_instance_id
+            or row.lease_generation != observed_lease_generation
+            or expiry != expected or expiry is None
+            or expiry > cutoff or expiry > now or cutoff > now + timedelta(seconds=2)
+            or task is None or task.status != "RUNNING" or task.session_id != row.session_id
+            or (not lease.delegated and task.assigned_agent_id != row.agent_id)
+            or budget is None or budget.state != "OPEN"
+            or budget.incarnation_generation != lease.task_budget_incarnation_generation
+            or budget.active_executions <= 0 or budget.active_branches <= 0
+            or (lease.delegated and budget.active_parallel_agents <= 0)
+            or branch is None or branch.task_id != lease.task_id
+            or branch.resolution_state != "OPEN"
+            or branch.current_execution_id != row.id
+            or branch.parent_branch_id != lease.parent_branch_id
+        ):
+            self._fresh_conflict("Expired marked Task takeover scope changed.")
+        for kind, key in (("NEW_EXECUTION", row.id), ("BRANCH", lease.branch_id)):
+            if await self.get_task_budget_reservation(
+                lease.task_id, kind, key,
+                expected_incarnation_generation=lease.task_budget_incarnation_generation,
+            ) is None:
+                self._fresh_conflict("Expired Task admission receipt missing.")
+        if lease.activation_kind != "ROOT":
+            await self._require_descendant_lease_admission(row, lease, task, branch)
+        if lease.lease_generation > 1:
+            await self._require_consumed_resume_proof(row, lease, task)
+        self._expired_task_recovery_proofs[execution_id] = {
+            "transaction": self.session.sync_session.get_transaction(),
+            "source_revision": row.revision,
+            "source_marker": lease.marker(),
+            "owner_instance_id": observed_owner_instance_id,
+            "lease_generation": observed_lease_generation,
+            "lease_expires_at": expected,
+        }
+        return lease
+
+    def _expired_marked_takeover_proof(self, row):
+        proof = self._expired_task_recovery_proofs.get(row.id) if row is not None else None
+        expiry = getattr(row, "lease_expires_at", None)
+        if expiry is not None and expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        if (
+            proof is None
+            or proof["transaction"] is not self.session.sync_session.get_transaction()
+            or row.state != "RUNNING"
+            or row.revision != proof["source_revision"]
+            or row.owner_instance_id != proof["owner_instance_id"]
+            or row.lease_generation != proof["lease_generation"]
+            or expiry != proof["lease_expires_at"]
+            or expiry is None or expiry > datetime.now(timezone.utc)
+            or not self._marked_task_lease(row)
+            or row.context_state["_uar_fresh_lease"] != proof["source_marker"]
+        ):
+            return None
+        return proof
+
     async def save_renewable_root_execution(self, values, *, lease: RenewableTaskLease, lease_seconds: float, principal_fingerprint=None):
         """Internal R8 admission insert, after capacity and reservations are staged."""
         if (not isinstance(lease, RenewableTaskLease) or lease.lease_generation != 1
@@ -2238,7 +2319,42 @@ class AgentRepository(BaseRepository):
             }
         )
         row = await self.lock_execution_mutation(execution_id)
-        if row is None or self._fresh_marker(row.context_state):
+        if row is None:
+            return None
+        if self._marked_task_lease(row):
+            proof = self._expired_marked_takeover_proof(row)
+            if (
+                proof is None
+                or proof["source_revision"] != expected_revision
+                or proof["owner_instance_id"] != observed_owner_instance_id
+                or proof["lease_generation"] != observed_lease_generation
+                or proof["lease_expires_at"] != observed_lease_expires_at
+            ):
+                return None
+            checkpoint = await self.get_execution_checkpoint(checkpoint_id)
+            metadata = dict(getattr(checkpoint, "metadata_json", None) or {})
+            fingerprint = metadata.get("r12_recovery_fingerprint")
+            if (
+                checkpoint is None
+                or checkpoint.execution_id != row.id
+                or checkpoint.execution_revision != expected_revision + 1
+                or not isinstance(fingerprint, str)
+                or len(fingerprint) != 64
+                or metadata.get("r12_recovery_receipt", {}).get("source_revision")
+                != expected_revision
+            ):
+                return None
+            previous_context = dict(row.context_state or {})
+            for key in ("_uar_fresh_lease", "_uar_runner_seed", "_uar_runner_claim"):
+                previous_context.pop(key, None)
+            previous_context["_uar_recovery_source"] = {
+                "version": 1,
+                "source_lease": proof["source_marker"],
+                "source_revision": expected_revision,
+                "recovery_fingerprint": fingerprint,
+            }
+            next_values["context_state"] = previous_context
+        elif self._fresh_marker(row.context_state):
             return None
         result = await self.session.execute(
             update(AgentExecutionRecord)
@@ -3520,6 +3636,11 @@ class AgentRepository(BaseRepository):
         return existing
 
     async def _guard_checkpoint_write(self, execution_id, fresh_lease):
+        if fresh_lease is None and execution_id in self._expired_task_recovery_proofs:
+            row = await self.lock_execution_mutation(execution_id)
+            if self._expired_marked_takeover_proof(row) is None:
+                self._fresh_conflict("Expired Task recovery transaction lost its proof.")
+            return row
         return await self._guard_projection_write(execution_id, fresh_lease)
 
     async def save_execution_checkpoint(self, values: Dict[str, Any], *, fresh_lease=None):

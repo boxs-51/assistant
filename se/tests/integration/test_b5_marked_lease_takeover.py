@@ -1,0 +1,161 @@
+"""B5 RED-first: R12-E must atomically take over one expired marked Task lease."""
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import update
+from se.src.infrastructure.storage.models.sql.agent import AgentIterationRecord
+from se.src.infrastructure.storage.repositories.agent import AgentRepository
+from se.src.infrastructure.storage.models.sql.agent.session import AgentSessionRecord
+from se.src.runtimes.agent.persistence import LeaseAuthorityConflictError
+from se.src.runtimes.agent.task_budget import TaskBudgetConflictError
+
+from se.src.runtimes.agent.recovery_planning import AgentRecoveryPlanningService, RecoveryPlanRejected
+from se.tests.integration.test_r12_f2_recovery_activation import _Capabilities, _plan_and_claim
+from se.src.runtimes.agent.recovery_activation import AgentRecoveryActivationService
+from se.tests.integration.test_r12_h1a_stale_running_evacuation import _expire_renewable_fixture
+from se.tests.integration.test_uar01b3_descendant_waiting import graph
+from se.tests.integration.test_uar01b4_resume_committed_tools import prepare_tool_resume, save_resume_receipt
+
+
+async def marked_expired_resume(graph):
+    service, store, context, spec = await prepare_tool_resume(graph, terminal=True)
+    sessions, _, _ = graph
+    # Lineage-only SQLite graph intentionally omits the AgentSession table;
+    # R12-F1 requires that principal provenance, so attach it in B5 fixture.
+    async with sessions.kw["bind"].begin() as conn:
+        await conn.run_sync(AgentSessionRecord.__table__.create)
+    async with sessions.begin() as session:
+        session.add(AgentSessionRecord(
+            id=context.session_id, owner_user_id=context.identity.user_id,
+            status="ACTIVE",
+        ))
+    await save_resume_receipt(graph, context)
+    async with sessions.begin() as session:
+        await session.execute(update(AgentIterationRecord).where(
+            AgentIterationRecord.execution_id == context.execution_id,
+            AgentIterationRecord.iteration == 1,
+        ).values(inference_request_id=f"{context.execution_id}:inference:1"))
+    consumed = await store.consume_resume_claim(spec)
+    assert consumed.renewable_lease is not None
+    row = await store.load_execution(context.execution_id)
+    assert row.state == "RUNNING"
+    assert "_uar_fresh_lease" in row.context_state
+    expiry = await _expire_renewable_fixture(store, context.execution_id)
+    row = await store.load_execution(context.execution_id)
+    return service, store, context, row, expiry
+
+
+@pytest.mark.asyncio
+async def test_b5_expired_marked_task_takeover_emits_proven_recovery_receipt(graph):
+    service, store, context, before, expiry = await marked_expired_resume(graph)
+    budget_before = await service.get_budget(context.task_id)
+    revision = await service.recover_task_scoped_execution(
+        context.task_id,
+        execution_id=context.execution_id,
+        observed_owner_instance_id=before.owner_instance_id,
+        observed_lease_generation=before.lease_generation,
+        observed_lease_expires_at=expiry,
+        takeover_now_utc=datetime.now(timezone.utc),
+        observed_revision=before.revision,
+    )
+    recovered = await store.load_execution(context.execution_id)
+    checkpoint = await store.load_current_checkpoint(context.execution_id)
+    budget_after = await service.get_budget(context.task_id)
+    assert revision == before.revision + 1
+    assert recovered.state == "WAITING" and recovered.wait_reason == "RECOVERY"
+    assert recovered.owner_instance_id is None and recovered.lease_expires_at is None
+    assert recovered.lease_generation == before.lease_generation + 1
+    assert checkpoint.metadata["r12_recovery_fingerprint"]
+    assert checkpoint.metadata["r12_recovery_receipt"]["observed_lease_generation"] == before.lease_generation
+    assert budget_after.active_executions == budget_before.active_executions - 1
+    assert budget_after.used_executions == budget_before.used_executions
+
+
+def takeover_args(context, before, expiry):
+    return dict(
+        execution_id=context.execution_id,
+        observed_owner_instance_id=before.owner_instance_id,
+        observed_lease_generation=before.lease_generation,
+        observed_lease_expires_at=expiry,
+        takeover_now_utc=datetime.now(timezone.utc),
+        observed_revision=before.revision,
+    )
+
+
+@pytest.mark.asyncio
+async def test_b5_marked_takeover_replay_preserves_single_release(graph):
+    service, store, context, before, expiry = await marked_expired_resume(graph)
+    args = takeover_args(context, before, expiry)
+    first = await service.recover_task_scoped_execution(context.task_id, **args)
+    saved = await service.get_budget(context.task_id)
+    replayed = await service.recover_task_scoped_execution(context.task_id, **args)
+    assert first == replayed == before.revision + 1
+    assert (await service.get_budget(context.task_id)).model_dump() == saved.model_dump()
+    row = await store.load_execution(context.execution_id)
+    assert row.context_state["_uar_recovery_source"]["source_lease"] == before.context_state["_uar_fresh_lease"]
+
+
+@pytest.mark.asyncio
+async def test_b5_marked_takeover_lost_final_cas_rolls_back_all(graph, monkeypatch):
+    service, store, context, before, expiry = await marked_expired_resume(graph)
+    budget = await service.get_budget(context.task_id)
+    async def lost_cas(self, *args, **kwargs):
+        return None
+    monkeypatch.setattr(AgentRepository, "compare_and_set_recovery_waiting_execution", lost_cas)
+    with pytest.raises(TaskBudgetConflictError):
+        await service.recover_task_scoped_execution(
+            context.task_id, **takeover_args(context, before, expiry),
+        )
+    after = await store.load_execution(context.execution_id)
+    assert after.state == "RUNNING" and after.revision == before.revision
+    assert after.lease_generation == before.lease_generation
+    assert after.context_state == before.context_state
+    assert (await service.get_budget(context.task_id)).model_dump() == budget.model_dump()
+    async with store.uow_factory() as uow:
+        assert await uow.agents.get_execution_checkpoint(
+            f"{context.execution_id}:checkpoint:{before.revision + 1}",
+        ) is None
+        assert await uow.agents.get_task_budget_reservation(
+            context.task_id, "RELEASE_EXECUTION",
+            f"{context.execution_id}:{before.revision + 1}",
+        ) is None
+
+
+@pytest.mark.asyncio
+async def test_b5_marked_takeover_rejects_stale_generation_aba(graph):
+    service, store, context, before, expiry = await marked_expired_resume(graph)
+    budget = await service.get_budget(context.task_id)
+    async with store.uow_factory() as uow:
+        row = await uow.agents.get_execution(context.execution_id)
+        next_generation = before.lease_generation + 2
+        row.lease_generation = next_generation
+        row.context_state = {
+            **row.context_state,
+            "_uar_fresh_lease": {
+                **row.context_state["_uar_fresh_lease"],
+                "lease_generation": next_generation,
+            },
+        }
+        await uow.commit()
+    with pytest.raises((LeaseAuthorityConflictError, TaskBudgetConflictError)):
+        await service.recover_task_scoped_execution(
+            context.task_id, **takeover_args(context, before, expiry),
+        )
+    after = await store.load_execution(context.execution_id)
+    assert after.state == "RUNNING" and after.lease_generation == next_generation
+    assert (await service.get_budget(context.task_id)).model_dump() == budget.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_b5_f1_rebuilds_marked_source_recovery_plan_after_takeover(graph):
+    service, store, context, before, expiry = await marked_expired_resume(graph)
+    await service.recover_task_scoped_execution(
+        context.task_id, **takeover_args(context, before, expiry),
+    )
+    plan = await AgentRecoveryPlanningService(
+        store.uow_factory, _Capabilities(),
+    ).build_recovery_plan(context.execution_id)
+    current = await store.load_execution(context.execution_id)
+    assert plan.expected_execution_revision == current.revision
+    assert plan.recovery_fingerprint == current.context_state["_uar_recovery_source"]["recovery_fingerprint"]
+    assert plan.target_trigger.value == "SERVER_RECOVERY"
