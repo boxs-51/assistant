@@ -292,3 +292,9 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - Frozen source 3/3 PASS in .test-runtime/b5-gateway-pid-two-windows-final.xml, including pre-terminal R12-F1 HOLD and R6 Gateway PID crash control.
 - Checkpoint: docs/checkpoints/current/PS_B5_GATEWAY_PID_POST_TERMINAL_FULL_CHAIN_20261210.md.
 - Pre-terminal orphan R6 STILL HOLD: RECOVERY_RECONCILIATION_REQUIRED; no SQL-bound R12-E orphan reconciling/projection authority. B4 HOLD, ENFORCED OFF, RELEASE HOLD.
+
+## 2026-12-10 - B5 orphan R6 receipt-scoped arm CAS
+- Base c411016d; R12-E receipt + checkpoint + TaskBudget incarnation verified under SQL locks. RUNNING/IN_FLIGHT invocation + current RUNNING attempt CAS to WAITING/OUTCOME_UNKNOWN and FAILED marker, atomically.
+- RED-first stale Gateway update_attempt overwritten FAILED marker; fixed with invocation serialization and terminal-attempt state CAS.
+- Frozen 5/5 B5 arm/replay/ABA/rollback/stale writer PASS; R6 SQL lifecycle and Gateway crash 2/2 PASS.
+- Checkpoint: docs/checkpoints/current/PS_B5_ORPHAN_R6_ARM_CAS_20261210.md. F1 still HOLD until R6 terminal + ToolResult committed by canonical SQL proof.

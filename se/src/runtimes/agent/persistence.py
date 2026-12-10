@@ -3831,6 +3831,20 @@ class DurableAgentStore:
         )
         return execution
 
+    async def arm_marked_recovery_r6_orphan(
+        self, *, execution_id: str, invocation_id: str,
+        expected_invocation_revision: int, expected_attempt_id: str,
+    ) -> bool:
+        """R12-E receipt-scoped orphan R6 CAS; never authorizes a terminal result."""
+        async with self.uow_factory() as uow:
+            result = await uow.agents.cas_marked_recovery_r6_orphan(
+                execution_id, invocation_id,
+                expected_invocation_revision=expected_invocation_revision,
+                expected_attempt_id=expected_attempt_id,
+            )
+            await uow.commit()
+            return result
+
     async def save_tool_result(
         self,
         values: Dict[str, Any],

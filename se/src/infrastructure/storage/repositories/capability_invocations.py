@@ -758,12 +758,31 @@ class SqlCapabilityInvocationStore:
         # Retain the durable value independently of the in-process attempt copy.
         values.pop("metadata")
         values["error"] = jsonable_encoder(values["error"])
+        if attempt.state not in TERMINAL_INVOCATION_STATES:
+            raise RuntimeError("Attempt completion must be terminal.")
         async with self._uow_factory() as uow:
-            await uow.session.execute(
+            repo = getattr(uow, "capability_invocations", None)
+            if repo is None:
+                repo = CapabilityInvocationRepository(uow.session)
+            await repo.lock_invocation_gc_serialization_fence(
+                attempt.invocation_id
+            )
+            result = await uow.session.execute(
                 update(CapabilityInvocationAttemptRecord)
-                .where(CapabilityInvocationAttemptRecord.attempt_id == attempt.attempt_id)
+                .where(
+                    CapabilityInvocationAttemptRecord.attempt_id == attempt.attempt_id,
+                    CapabilityInvocationAttemptRecord.invocation_id == attempt.invocation_id,
+                    CapabilityInvocationAttemptRecord.attempt_number == attempt.attempt_number,
+                    CapabilityInvocationAttemptRecord.state.in_((
+                        CapabilityInvocationState.RUNNING.value,
+                        CapabilityInvocationState.DISPATCHING.value,
+                    )),
+                )
                 .values(**values)
             )
+            if result.rowcount != 1:
+                await uow.rollback()
+                raise RuntimeError("Stale or already-terminal attempt completion rejected.")
             await uow.commit()
 
     async def update_running_attempt_metadata(

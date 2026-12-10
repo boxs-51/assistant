@@ -1536,6 +1536,165 @@ class AgentRepository(BaseRepository):
                 self._fresh_conflict("Activated recovery runner marker changed.")
         return lease
 
+    async def lock_marked_orphan_recovery_scope(self, execution_id, invocation_id):
+        """Lock R12-E source and exact frozen R6 pending slot before an orphan CAS.
+
+        Callers own the transaction. A PID or client-provided receipt cannot
+        replace this independently validated SQL checkpoint + budget proof.
+        """
+        candidate = await self.get_execution(execution_id)
+        if candidate is None or not candidate.task_id:
+            self._fresh_conflict("Orphan recovery requires a Task execution.")
+        task = await self.lock_task_gc_serialization_fence(candidate.task_id)
+        budget = await self.get_task_budget_for_update(candidate.task_id)
+        branch = await self.get_task_branch_for_update(candidate.branch_id)
+        row = await self.lock_execution_mutation(execution_id)
+        if (
+            row is None or row.state != "WAITING" or row.wait_reason != "RECOVERY"
+            or row.owner_instance_id is not None or row.lease_expires_at is not None
+            or row.current_checkpoint_id != f"{execution_id}:checkpoint:{row.revision}"
+            or task is None or task.status != "RUNNING"
+            or budget is None or budget.state != "OPEN"
+            or branch is None or branch.task_id != row.task_id
+            or branch.current_execution_id != row.id
+            or branch.resolution_state != "OPEN"
+        ):
+            self._fresh_conflict("R12-E orphan source lost Task/branch authority.")
+        checkpoint = await self.get_execution_checkpoint(row.current_checkpoint_id)
+        if checkpoint is None:
+            self._fresh_conflict("R12-E orphan checkpoint missing.")
+        lease = self.validated_marked_recovery_source(row, checkpoint)
+        if lease is None or lease.grant_epoch is not None:
+            self._fresh_conflict("Orphan recovery lacks current grant epoch proof.")
+        if budget.incarnation_generation != lease.task_budget_incarnation_generation:
+            self._fresh_conflict("R12-E orphan TaskBudget incarnation changed.")
+        metadata = dict(checkpoint.metadata_json or {})
+        receipt = metadata["r12_recovery_receipt"]
+        key = f"{execution_id}:{row.revision}"
+        release = await self.get_task_budget_reservation(
+            row.task_id, TaskBudgetReservationKind.RELEASE_EXECUTION.value, key,
+            expected_incarnation_generation=lease.task_budget_incarnation_generation,
+        )
+        expected_fingerprint = task_budget_reservation_fingerprint(
+            TaskBudgetReservationKind.RELEASE_EXECUTION, key,
+            {**receipt, "delegated": row.parent_execution_id is not None},
+        )
+        if release is None or release.payload_fingerprint != expected_fingerprint:
+            self._fresh_conflict("R12-E orphan RELEASE_EXECUTION receipt missing.")
+        pending = await self.list_checkpoint_pending_invocations(checkpoint.checkpoint_id)
+        matches = [item for item in pending if item.invocation_id == invocation_id]
+        if len(matches) != 1:
+            self._fresh_conflict("Orphan invocation is not one frozen pending slot.")
+        slot = matches[0]
+        call = await self.get_tool_call(execution_id, slot.tool_call_id)
+        if (
+            call is None or call.invocation_id != invocation_id
+            or call.capability_id != slot.capability_id
+            or await self.get_tool_result(execution_id, slot.tool_call_id) is not None
+        ):
+            self._fresh_conflict("Orphan ToolCall/result projection changed.")
+        return row, checkpoint, slot, call, lease
+
+    async def cas_marked_recovery_r6_orphan(
+        self, execution_id, invocation_id, *, expected_invocation_revision,
+        expected_attempt_id,
+    ):
+        """Fence a RUNNING R6 invocation and its attempt under exact R12-E SQL proof."""
+        from .capability_invocations import CapabilityInvocationRepository
+        from ....runtimes.capability.fingerprint import capability_request_fingerprint
+        row, checkpoint, slot, call, lease = (
+            await self.lock_marked_orphan_recovery_scope(execution_id, invocation_id)
+        )
+        r6 = CapabilityInvocationRepository(self.session)
+        invocation = await r6.lock_invocation_gc_serialization_fence(invocation_id)
+        if invocation is None:
+            self._fresh_conflict("Orphan R6 invocation vanished.")
+        proof = (checkpoint.metadata_json or {})["r12_recovery_fingerprint"]
+        attempts = (await self.session.execute(
+            select(CapabilityInvocationAttemptRecord).where(
+                CapabilityInvocationAttemptRecord.invocation_id == invocation_id,
+            ).order_by(CapabilityInvocationAttemptRecord.attempt_number.asc())
+            .with_for_update()
+        )).scalars().all()
+        if (
+            not attempts
+            or [a.attempt_number for a in attempts] != list(range(1, invocation.attempt + 1))
+            or attempts[-1].attempt_id != expected_attempt_id
+            or attempts[-1].attempt_number != invocation.attempt
+            or invocation.execution_id != execution_id
+            or invocation.session_id != row.session_id
+            or invocation.tool_call_id != slot.tool_call_id
+            or invocation.capability_id != slot.capability_id
+            or invocation.capability_version != slot.capability_version
+            or invocation.owner_user_id != getattr(await self.get_task(row.task_id), "created_by", None)
+            or invocation.origin_client_id != slot.origin_client_id
+            or invocation.request_fingerprint != slot.request_fingerprint
+            or invocation.kind != "TOOL" or invocation.driver_kind != "REMOTE_CLIENT"
+            or invocation.connection_id != attempts[-1].connection_id
+            or invocation.implementation_id != attempts[-1].implementation_id
+            or invocation.request_fingerprint != capability_request_fingerprint(
+                capability_id=invocation.capability_id,
+                capability_version=invocation.capability_version,
+                arguments=dict(invocation.arguments or {}), target=invocation.target_json,
+            )
+            or slot.invocation_revision > invocation.revision
+        ):
+            self._fresh_conflict("Orphan R6 attempt/identity changed.")
+        attempt = attempts[-1]
+        marker = dict(attempt.metadata_json or {}).get("r12_orphan_recovery_fingerprint")
+        if (
+            invocation.state == "WAITING"
+            and invocation.wait_reason == "CONNECTION"
+            and invocation.remote_outcome_state == "OUTCOME_UNKNOWN"
+            and marker == proof
+            and dict(attempt.error or {}).get("code") == "R12_ORPHANED_GATEWAY"
+            and invocation.revision == expected_invocation_revision + 1
+            and attempt.state == "FAILED"
+        ):
+            return True
+        if (
+            invocation.revision != expected_invocation_revision
+            or invocation.state != "RUNNING"
+            or invocation.remote_outcome_state != "IN_FLIGHT"
+            or attempt.state != "RUNNING" or marker is not None
+        ):
+            self._fresh_conflict("Orphan R6 attempt changed before CAS.")
+        result = await self.session.execute(
+            update(CapabilityInvocationRecord).where(
+                CapabilityInvocationRecord.invocation_id == invocation_id,
+                CapabilityInvocationRecord.revision == expected_invocation_revision,
+                CapabilityInvocationRecord.state == "RUNNING",
+                CapabilityInvocationRecord.remote_outcome_state == "IN_FLIGHT",
+                CapabilityInvocationRecord.attempt == attempt.attempt_number,
+            ).values(
+                state="WAITING", wait_reason="CONNECTION",
+                remote_outcome_state="OUTCOME_UNKNOWN",
+                revision=expected_invocation_revision + 1,
+            )
+        )
+        if result.rowcount != 1:
+            self._fresh_conflict("Orphan R6 invocation CAS lost.")
+        result = await self.session.execute(
+            update(CapabilityInvocationAttemptRecord).where(
+                CapabilityInvocationAttemptRecord.attempt_id == expected_attempt_id,
+                CapabilityInvocationAttemptRecord.invocation_id == invocation_id,
+                CapabilityInvocationAttemptRecord.attempt_number == attempt.attempt_number,
+                CapabilityInvocationAttemptRecord.state == "RUNNING",
+            ).values(
+                state="FAILED", completed_at=datetime.now(timezone.utc),
+                error={"code": "R12_ORPHANED_GATEWAY"},
+                metadata_json={
+                    **dict(attempt.metadata_json or {}),
+                    "r12_orphan_recovery_fingerprint": proof,
+                    "r12_orphan_source_invocation_revision": expected_invocation_revision,
+                },
+            )
+        )
+        if result.rowcount != 1:
+            self._fresh_conflict("Orphan R6 attempt CAS lost.")
+        await self.session.flush()
+        return True
+
     async def bind_recovered_marked_task_runner(
         self, execution_id, *, lease: RenewableTaskLease, claim_id: str,
         recovery_fingerprint: str,
