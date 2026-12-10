@@ -161,6 +161,13 @@ class ResumePlan:
 
     invocation_actions: tuple[ResumeInvocationAction, ...]
 
+    @property
+    def has_tool_dispatch_actions(self) -> bool:
+        return any(
+            item.action is not ResumeInvocationActionKind.REUSE_COMMITTED
+            for item in self.invocation_actions
+        )
+
 
 def resume_plan_fingerprint(values: "ResumePlan | Mapping[str, Any]") -> str:
     """Hash only immutable ResumePlan semantics.

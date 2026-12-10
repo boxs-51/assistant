@@ -2456,7 +2456,7 @@ class DurableAgentStore:
                         or claim.checkpoint_id != row.current_checkpoint_id
                         or claim.plan_fingerprint != resume_plan.plan_fingerprint
                         or resume_plan_fingerprint(resume_plan) != claim.plan_fingerprint
-                        or resume_plan.invocation_actions or resume_plan.ordered_tool_call_ids
+                        or resume_plan.has_tool_dispatch_actions
                         or consumed.execution_id != row.id or consumed.checkpoint_id != claim.checkpoint_id
                         or consumed.consumed_execution_revision != revision
                         or consumed.source_execution_revision != claim.expected_execution_revision
@@ -3896,6 +3896,72 @@ class DurableAgentStore:
             record = await uow.agents.get_tool_result(execution_id, tool_call_id)
             await uow.commit()
             return record
+
+    async def load_leased_resume_tool_results(
+        self, context: AgentExecutionContext, plan: ResumePlan,
+        fresh_lease: Mapping[str, Any], *, catalog=None,
+    ):
+        """Read the exact committed batch under the current resumed Task lease."""
+        async with self.uow_factory() as uow:
+            row = await self._lock_projection_lease_in_uow(uow, context.execution_id, fresh_lease)
+            await self.require_live_task_runner_grant_in_uow(uow, row, context, fresh_lease, catalog=catalog)
+            if (
+                plan.has_tool_dispatch_actions
+                or resume_plan_fingerprint(plan) != plan.plan_fingerprint
+                or row.id != plan.execution_id
+                or row.revision != plan.expected_execution_revision + 1
+                or row.current_checkpoint_id != plan.checkpoint_id
+                or row.bound_client_id != plan.target_client_id
+                or row.bound_connection_id != plan.target_connection_id
+            ):
+                raise ExecutionConflictError("Leased resume no longer owns its committed Tool batch.")
+
+            matches = [
+                item for item in await uow.agents.list_iterations(row.id)
+                if item.iteration == plan.iteration
+            ]
+            ordered_ids = plan.ordered_tool_call_ids
+            if (
+                len(matches) != 1
+                or tuple(matches[0].tool_call_ids or ()) != ordered_ids
+                or len(set(ordered_ids)) != len(ordered_ids)
+            ):
+                raise ExecutionConflictError("Leased resume Tool order differs from the saved iteration.")
+            iteration = matches[0]
+
+            actions = {action.tool_call_id: action for action in plan.invocation_actions}
+            if len(actions) != len(plan.invocation_actions) or actions.keys() - set(ordered_ids):
+                raise ExecutionConflictError("Leased resume actions differ from the saved Tool batch.")
+            results = []
+            for ordinal, tool_call_id in enumerate(ordered_ids):
+                call = await uow.agents.get_tool_call(row.id, tool_call_id)
+                result = await uow.agents.get_tool_result(row.id, tool_call_id)
+                if (
+                    call is None or result is None or result.commit_state != "COMMITTED"
+                    or call.iteration_id != iteration.id or result.iteration_id != iteration.id
+                    or result.invocation_id != call.invocation_id or result.capability_id != call.capability_id
+                ):
+                    raise ExecutionConflictError("Leased resume requires a committed result for each saved ToolCall.")
+                action = actions.get(tool_call_id)
+                if action is not None:
+                    invocation = await uow.capability_invocations.get_record(action.invocation_id)
+                    if (
+                        action.ordinal != ordinal or action.invocation_id != call.invocation_id
+                        or action.capability_id != call.capability_id or invocation is None
+                        or invocation.execution_id != row.id or invocation.tool_call_id != tool_call_id
+                        or invocation.capability_id != action.capability_id
+                        or invocation.owner_user_id != plan.target_user_id
+                        or invocation.capability_version != action.capability_version
+                        or invocation.request_fingerprint != action.request_fingerprint
+                        or invocation.revision != action.expected_invocation_revision
+                        or invocation.state != action.expected_invocation_state.value
+                        or invocation.remote_outcome_state != RemoteOutcomeState.TERMINAL_COMMITTED.value
+                    ):
+                        raise ExecutionConflictError("Leased resume Tool outcome differs from the committed invocation.")
+                results.append(result)
+            self._require_projection_lease_now(row, fresh_lease)
+            await uow.commit()
+            return tuple(results)
 
     async def load_committed_tool_result(
         self,

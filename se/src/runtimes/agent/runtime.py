@@ -698,9 +698,13 @@ class AgentRuntime:
             self._schedule_f7t_publication_for_committed_result(
                 source_result_id=source_result_id,
             )
+        return self._committed_tool_result(record, request.iteration)
+
+    @staticmethod
+    def _committed_tool_result(record, iteration: int) -> ToolExecutionResult:
         return ToolExecutionResult(
             execution_id=record.execution_id,
-            iteration=request.iteration,
+            iteration=iteration,
             invocation_id=record.invocation_id,
             tool_call_id=record.tool_call_id,
             capability_id=record.capability_id,
@@ -1181,7 +1185,7 @@ class AgentRuntime:
 
         if consumed.renewable_lease is not None and (
                 fresh_lease != consumed.renewable_lease.projection_fence(context.execution_id)
-                or plan.invocation_actions or plan.ordered_tool_call_ids):
+                or plan.has_tool_dispatch_actions):
             raise ExecutionConflictError("RENEWABLE_RESUME_PREACK_FENCE_REQUIRED")
         await self._activate_claimed_resume_context(
             context, plan, consumed, fresh_lease=fresh_lease,
@@ -1189,8 +1193,18 @@ class AgentRuntime:
 
         context.begin_iteration_budget()
         try:
-            resumed_results = (() if fresh_lease is not None else
-                await self._execute_resume_plan_actions(context, plan))
+            records = ()
+            if fresh_lease is None:
+                resumed_results = await self._execute_resume_plan_actions(context, plan)
+            elif plan.ordered_tool_call_ids or plan.invocation_actions:
+                seed = self._runner_context_fingerprint(context)
+                records = await self._durable_store.load_leased_resume_tool_results(
+                    context, plan, fresh_lease, catalog=self.personal_agent_catalog,
+                )
+                self._require_local_runner_seed(context, seed)
+                resumed_results = tuple(self._committed_tool_result(row, context.iteration) for row in records)
+            else:
+                resumed_results = ()
             transcript = [
                 InferenceMessage.model_validate(item)
                 for item in context.resume_transcript
@@ -1210,6 +1224,8 @@ class AgentRuntime:
                 self._require_local_runner_seed(context, expected_seed)
                 if resume_plan_fingerprint(plan) != plan.plan_fingerprint:
                     raise LeaseAuthorityConflictError("RESUME_PLAN_CHANGED", "Resume plan changed during checkpoint.")
+            for record in records:
+                self._schedule_f7t_publication_for_committed_result(source_result_id=record.id)
             return resumed_results
         finally:
             context.clear_iteration_budget()
@@ -2490,8 +2506,7 @@ class AgentRuntime:
     async def run_owned_task_resume(self, supervisor, context, spec, *, on_ready):
         plan = spec.plan
         if (spec.lease_owner_instance_id != self._fresh_lease_owner_instance_id
-                or not callable(on_ready) or plan.invocation_actions
-                or plan.ordered_tool_call_ids or context.resume_pending_tool_calls
+                or not callable(on_ready) or plan.has_tool_dispatch_actions or context.resume_pending_tool_calls
                 or resume_plan_fingerprint(plan) != plan.plan_fingerprint
                 or context.identity.user_id != plan.target_user_id
                 or any(getattr(context, k) != getattr(plan, k) for k in (
