@@ -309,3 +309,8 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - Parent 9e3c1e3b. Reuse H1ARecoveryControlPlane and bounded D1 scanner; revived marked Task with consumed ResumeClaim proof and lease generation >1 enters canonical R12-E WAITING, not blanket FAILED. Initial renewable root and fresh taskless retain old H1-A terminal behavior.
 - RED-first initial H1-A terminalization, narrowed after historical root regression; frozen JUnit 3/3 startup+legacy and 2/2 concurrent/rollback PASS.
 - Checkpoint: docs/checkpoints/current/PS_B5_H1A_MARKED_STARTUP_TAKEOVER_20261210.md. Follow-on WAITING orphan R6 discovery and client-ready reconciliation still HOLD. B4 HOLD, ENFORCED OFF, no merge/deploy.
+
+## 2026-12-10 - B5 H1-A WAITING orphan admission
+- Parent 91b27e56. Same H1-A lifespan worker, bounded read-only ordered WAITING/RECOVERY pending R6 observations, then existing receipt-validated arm_marked_recovery_r6_orphan. No extra scheduler, no network Tool dispatch or terminal result.
+- RED: startup failed to arm an eligible orphan R6 still RUNNING/IN_FLIGHT. GREEN: positive, two competing startup admissions, stale observation ABA fail-closed, and full single-start R12-E -> orphan R6 arm; 11/11 bounded scoped tests PASS across 4 JUnits.
+- Checkpoint: docs/checkpoints/current/PS_B5_H1A_WAITING_R6_ORPHAN_ADMISSION_20261210.md; client-ready reconciliation still explicit, PG01 and CR-02 HOLD, ENFORCED OFF.

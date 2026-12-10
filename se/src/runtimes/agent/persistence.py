@@ -2914,6 +2914,19 @@ class DurableAgentStore:
             await uow.commit()
             return active
 
+    async def list_waiting_recovery_r6_orphan_observations(
+        self, *, limit: int = 16, after_execution_id: str | None = None,
+        after_invocation_id: str | None = None,
+    ) -> list[dict]:
+        """Read-only startup observations; no R6 ownership is granted."""
+        async with self.uow_factory() as uow:
+            rows = await uow.agents.list_waiting_recovery_r6_orphan_observations(
+                limit=limit, after_execution_id=after_execution_id,
+                after_invocation_id=after_invocation_id,
+            )
+            await uow.commit()
+            return rows
+
     async def list_expired_execution_leases(
         self,
         *,

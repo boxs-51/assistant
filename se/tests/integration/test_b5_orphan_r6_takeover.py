@@ -28,7 +28,7 @@ from se.tests.integration.test_b5_marked_lease_takeover import (
 from se.tests.integration.test_r7_f_resume_claim_atomicity import INVOCATION, TOOL_CALL
 
 
-async def orphaned_r12e_task(graph):
+async def orphaned_r12e_task(graph, *, takeover=True):
     service, store, context, before, expiry = await marked_expired_resume(
         graph, terminal=False,
     )
@@ -59,6 +59,8 @@ async def orphaned_r12e_task(graph):
             driver_kind="REMOTE_CLIENT", connection_id="conn-r7f-k2",
             state="RUNNING", metadata_json={},
         ))
+    if not takeover:
+        return service, store, context, before.revision
     revision = await service.recover_task_scoped_execution(
         context.task_id, **takeover_args(context, before, expiry),
     )

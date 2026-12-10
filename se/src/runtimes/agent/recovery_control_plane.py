@@ -58,6 +58,15 @@ H1A_TERMINAL_SAFE_POINT_REASONS: Final[frozenset[str]] = frozenset(
 
 
 @dataclass(frozen=True, slots=True)
+class H1AOrphanAdmissionReport:
+    observed: int
+    armed: int
+    noops: int
+    deferred: int
+    errors: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class H1ASweepReport:
     observed: int
     waiting: int
@@ -119,10 +128,17 @@ class H1ARecoveryControlPlane:
         self._worker: asyncio.Task[None] | None = None
         self._started = False
         self._last_report: H1ASweepReport | None = None
+        self._orphan_scan_lock = asyncio.Lock()
+        self._orphan_cursor: tuple[str | None, str | None] = (None, None)
+        self._last_orphan_report: H1AOrphanAdmissionReport | None = None
 
     @property
     def last_report(self) -> H1ASweepReport | None:
         return self._last_report
+
+    @property
+    def last_orphan_report(self) -> H1AOrphanAdmissionReport | None:
+        return self._last_orphan_report
 
     async def start(self) -> H1ASweepReport:
         """Run one immediate bounded sweep, then start one periodic worker."""
@@ -133,6 +149,7 @@ class H1ARecoveryControlPlane:
             return self._last_report
         self._started = True
         report = await self.sweep_once()
+        await self.admit_waiting_orphans_once()
         if not self._stop.is_set():
             self._worker = asyncio.create_task(
                 self._run_loop(),
@@ -158,6 +175,79 @@ class H1ARecoveryControlPlane:
                 )
             except asyncio.TimeoutError:
                 await self.sweep_once()
+                await self.admit_waiting_orphans_once()
+
+    async def admit_waiting_orphans_once(self) -> H1AOrphanAdmissionReport:
+        """Bounded read-only WAITING discovery + receipt-fenced R6 attempt CAS.
+
+        No network contact, terminal write, Tool dispatch or runner activation.
+        Multiple Gateway processes may observe the same row; only the canonical
+        R12-E SQL transaction may arm the orphan.
+        """
+        async with self._orphan_scan_lock:
+            try:
+                observations = await self._store.list_waiting_recovery_r6_orphan_observations(
+                    limit=16,
+                    after_execution_id=self._orphan_cursor[0],
+                    after_invocation_id=self._orphan_cursor[1],
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                report = H1AOrphanAdmissionReport(
+                    observed=0, armed=0, noops=0, deferred=1,
+                    errors=(f"scan:{type(exc).__name__}:{exc}",),
+                )
+                self._last_orphan_report = report
+                return report
+
+            # Cursor tracks the complete SQL page, including unmarked rows,
+            # so unrelated WAITING invocations cannot starve marked Tasks.
+            if len(observations) == 16:
+                last = observations[-1]
+                self._orphan_cursor = (
+                    last["execution_id"], last["invocation_id"],
+                )
+            else:
+                self._orphan_cursor = (None, None)
+            armed = noops = deferred = 0
+            errors: list[str] = []
+            for item in observations:
+                if not item["marked_source"]:
+                    noops += 1
+                    continue
+                try:
+                    await self._store.arm_marked_recovery_r6_orphan(
+                        execution_id=item["execution_id"],
+                        invocation_id=item["invocation_id"],
+                        expected_invocation_revision=item["expected_invocation_revision"],
+                        expected_attempt_id=item["expected_attempt_id"],
+                    )
+                    armed += 1
+                except asyncio.CancelledError:
+                    raise
+                except (
+                    ExecutionConflictError,
+                    LeaseAuthorityConflictError,
+                    TaskBudgetConflictError,
+                ) as exc:
+                    deferred += 1
+                    errors.append(
+                        f"{item['execution_id']}:{item['invocation_id']}:"
+                        f"{type(exc).__name__}:{exc}"
+                    )
+                except Exception as exc:
+                    deferred += 1
+                    errors.append(
+                        f"{item['execution_id']}:{item['invocation_id']}:"
+                        f"{type(exc).__name__}:{exc}"
+                    )
+            report = H1AOrphanAdmissionReport(
+                observed=len(observations), armed=armed, noops=noops,
+                deferred=deferred, errors=tuple(errors),
+            )
+            self._last_orphan_report = report
+            return report
 
     async def sweep_once(self) -> H1ASweepReport:
         try:

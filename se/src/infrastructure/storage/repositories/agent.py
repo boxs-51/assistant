@@ -2926,6 +2926,72 @@ class AgentRepository(BaseRepository):
         )
         return result.scalar_one_or_none() is not None
 
+    async def list_waiting_recovery_r6_orphan_observations(
+        self, *, limit: int = 16, after_execution_id: str | None = None,
+        after_invocation_id: str | None = None,
+    ) -> list[dict]:
+        """Bounded read-only observations; R12-E/R6 CAS is the ONLY authority."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 32:
+            raise ValueError("Orphan observation limit must be 1..32.")
+        if (after_execution_id is None) != (after_invocation_id is None):
+            raise ValueError("Orphan cursor requires execution and invocation IDs.")
+        execution = AgentExecutionRecord
+        invocation = CapabilityInvocationRecord
+        attempt = CapabilityInvocationAttemptRecord
+        pending = AgentCheckpointPendingInvocationRecord
+        statement = (
+            select(execution, invocation, attempt)
+            .join(invocation, invocation.execution_id == execution.id)
+            .join(
+                pending,
+                and_(
+                    pending.checkpoint_id == execution.current_checkpoint_id,
+                    pending.invocation_id == invocation.invocation_id,
+                ),
+            )
+            .join(
+                attempt,
+                and_(
+                    attempt.invocation_id == invocation.invocation_id,
+                    attempt.attempt_number == invocation.attempt,
+                ),
+            )
+            .where(
+                execution.state == "WAITING",
+                execution.wait_reason == "RECOVERY",
+                execution.owner_instance_id.is_(None),
+                execution.lease_expires_at.is_(None),
+                invocation.state == "RUNNING",
+                invocation.remote_outcome_state == "IN_FLIGHT",
+                attempt.state == "RUNNING",
+            )
+        )
+        if after_execution_id is not None:
+            statement = statement.where(or_(
+                execution.id > after_execution_id,
+                and_(
+                    execution.id == after_execution_id,
+                    invocation.invocation_id > after_invocation_id,
+                ),
+            ))
+        result = await self.session.execute(
+            statement.order_by(execution.id.asc(), invocation.invocation_id.asc())
+            .limit(limit)
+        )
+        return [
+            {
+                "execution_id": row.id,
+                "invocation_id": r6.invocation_id,
+                "expected_invocation_revision": r6.revision,
+                "expected_attempt_id": active_attempt.attempt_id,
+                "marked_source": (
+                    isinstance(row.context_state, dict)
+                    and isinstance(row.context_state.get("_uar_recovery_source"), dict)
+                ),
+            }
+            for row, r6, active_attempt in result.all()
+        ]
+
     async def list_expired_execution_leases(
         self,
         *,
