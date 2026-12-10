@@ -2914,6 +2914,21 @@ class DurableAgentStore:
             await uow.commit()
             return active
 
+    async def list_client_ready_marked_r6_orphan_observations(
+        self, *, owner_user_id: str, client_id: str, limit: int = 16,
+        after_execution_id: str | None = None,
+        after_invocation_id: str | None = None,
+    ) -> list[dict]:
+        """Read one bounded set of read-only R12-E orphan reconciliation hints."""
+        async with self.uow_factory() as uow:
+            items = await uow.agents.list_client_ready_marked_r6_orphan_observations(
+                owner_user_id=owner_user_id, client_id=client_id, limit=limit,
+                after_execution_id=after_execution_id,
+                after_invocation_id=after_invocation_id,
+            )
+            await uow.commit()
+            return items
+
     async def list_waiting_recovery_r6_orphan_observations(
         self, *, limit: int = 16, after_execution_id: str | None = None,
         after_invocation_id: str | None = None,

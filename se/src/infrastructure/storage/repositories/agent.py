@@ -2992,6 +2992,73 @@ class AgentRepository(BaseRepository):
             for row, r6, active_attempt in result.all()
         ]
 
+    async def list_client_ready_marked_r6_orphan_observations(
+        self, *, owner_user_id: str, client_id: str,
+        limit: int = 16, after_execution_id: str | None = None,
+        after_invocation_id: str | None = None,
+    ) -> list[dict]:
+        """Read-only bounded client-ready scan; projection authority remains SQL CAS."""
+        if not owner_user_id or not client_id:
+            raise ValueError("Authenticated Owner and installation are required.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 32:
+            raise ValueError("Orphan scan limit must be 1..32.")
+        if (after_execution_id is None) != (after_invocation_id is None):
+            raise ValueError("Orphan scan cursor must be complete.")
+        execution = AgentExecutionRecord
+        invocation = CapabilityInvocationRecord
+        attempt = CapabilityInvocationAttemptRecord
+        pending = AgentCheckpointPendingInvocationRecord
+        query = (
+            select(execution, invocation, attempt)
+            .join(invocation, invocation.execution_id == execution.id)
+            .join(
+                pending, and_(
+                    pending.checkpoint_id == execution.current_checkpoint_id,
+                    pending.invocation_id == invocation.invocation_id,
+                ),
+            )
+            .join(
+                attempt, and_(
+                    attempt.invocation_id == invocation.invocation_id,
+                    attempt.attempt_number == invocation.attempt,
+                ),
+            )
+            .where(
+                execution.state == "WAITING",
+                execution.wait_reason == "RECOVERY",
+                execution.owner_instance_id.is_(None),
+                execution.lease_expires_at.is_(None),
+                invocation.owner_user_id == owner_user_id,
+                invocation.origin_client_id == client_id,
+                invocation.state == "WAITING",
+                invocation.wait_reason == "CONNECTION",
+                invocation.remote_outcome_state == "OUTCOME_UNKNOWN",
+                attempt.state == "FAILED",
+            )
+        )
+        if after_execution_id is not None:
+            query = query.where(or_(
+                execution.id > after_execution_id,
+                and_(execution.id == after_execution_id,
+                     invocation.invocation_id > after_invocation_id),
+            ))
+        rows = (await self.session.execute(
+            query.order_by(execution.id, invocation.invocation_id).limit(limit)
+        )).all()
+        return [{
+            "execution_id": row.id,
+            "invocation_id": r6.invocation_id,
+            "expected_invocation_revision": r6.revision,
+            "expected_attempt_id": active.attempt_id,
+            "receipt_marked": bool(
+                isinstance(row.context_state, dict)
+                and row.context_state.get("_uar_recovery_source")
+                and isinstance(active.metadata_json, dict)
+                and active.metadata_json.get("r12_orphan_recovery_fingerprint")
+                and (active.error or {}).get("code") == "R12_ORPHANED_GATEWAY"
+            ),
+        } for row, r6, active in rows]
+
     async def list_expired_execution_leases(
         self,
         *,

@@ -138,3 +138,35 @@ async def test_b5_h1a_startup_atomically_takes_over_marked_task_then_arms_r6(gra
         assert budget_after.used_tool_calls == budget_before.used_tool_calls
     finally:
         await plane.quiesce()
+
+
+@pytest.mark.asyncio
+async def test_b5_client_ready_scan_finds_only_origin_client_orphan(graph):
+    from se.tests.integration.test_r7_f_resume_claim_atomicity import CLIENT
+    service, store, context, _ = await orphaned_r12e_task(graph)
+    async with store.uow_factory() as uow:
+        inv = await uow.capability_invocations.get_record(INVOCATION)
+        attempts = (await uow.session.execute(
+            select(CapabilityInvocationAttemptRecord).where(
+                CapabilityInvocationAttemptRecord.invocation_id == INVOCATION,
+            ).order_by(CapabilityInvocationAttemptRecord.attempt_number)
+        )).scalars().all()
+        source_revision = inv.revision
+    await store.arm_marked_recovery_r6_orphan(
+        execution_id=context.execution_id, invocation_id=INVOCATION,
+        expected_invocation_revision=source_revision,
+        expected_attempt_id=attempts[-1].attempt_id,
+    )
+    found = await store.list_client_ready_marked_r6_orphan_observations(
+        owner_user_id=context.identity.user_id, client_id=CLIENT,
+    )
+    assert len(found) == 1, found
+    assert found[0]["receipt_marked"] is True
+    assert found[0]["invocation_id"] == INVOCATION
+    assert found[0]["expected_invocation_revision"] == source_revision + 1
+    assert await store.list_client_ready_marked_r6_orphan_observations(
+        owner_user_id=context.identity.user_id, client_id="other-client",
+    ) == []
+    assert await store.list_client_ready_marked_r6_orphan_observations(
+        owner_user_id="other-owner", client_id=CLIENT,
+    ) == []

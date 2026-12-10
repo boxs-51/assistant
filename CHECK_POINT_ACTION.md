@@ -314,3 +314,9 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - Parent 91b27e56. Same H1-A lifespan worker, bounded read-only ordered WAITING/RECOVERY pending R6 observations, then existing receipt-validated arm_marked_recovery_r6_orphan. No extra scheduler, no network Tool dispatch or terminal result.
 - RED: startup failed to arm an eligible orphan R6 still RUNNING/IN_FLIGHT. GREEN: positive, two competing startup admissions, stale observation ABA fail-closed, and full single-start R12-E -> orphan R6 arm; 11/11 bounded scoped tests PASS across 4 JUnits.
 - Checkpoint: docs/checkpoints/current/PS_B5_H1A_WAITING_R6_ORPHAN_ADMISSION_20261210.md; client-ready reconciliation still explicit, PG01 and CR-02 HOLD, ENFORCED OFF.
+
+## 2026-12-10 - Personal Desktop client-ready R6 automatic reconciliation
+- Personal-server-first, no multi-channel: complete Gateway PID crash/restart R12-E+H1-A arm, Desktop capability ACK -> original client ledger R6 read-only probe -> receipt-fenced SQL terminal+ToolResult COMMITTED, followed by F1/F2/F3 replay without Tool re-dispatch.
+- RED first missing post-registration callback; fixed with bounded one-shot 16 probes per socket, single in-flight task, detached WebSocket receiver, exact user/client and connection generation fences. Socket replacement ABA RED->GREEN. Missing ledger stays F1 HOLD.
+- Source-frozen 10/10 scoped PASS across TCP E2E, SQL origin isolation, WebSocket registration, R6 foreign principal and real R7-J TCP server restart regression.
+- Checkpoint docs/checkpoints/current/PS_PERSONAL_CLIENT_READY_ORPHAN_AUTORECONCILE_20261210.md. PostgreSQL, CR-02, full personal UAT and B4 release HOLD. ENFORCED OFF.

@@ -129,6 +129,92 @@ async def _publish_waiting_tickets(
         )
 
 
+async def _reconcile_client_ready_r6_orphans(
+    identity: Identity, container: ApplicationContainer, *,
+    connection_id: str, client_id: str,
+) -> None:
+    """After durable capability ACK, probe only this Owner's originating Client.
+
+    Runs detached from WebSocket receive loop so capability.reconciliation can
+    be delivered. Never dispatch Tool, create runner or infer success from PID.
+    """
+    store = getattr(container, "agent_durable_store", None)
+    capability = getattr(container, "capability_runtime", None)
+    connection_runtime = getattr(container, "connection_runtime", None)
+    if (
+        store is None or capability is None or connection_runtime is None
+        or not callable(getattr(store, "list_client_ready_marked_r6_orphan_observations", None))
+        or not callable(getattr(store, "reconcile_marked_orphan_terminal", None))
+        or not identity.user_id or not client_id
+    ):
+        return
+    cursor = (None, None)
+    bound_socket = connection_runtime.registry.get_socket(connection_id)
+    if bound_socket is None:
+        return
+    bound_generation = None
+    # At most 16 probes per registration (two bounded pages, five seconds
+    # each). Later reconnections can recover any remaining eligible rows.
+    for _ in range(2):
+        try:
+            snapshot = connection_runtime.registry.get(connection_id)
+            generation = (snapshot.connected_at, snapshot.session_id)
+            if bound_generation is None:
+                bound_generation = generation
+            if (
+                not snapshot.is_usable or snapshot.user_id != identity.user_id
+                or snapshot.metadata.get("client_id") != client_id
+                or generation != bound_generation
+                or connection_runtime.registry.get_socket(connection_id) is not bound_socket
+            ):
+                return
+            rows = await store.list_client_ready_marked_r6_orphan_observations(
+                owner_user_id=identity.user_id, client_id=client_id, limit=8,
+                after_execution_id=cursor[0], after_invocation_id=cursor[1],
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("B5 client-ready orphan discovery deferred",
+                             connection_id=connection_id)
+            return
+        for item in rows:
+            if not item.get("receipt_marked"):
+                continue
+            try:
+                current = connection_runtime.registry.get(connection_id)
+                if (
+                    not current.is_usable
+                    or current.user_id != identity.user_id
+                    or current.metadata.get("client_id") != client_id
+                    or (current.connected_at, current.session_id) != bound_generation
+                    or connection_runtime.registry.get_socket(connection_id) is not bound_socket
+                ):
+                    return
+                await store.reconcile_marked_orphan_terminal(
+                    execution_id=item["execution_id"],
+                    invocation_id=item["invocation_id"],
+                    expected_invocation_revision=item["expected_invocation_revision"],
+                    expected_attempt_id=item["expected_attempt_id"],
+                    capability_runtime=capability,
+                    target_connection_id=connection_id,
+                    timeout=5.0,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Ledger may be NOT_FOUND, client may disconnect, or CAS may
+                # lose to another Gateway. Keep F1 fail-closed and allow
+                # reconnection to retry; do not poison the registration ACK.
+                logger.warning("B5 orphan reconciliation deferred",
+                               execution_id=item["execution_id"],
+                               invocation_id=item["invocation_id"],
+                               exc_info=True)
+        if len(rows) < 8:
+            return
+        cursor = (rows[-1]["execution_id"], rows[-1]["invocation_id"])
+
+
 def _resume_exception_code(exc: BaseException, fallback: str) -> str:
     code = getattr(exc, "code", None)
     if code:
@@ -1112,6 +1198,7 @@ async def websocket_endpoint(
     await ws_manager.connect(websocket)
     logger.info("WebSocket client connected", client_host=websocket.client.host, user_id=identity.user_id)
     resume_tasks: set[asyncio.Task] = set()
+    orphan_reconcile_task: asyncio.Task | None = None
 
     async def run_resume_request(
         connection_id: str,
@@ -1235,6 +1322,19 @@ async def websocket_endpoint(
                             connection_id=active_connection_id,
                             client_id=request.client_id,
                         )
+                        # Only after durable registration ACK and waiting-ticket
+                        # replay. The receiver must remain free for R6 RPC replies.
+                        if orphan_reconcile_task is None or orphan_reconcile_task.done():
+                            orphan_reconcile_task = asyncio.create_task(
+                                _reconcile_client_ready_r6_orphans(
+                                    identity, container,
+                                    connection_id=active_connection_id,
+                                    client_id=request.client_id,
+                                ),
+                                name=f"b5-orphan-client-ready:{active_connection_id}",
+                            )
+                            resume_tasks.add(orphan_reconcile_task)
+                            orphan_reconcile_task.add_done_callback(resume_done)
                     elif envelope.type == "execution.resume":
                         # Do not await inline. Resume planning may send
                         # capability.reconcile over this same socket and must

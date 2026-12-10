@@ -25,6 +25,7 @@ from se.tests.e2e.test_r6_e_remote_reconciliation_faults import (
 from se.tests.integration.test_b5_marked_lease_takeover import (
     graph, marked_expired_resume, takeover_args,
 )
+from se.tests.integration.test_b5_h1a_orphan_discovery import startup_plane
 from se.tests.integration.test_r12_f2_recovery_activation import _Capabilities, _plan_and_claim
 from se.tests.integration.test_r12_h1a_stale_running_evacuation import _expire_renewable_fixture
 from se.tests.integration.test_r7_f_resume_claim_atomicity import (
@@ -388,3 +389,152 @@ async def test_b5_gateway_pid_preterminal_orphan_receipt_reconciles_and_runs_f1_
     assert calls == ["x"]
     assert (await service.get_budget(context.task_id)).used_tool_calls == budget_before.used_tool_calls
     print("B5_ORPHAN_PRETERMINAL_FULL_CHAIN_PASS", killed_pid, second_pid, flush=True)
+
+
+@pytest.mark.asyncio
+async def test_b5_gateway_pid_client_register_auto_reconciles_orphan(graph, tmp_path):
+    (service, store, context, budget_before, wire, crashed_invocation,
+     recovered, calls, registry, ledger_path, killed_pid) = (
+        await crashed_marked_gateway_before_receipt(graph, tmp_path)
+    )
+    # The already-running H1-A startup path discovers and arms this orphan
+    # without the test calling an internal R6 CAS helper.
+    plane = startup_plane(store, service)
+    try:
+        await plane.start()
+        assert plane.last_orphan_report is not None
+        assert plane.last_orphan_report.armed == 1
+        assert plane.last_orphan_report.deferred == 0
+    finally:
+        await plane.quiesce()
+    assert (await wire.get(INVOCATION)).remote_outcome_state is RemoteOutcomeState.OUTCOME_UNKNOWN
+    second = client = None
+    second_pid = None
+    try:
+        port = _free_tcp_port()
+        trigger = tmp_path / "client-ready-orphan.signal"
+        second, second_pid = await gateway_child(
+            graph[0].kw["bind"].url.database,
+            port, trigger, "b5_orphan_auto",
+            owner_user_id=context.identity.user_id,
+        )
+        client = await _connect_client(
+            port=port, registry=registry, ledger=ClientInvocationLedger(ledger_path),
+            connection_id=K2, client_id=CLIENT,
+            principal_id=context.identity.user_id, session_id=context.session_id,
+        )
+        trigger.touch()
+        try:
+            output, _ = await asyncio.wait_for(second.communicate(), timeout=26)
+        except asyncio.TimeoutError:
+            await finish_child(second, second_pid)
+            output, _ = await asyncio.wait_for(second.communicate(), timeout=8)
+            raise AssertionError("Auto client ready Gateway diagnostics: " +
+                                 output.decode(errors="replace")[-6000:])
+        assert second.returncode == 0, output.decode(errors="replace")[-15500:]
+        assert "B5_CLIENT_REGISTER_AUTO_TERMINAL_COMMITTED" in output.decode(errors="replace")
+    finally:
+        await _close_generation(client, shutdown_dispatcher=True)
+        await finish_child(second, second_pid)
+    invocation = await wire.get(INVOCATION)
+    assert invocation.state is CapabilityInvocationState.COMPLETED
+    assert invocation.remote_outcome_state is RemoteOutcomeState.TERMINAL_COMMITTED
+    result = await store.load_tool_result(context.execution_id, TOOL_CALL)
+    assert result is not None and result.commit_state == "COMMITTED"
+    assert result.output == "B5 PID crash durable effect"
+    plan = await AgentRecoveryPlanningService(
+        store.uow_factory, _Capabilities(),
+    ).build_recovery_plan(context.execution_id)
+    assert len(plan.invocation_actions) == 1
+    assert plan.invocation_actions[0].action.value == "REUSE_COMMITTED"
+    assert calls == ["x"]
+    assert (await service.get_budget(context.task_id)).used_tool_calls == budget_before.used_tool_calls
+    now = datetime.now(timezone.utc)
+    planner, prepared_plan, claim = await _plan_and_claim(
+        store.uow_factory, store, execution_id=context.execution_id,
+        now_utc=now, request_id="b5-client-ready-auto-resume",
+    )
+    activated = await AgentRecoveryActivationService(planner, store).activate(
+        prepared_plan, claim_id=claim.claim_id,
+        resume_request_id=claim.resume_request_id,
+        expected_claim_revision=claim.revision,
+        activation_owner_instance_id="b5-client-ready-auto-runner",
+        activation_now_utc=now,
+        activation_lease_expires_at=now + timedelta(minutes=2),
+    )
+    prepared = await store.prepare_recovery_plan_context(
+        prepared_plan, activated, identity=context.identity, agent=context.agent,
+    )
+    drivers = AsyncMock()
+    replay = await AgentRecoveryExecutionService(
+        store, _Capabilities(), drivers,
+    ).execute_active_tool_batch(
+        prepared, plan=prepared_plan, activation=activated,
+    )
+    assert [item.tool_call_id for item in replay] == [
+        "already-committed", TOOL_CALL,
+    ]
+    assert [item.output for item in replay] == [
+        "first saved result", "B5 PID crash durable effect",
+    ]
+    drivers.continue_invocations.assert_not_awaited()
+    assert calls == ["x"]
+    assert (await service.get_budget(context.task_id)).used_tool_calls == budget_before.used_tool_calls
+    print("B5_AUTO_STARTUP_CLIENT_READY_FULL_CHAIN", killed_pid, second_pid, flush=True)
+
+
+@pytest.mark.asyncio
+async def test_b5_client_ready_missing_terminal_fails_closed_without_tool_reexecution(
+    graph, tmp_path,
+):
+    (service, store, context, budget_before, wire, crashed_invocation,
+     recovered, calls, registry, ledger_path, killed_pid) = (
+        await crashed_marked_gateway_before_receipt(graph, tmp_path)
+    )
+    # Registration after H1-A auto admission is allowed, but an installation
+    # whose replacement ledger lacks terminal proof cannot authorize a result.
+    plane = startup_plane(store, service)
+    try:
+        await plane.start()
+        assert plane.last_orphan_report.armed == 1
+    finally:
+        await plane.quiesce()
+    client = process = None
+    pid = None
+    received = threading.Event()
+    try:
+        port = _free_tcp_port()
+        trigger = tmp_path / "b5-notfound.signal"
+        process, pid = await gateway_child(
+            graph[0].kw["bind"].url.database,
+            port, trigger, "b5_orphan_auto_notfound",
+            owner_user_id=context.identity.user_id,
+        )
+        client = await _connect_client(
+            port=port, registry=registry,
+            ledger=ClientInvocationLedger(tmp_path / "empty-new-ledger.sqlite3"),
+            connection_id=K2, client_id=CLIENT,
+            principal_id=context.identity.user_id, session_id=context.session_id,
+            message_observer=lambda envelope: (
+                received.set() if envelope.get("type") == "capability.reconcile" else None
+            ),
+        )
+        trigger.touch()
+        assert await asyncio.to_thread(received.wait, 10), "Missing R6 read-only reconciliation probe"
+        output, _ = await asyncio.wait_for(process.communicate(), timeout=18)
+        assert process.returncode == 0, output.decode(errors="replace")[-2500:]
+        assert "B5_CLIENT_LEDGER_NOT_FOUND_F1_HOLD" in output.decode(errors="replace")
+    finally:
+        await _close_generation(client, shutdown_dispatcher=True)
+        await finish_child(process, pid)
+    after = await wire.get(INVOCATION)
+    assert after.state is CapabilityInvocationState.WAITING
+    assert after.remote_outcome_state is RemoteOutcomeState.OUTCOME_UNKNOWN
+    assert await store.load_tool_result(context.execution_id, TOOL_CALL) is None
+    with pytest.raises(RecoveryPlanDeferred) as held:
+        await AgentRecoveryPlanningService(
+            store.uow_factory, _Capabilities(),
+        ).build_recovery_plan(context.execution_id)
+    assert held.value.code == "RECOVERY_RECONCILIATION_REQUIRED"
+    assert calls == ["x"]
+    assert (await service.get_budget(context.task_id)).used_tool_calls == budget_before.used_tool_calls

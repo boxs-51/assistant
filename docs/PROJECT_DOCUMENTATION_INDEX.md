@@ -118,3 +118,5 @@ On each actual release, record branch, exact reviewed HEAD, affected owner docum
 - [B5 startup marked Task R12-E via H1-A](checkpoints/current/PS_B5_H1A_MARKED_STARTUP_TAKEOVER_20261210.md): bounded existing H1-A sweep, renewed Task recovery, legacy fail-closed, concurrent/rollback 5/5 PASS.
 
 - [B5 H1-A WAITING orphan admission](checkpoints/current/PS_B5_H1A_WAITING_R6_ORPHAN_ADMISSION_20261210.md): bounded startup re-detection and receipt-fenced arm of orphan R6 after R12-E, without Tool re-send or automatic terminal projection.
+
+- [Personal client-ready R6 auto reconciliation](checkpoints/current/PS_PERSONAL_CLIENT_READY_ORPHAN_AUTORECONCILE_20261210.md): owner Desktop reconnection auto-probes R6 terminal after Gateway restart, with socket ABA, missing-ledger fail-closed, 10 scoped PASS; no multi-channel or release gate changes.
