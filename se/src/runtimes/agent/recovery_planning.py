@@ -120,12 +120,29 @@ class AgentRecoveryPlanningService:
                 execution,
                 checkpoint,
             )
-            try:
-                uow.agents.validated_marked_recovery_source(execution, checkpoint)
-            except LeaseAuthorityConflictError as exc:
-                raise RecoveryPlanRejected(
-                    "RECOVERY_SOURCE_PROVENANCE_CONFLICT", str(exc),
-                ) from exc
+            validator = getattr(
+                uow.agents, "validated_marked_recovery_source", None,
+            )
+            if validator is None:
+                # Historical read-only synthetic UoWs have no marked runner
+                # authority surface. They are permitted only for R12 legacy
+                # receipts; a marked receipt must never degrade to that path.
+                receipt = metadata.get("r12_recovery_receipt")
+                if (
+                    not isinstance(receipt, dict)
+                    or receipt.get("marked_source_lease") is not None
+                ):
+                    raise RecoveryPlanRejected(
+                        "RECOVERY_SOURCE_PROVENANCE_UNAVAILABLE",
+                        "Marked recovery requires the SQL source validator.",
+                    )
+            else:
+                try:
+                    validator(execution, checkpoint)
+                except LeaseAuthorityConflictError as exc:
+                    raise RecoveryPlanRejected(
+                        "RECOVERY_SOURCE_PROVENANCE_CONFLICT", str(exc),
+                    ) from exc
 
             principal = await self._resolve_principal_in_uow(
                 uow,

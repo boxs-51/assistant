@@ -1485,7 +1485,19 @@ class AgentRepository(BaseRepository):
         """Validate the R12-E receipt-bound old lease; no new authority minted."""
         metadata = dict(getattr(checkpoint, "metadata_json", None) or {})
         receipt = metadata.get("r12_recovery_receipt") or {}
-        marker = receipt.get("marked_source_lease") if isinstance(receipt, dict) else None
+        # Re-prove the entire immutable R12-E receipt on every F1/F2/F3
+        # readback, including before a physical Tool send. A matching SQL
+        # lease/marker alone cannot authorize a tampered receipt.
+        from ....runtimes.agent.safe_point_reconstruction import (
+            recovery_safe_point_fingerprint,
+        )
+        if (
+            not isinstance(receipt, dict)
+            or recovery_safe_point_fingerprint(dict(receipt))
+            != metadata.get("r12_recovery_fingerprint")
+        ):
+            self._fresh_conflict("Marked recovery receipt fingerprint changed.")
+        marker = receipt.get("marked_source_lease")
         state = dict(getattr(row, "context_state", None) or {})
         source = state.get("_uar_recovery_source")
         if marker is None and source is None:

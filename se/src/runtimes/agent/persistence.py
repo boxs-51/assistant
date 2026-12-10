@@ -2879,6 +2879,38 @@ class DurableAgentStore:
                 execution_id,
                 **kwargs,
             )
+            if active:
+                # B5: an R12-F2 recovered marked Task is never authorized by
+                # the legacy SQL owner/generation predicate alone. Re-prove
+                # its exact R12-E receipt and current renewable Task scope.
+                row = await uow.agents.get_execution(execution_id)
+                source = dict(getattr(row, "context_state", None) or {}).get(
+                    "_uar_recovery_source"
+                )
+                if source is not None:
+                    try:
+                        checkpoint = await uow.agents.get_execution_checkpoint(
+                            row.current_checkpoint_id
+                        )
+                        old = uow.agents.validated_marked_recovery_source(
+                            row, checkpoint, activated=True,
+                        )
+                        if old is None:
+                            raise LeaseAuthorityConflictError(
+                                "RECOVERY_ACTIVE_LEASE_FENCE_LOST",
+                                "Marked recovery source receipt unavailable.",
+                            )
+                        marker = row.context_state["_uar_fresh_lease"]
+                        lease = RenewableTaskLease(**marker)
+                        await uow.agents.lock_task_projection_lease(
+                            execution_id, lease.projection_fence(execution_id),
+                        )
+                        active = (
+                            row.owner_instance_id == owner_instance_id
+                            and row.lease_generation == lease_generation
+                        )
+                    except (LeaseAuthorityConflictError, TypeError, ValueError, KeyError):
+                        active = False
             await uow.commit()
             return active
 
@@ -3775,12 +3807,27 @@ class DurableAgentStore:
         """Lock and prove exact R12 authority in the projection transaction."""
 
         execution = await uow.agents.get_execution_for_update(execution_id)
-        # Fresh renewable authority cannot masquerade as R12 exact expiry.
-        # Recovery activation for fresh rows remains a separate B5 obligation.
-        self._reject_unfenced_fresh_row(execution)
+        state = dict(getattr(execution, "context_state", None) or {})
+        if "_uar_recovery_source" in state:
+            checkpoint = await uow.agents.get_execution_checkpoint(
+                execution.current_checkpoint_id,
+            )
+            source = uow.agents.validated_marked_recovery_source(
+                execution, checkpoint, activated=True,
+            )
+            if source is None:
+                raise ExecutionConflictError(
+                    "RECOVERY_ACTIVE_LEASE_FENCE_LOST: marked source not proven."
+                )
+            marker = state["_uar_fresh_lease"]
+            fresh = RenewableTaskLease(**marker).projection_fence(execution_id)
+            execution = await self._lock_projection_lease_in_uow(
+                uow, execution_id, fresh,
+            )
+        else:
+            self._reject_unfenced_fresh_row(execution)
         self._require_recovery_projection_fence_now(
-            execution,
-            recovery_fence,
+            execution, recovery_fence,
         )
         return execution
 
@@ -3812,6 +3859,25 @@ class DurableAgentStore:
                         recovery_fence,
                     )
                 )
+                if "_uar_recovery_source" in (
+                    locked_recovery_execution.context_state or {}
+                ):
+                    current = RenewableTaskLease(
+                        **locked_recovery_execution.context_state["_uar_fresh_lease"]
+                    )
+                    fresh_lease = current.projection_fence(
+                        str(values["execution_id"])
+                    )
+                    locked_fresh = locked_recovery_execution
+                    await self._validate_tool_parent(uow, values, required=True)
+                    call = await uow.agents.get_tool_call(
+                        values["execution_id"], values["tool_call_id"],
+                    )
+                    if call is None:
+                        raise ExecutionConflictError(
+                            "Recovered marked result has no durable ToolCall."
+                        )
+                    self._validate_existing_tool_result_identity(call, values)
             elif fresh_lease is not None:
                 locked_fresh = await self._lock_projection_lease_in_uow(
                     uow, str(values["execution_id"]), fresh_lease)
@@ -4077,11 +4143,17 @@ class DurableAgentStore:
             if recovery_fence is not None:
                 locked_recovery_execution = (
                     await self._lock_recovery_projection_fence_in_uow(
-                        uow,
-                        execution_id,
-                        recovery_fence,
+                        uow, execution_id, recovery_fence,
                     )
                 )
+                if "_uar_recovery_source" in (
+                    locked_recovery_execution.context_state or {}
+                ):
+                    current = RenewableTaskLease(
+                        **locked_recovery_execution.context_state["_uar_fresh_lease"]
+                    )
+                    fresh_lease = current.projection_fence(execution_id)
+                    locked_fresh = locked_recovery_execution
             elif fresh_lease is not None:
                 locked_fresh = await self._lock_projection_lease_in_uow(uow, execution_id, fresh_lease)
             record = await uow.agents.get_tool_result(execution_id, tool_call_id)

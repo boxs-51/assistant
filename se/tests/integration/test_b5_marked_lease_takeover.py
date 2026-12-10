@@ -1,4 +1,5 @@
 """B5 RED-first: R12-E must atomically take over one expired marked Task lease."""
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -12,13 +13,15 @@ from se.src.runtimes.agent.task_budget import TaskBudgetConflictError
 from se.src.runtimes.agent.recovery_planning import AgentRecoveryPlanningService, RecoveryPlanRejected
 from se.tests.integration.test_r12_f2_recovery_activation import _Capabilities, _plan_and_claim
 from se.src.runtimes.agent.recovery_activation import AgentRecoveryActivationService
+from se.src.runtimes.agent.recovery_execution import AgentRecoveryExecutionService, RecoveryExecutionError
+from unittest.mock import AsyncMock
 from se.tests.integration.test_r12_h1a_stale_running_evacuation import _expire_renewable_fixture
 from se.tests.integration.test_uar01b3_descendant_waiting import graph
 from se.tests.integration.test_uar01b4_resume_committed_tools import prepare_tool_resume, save_resume_receipt
 
 
-async def marked_expired_resume(graph):
-    service, store, context, spec = await prepare_tool_resume(graph, terminal=True)
+async def marked_expired_resume(graph, *, terminal=True):
+    service, store, context, spec = await prepare_tool_resume(graph, terminal=terminal)
     sessions, _, _ = graph
     # Lineage-only SQLite graph intentionally omits the AgentSession table;
     # R12-F1 requires that principal provenance, so attach it in B5 fixture.
@@ -277,3 +280,100 @@ async def test_b5_f2_replay_keeps_same_runner_generation_and_task_budget(graph):
     assert row_after.lease_generation == row_before.lease_generation
     assert row_after.context_state == row_before.context_state
     assert (await service.get_budget(context.task_id)).model_dump() == budget_before.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_b5_f3_reuses_committed_r6_results_without_new_driver_send(graph):
+    service, store, context, before, plan, claim, activated = await activate_marked_recovery(graph)
+    prepared = await store.prepare_recovery_plan_context(
+        plan, activated, identity=context.identity, agent=context.agent,
+    )
+    tools = AsyncMock()
+    f3 = AgentRecoveryExecutionService(store, _Capabilities(), tools)
+    budget = await service.get_budget(context.task_id)
+    result = await f3.execute_active_tool_batch(
+        prepared, plan=plan, activation=activated,
+    )
+    assert [item.tool_call_id for item in result] == list(plan.ordered_tool_call_ids)
+    assert [item.output for item in result] == ["first saved result", "second saved result"]
+    tools.continue_invocations.assert_not_awaited()
+    assert (await service.get_budget(context.task_id)).model_dump() == budget.model_dump()
+    row = await store.load_execution(context.execution_id)
+    assert row.state == "RUNNING" and "_uar_fresh_lease" in row.context_state
+
+
+@pytest.mark.asyncio
+async def test_b5_f3_rejects_marked_runner_epoch_aba_before_committed_reuse(graph):
+    service, store, context, before, plan, claim, activated = await activate_marked_recovery(graph)
+    prepared = await store.prepare_recovery_plan_context(
+        plan, activated, identity=context.identity, agent=context.agent,
+    )
+    async with store.uow_factory() as uow:
+        row = await uow.agents.get_execution(context.execution_id)
+        marker = dict(row.context_state["_uar_fresh_lease"])
+        row.context_state = {
+            **row.context_state,
+            "_uar_fresh_lease": {**marker, "lease_generation": marker["lease_generation"] + 2},
+        }
+        await uow.commit()
+    tools = AsyncMock()
+    with pytest.raises(RecoveryExecutionError) as denied:
+        await AgentRecoveryExecutionService(store, _Capabilities(), tools).execute_active_tool_batch(
+            prepared, plan=plan, activation=activated,
+        )
+    assert denied.value.code == "RECOVERY_ACTIVE_LEASE_FENCE_LOST"
+    tools.continue_invocations.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_b5_e_duplicate_recoverers_one_release_no_quota_drift(graph):
+    service, store, context, before, expiry = await marked_expired_resume(graph)
+    args = takeover_args(context, before, expiry)
+    budget_before = await service.get_budget(context.task_id)
+    attempts = await asyncio.gather(
+        service.recover_task_scoped_execution(context.task_id, **args),
+        service.recover_task_scoped_execution(context.task_id, **args),
+        return_exceptions=True,
+    )
+    winners = [item for item in attempts if isinstance(item, int)]
+    assert winners and all(x == before.revision + 1 for x in winners)
+    assert all(isinstance(x, (int, TaskBudgetConflictError, LeaseAuthorityConflictError))
+               for x in attempts)
+    after = await store.load_execution(context.execution_id)
+    budget_after = await service.get_budget(context.task_id)
+    assert after.state == "WAITING" and after.wait_reason == "RECOVERY"
+    assert after.revision == before.revision + 1
+    assert budget_after.active_executions == budget_before.active_executions - 1
+    assert budget_after.used_executions == budget_before.used_executions
+    async with store.uow_factory() as uow:
+        receipt = await uow.agents.get_task_budget_reservation(
+            context.task_id, "RELEASE_EXECUTION",
+            f"{context.execution_id}:{after.revision}",
+        )
+        assert receipt is not None
+
+
+@pytest.mark.asyncio
+async def test_b5_f3_rejects_mutated_receipt_payload_despite_matching_sql_lease(graph):
+    service, store, context, before, plan, claim, activated = await activate_marked_recovery(graph)
+    prepared = await store.prepare_recovery_plan_context(
+        plan, activated, identity=context.identity, agent=context.agent,
+    )
+    async with store.uow_factory() as uow:
+        checkpoint = await uow.agents.get_execution_checkpoint(plan.checkpoint_id)
+        metadata = dict(checkpoint.metadata_json or {})
+        checkpoint.metadata_json = {
+            **metadata,
+            "r12_recovery_receipt": {
+                **metadata["r12_recovery_receipt"],
+                "injected_after_activation": "changed",
+            },
+        }
+        await uow.commit()
+    tools = AsyncMock()
+    with pytest.raises(RecoveryExecutionError) as denied:
+        await AgentRecoveryExecutionService(store, _Capabilities(), tools).execute_active_tool_batch(
+            prepared, plan=plan, activation=activated,
+        )
+    assert denied.value.code == "RECOVERY_ACTIVE_LEASE_FENCE_LOST"
+    tools.continue_invocations.assert_not_awaited()
