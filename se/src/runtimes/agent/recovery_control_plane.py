@@ -248,16 +248,54 @@ class H1ARecoveryControlPlane:
         task_id = getattr(current, "task_id", None)
         context_state = getattr(current, "context_state", None)
         if isinstance(context_state, Mapping) and "_uar_fresh_lease" in context_state:
-            # Renewable executions have no legacy R12 reactivation authority.
-            reason = (
-                "FRESH_TASKLESS_LEASE_EXPIRED" if task_id is None
-                else "FRESH_TASK_LEASE_EXPIRED"
-            )
+            # B5 marked Task recovery has a stronger, SQL-proofed R12-E
+            # authority than the older H1-A terminal-only fallback. Reuse it
+            # under the exact D1 observation receipt, never on a stale scan row.
+            if task_id is not None and observation.lease_generation > 1:
+                # A resumed marked runner has an R12-E consumed-ResumeClaim
+                # reproof. Initial renewable admission (generation 1) retains
+                # H1-A terminal handling; it cannot borrow resume authority.
+                try:
+                    await self._task_budget_service.recover_task_scoped_execution(
+                        str(task_id),
+                        execution_id=observation.execution_id,
+                        observed_owner_instance_id=observation.owner_instance_id,
+                        observed_lease_generation=observation.lease_generation,
+                        observed_lease_expires_at=observation.lease_expires_at,
+                        takeover_now_utc=takeover_now_utc,
+                        observed_revision=observation.revision,
+                    )
+                    return "WAITING", None
+                except asyncio.CancelledError:
+                    raise
+                except (
+                    ExecutionConflictError,
+                    LeaseAuthorityConflictError,
+                    TaskBudgetConflictError,
+                ) as exc:
+                    reason = _safe_point_reason(exc)
+                    if reason in H1A_TERMINAL_SAFE_POINT_REASONS:
+                        # Historical unprovable safe-points remain unrecoverable,
+                        # with the exact H1-A terminal receipt unchanged.
+                        return await self._terminalize(
+                            observation, task_id=task_id,
+                            takeover_now_utc=takeover_now_utc,
+                            reason_code="FRESH_TASK_LEASE_EXPIRED",
+                        )
+                    if not await self._receipt_is_still_current(
+                        observation, takeover_now_utc=takeover_now_utc,
+                    ):
+                        return "NOOP", None
+                    return "DEFERRED", f"marked-recovery:{type(exc).__name__}:{exc}"
+            # Initial marked Task admission and fresh taskless chat retain
+            # the canonical H1-A terminal receipt, not R12-E resume authority.
             return await self._terminalize(
-                observation,
-                task_id=task_id,
+                observation, task_id=task_id,
                 takeover_now_utc=takeover_now_utc,
-                reason_code=reason,
+                reason_code=(
+                    "FRESH_TASK_LEASE_EXPIRED"
+                    if task_id is not None else "FRESH_TASKLESS_LEASE_EXPIRED"
+                ),
             )
         try:
             if task_id is None:

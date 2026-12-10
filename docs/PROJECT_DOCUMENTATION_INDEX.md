@@ -114,3 +114,5 @@ On each actual release, record branch, exact reviewed HEAD, affected owner docum
 - [B5 orphan R6 arm / attempt CAS](checkpoints/current/PS_B5_ORPHAN_R6_ARM_CAS_20261210.md): receipt-bound SQL staging, stale-writer fencing, duplicate/ABA/rollback; terminal promotion not yet implemented.
 
 - [B5 canonical orphan R6 terminal after Gateway crash](checkpoints/current/PS_B5_ORPHAN_R6_ATOMIC_TERMINAL_20261210.md): receipt-bound R6/ToolResult SQL commit, pre-terminal physical Gateway PID crash R12-E/F1/F2/F3 recovery, 14 scoped PASS; PostgreSQL/CR-02 and release HOLD.
+
+- [B5 startup marked Task R12-E via H1-A](checkpoints/current/PS_B5_H1A_MARKED_STARTUP_TAKEOVER_20261210.md): bounded existing H1-A sweep, renewed Task recovery, legacy fail-closed, concurrent/rollback 5/5 PASS.

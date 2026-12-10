@@ -304,3 +304,8 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - Real Gateway A PID death before R6 receipt, Gateway B connects to same client ledger; explicit arm + terminal reconcile unlock F1/F2/F3 and reuse committed results with one Tool effect and no TaskBudget drift. Unarmed F1 remains HOLD.
 - Frozen-source matrix: 14/14 PASS (3 Gateway E2E, 6 terminal positive/duplicate/ABA/rollback, 3 R6 regression, 2 arm CAS regression). No test Gateway workers left.
 - Checkpoint: docs/checkpoints/current/PS_B5_ORPHAN_R6_ATOMIC_TERMINAL_20261210.md. PG01/CR-02 cross-process parity and automatic startup orchestration remain HOLD / NOT_RUN. B4 HOLD; ENFORCED OFF; RELEASE HOLD.
+
+## 2026-12-10 - B5 marked Task startup takeover via existing H1-A
+- Parent 9e3c1e3b. Reuse H1ARecoveryControlPlane and bounded D1 scanner; revived marked Task with consumed ResumeClaim proof and lease generation >1 enters canonical R12-E WAITING, not blanket FAILED. Initial renewable root and fresh taskless retain old H1-A terminal behavior.
+- RED-first initial H1-A terminalization, narrowed after historical root regression; frozen JUnit 3/3 startup+legacy and 2/2 concurrent/rollback PASS.
+- Checkpoint: docs/checkpoints/current/PS_B5_H1A_MARKED_STARTUP_TAKEOVER_20261210.md. Follow-on WAITING orphan R6 discovery and client-ready reconciliation still HOLD. B4 HOLD, ENFORCED OFF, no merge/deploy.
