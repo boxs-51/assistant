@@ -330,3 +330,7 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 ## 2026-12-10 - Personal Server frozen P0 scoped smoke
 - Head b353a17c; same-source scoped 12/12 P0 PASS: R01 startup/Owner, R02 Chat/Provider, R03 Task start/cold, R04 real Agent TCP, R05/R06 persistence/memory.
 - Checkpoint docs/checkpoints/current/PS_PERSONAL_SERVER_P0_SCOPED_SMOKE_20261210.md. Full Owner WebView2/provider UAT, backup/restore, PG/CR-02 and broad B3/B4 remain HOLD/NOT_RUN; no multi-channel.
+
+## 2026-12-10 - Personal Owner Tool/HITL and WAL backup-restore smoke
+- Source 8d686652; 9/9 bounded PASS: real Client/Gateway Agent Tool HITL approve/deny, Owner login/history + Session Summary after SQLite restart, committed-WAL backup/restore/tamper refusal.
+- Checkpoint: docs/checkpoints/current/PS_PERSONAL_R04_R05_OWNER_HITL_RESTORE_20261210.md. Full composed Owner UAT, PG01/CR-02, B3/B4/Compensation remains HOLD; no multi-channel.

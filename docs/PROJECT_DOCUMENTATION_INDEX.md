@@ -124,3 +124,5 @@ On each actual release, record branch, exact reviewed HEAD, affected owner docum
 - [Personal Windows WebSocket Unicode privacy guard](checkpoints/current/PS_PERSONAL_WINDOWS_WS_UNICODE_LOG_GUARD_20261210.md): raw Client frames removed from logs; cp1252 Unicode and error logging no longer break registered WebSocket; 6 focused PASS, no multi-channel.
 
 - [Personal Server P0 scoped smoke](checkpoints/current/PS_PERSONAL_SERVER_P0_SCOPED_SMOKE_20261210.md): frozen Windows/SQLite environment and 12 targeted R01-R06 PASS, composed acceptance and release still HOLD.
+
+- [Personal R04 HITL and R05 WAL restore](checkpoints/current/PS_PERSONAL_R04_R05_OWNER_HITL_RESTORE_20261210.md): 9 scoped PASS covering Client/Gateway HITL approval/deny, Owner history, Session restart and WAL backup/restore; composed acceptance still HOLD.
