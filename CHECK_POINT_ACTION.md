@@ -334,3 +334,5 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 ## 2026-12-10 - Personal Owner Tool/HITL and WAL backup-restore smoke
 - Source 8d686652; 9/9 bounded PASS: real Client/Gateway Agent Tool HITL approve/deny, Owner login/history + Session Summary after SQLite restart, committed-WAL backup/restore/tamper refusal.
 - Checkpoint: docs/checkpoints/current/PS_PERSONAL_R04_R05_OWNER_HITL_RESTORE_20261210.md. Full composed Owner UAT, PG01/CR-02, B3/B4/Compensation remains HOLD; no multi-channel.
+
+- 2026-12-10 PG01 read-only preflight on 8969a14a: HOLD (asyncpg available, isolated DSN/opt-in missing, local pg_ctl/initdb/psql unavailable on PATH). No database contact, no DDL. Personal P0 further work stays SQLite/loopback; PG parity NOT_RUN. See PS_PERSONAL_R04_R05_OWNER_HITL_RESTORE_20261210.md.
