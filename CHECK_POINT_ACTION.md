@@ -9,6 +9,11 @@ Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02
 
 ## Current action — read this first
 
+### 2026-12-11 - R06 storage dependencies
+
+Parent 542c54c1. Isolated project-venv tests, no application changes: test_ps_memory_state_migration.py 1/1 PASS (4.57s), additive migration preserves original record and refuses downgrade with revoked state. test_ps_f05_sql_cas_bundle_red.py::test_p005_red_full_personal_bundle_restores_sql_and_canonical_asset 1/1 PASS (28.09s), restores canonical SQL and asset bytes. JUnit .test-runtime/r06-542c54c1-{memory-migration,bundle}.xml verified zero failures/errors/skips. Separate datasets: no claim of composed Memory restore on earlier Owner/MCP chain. Next composed Memory restore/restart with same synthetic dataset, then Agent/Tool parity. B4/PG01/release HOLD, ENFORCED OFF, no push or deploy.
+
+
 ### 2026-12-11 - R06 bounded Server and corrected HTTP lifecycle
 
 Parent 5398ed58; E:/assistant clean development branch. Project venv isolated SQLite. Import probe 13.234s; lifecycle 1/1 PASS (22.82s), readback 1/1 PASS (31.79s, call 19.67s), signed HTTP original 1/1 PASS (31.38s, setup 22.84s). Prior grouped 45s timeout likely bounded execution cost, not proven deadlock; prior exact stop point unknown. Receipts .test-runtime/r06-5398ed58-{lifecycle,readback,signed-http}.xml. Test-only a2bbf640 adds corrected revision signed HTTP case using existing helper: correction revision 1, original digest retained, stale reference refused with no inference/history, current correction used once, canonical history excludes correction, revoke revision 2 and readback denied. New case 1/1 PASS (24.36s); original selector rerun 1/1 PASS (24.26s). Receipts .test-runtime/r06-5398ed58-{corrected-http,original-http-reproof}.xml. No behavioral RED or application source changes. Same real-process composed dataset restart/restore still NOT_RUN, as are Agent Memory parity and physical Desktop/provider UAT. Next Memory migration/restore, then R03/R04/R07. Keep B4/PG01/release HOLD, ENFORCED OFF, no push/deploy/multi-channel.
