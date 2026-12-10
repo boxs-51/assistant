@@ -263,3 +263,7 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - **Still HOLD:** PostgreSQL parity; kill actual Uvicorn Gateway mid Tool frame; grant-epoch revoke/regrant reproof; full B3/B4 release matrix; cooperative R7-G RECOVERY without canonical R12-E receipt.
 
 **Next checkpoint action:** bounded PostgreSQL RED-first and grant-epoch authority proof, then true Gateway-PID in-flight crash/reconnect before any B4 release proposal.
+
+- B5 PostgreSQL parity prepared: 36b3b889; 5 preflight PASS, 8 PG cases SKIP/NOT_RUN (no dedicated PG backend).
+- B5 bound grant-epoch: SQLite negative plus F2/F3 positive, 3/3 PASS; keep RECOVERY_GRANT_REPROOF_REQUIRED and B4 HOLD.
+- Next: isolated PostgreSQL grant revoke/regrant ABA, in-flight Gateway PID crash, full B3/B4 regression.

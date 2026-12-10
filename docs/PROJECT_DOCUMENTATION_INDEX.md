@@ -100,3 +100,5 @@ On each actual release, record branch, exact reviewed HEAD, affected owner docum
 - [B5 final scoped acceptance, 18/18 frozen-source tests](checkpoints/current/PS_B5_FINAL_ACCEPTANCE_20261210.md).
 - [R12-E expired lease takeover](checkpoints/current/PS_B5_E_MARKED_EXPIRED_TAKEOVER_20261210.md), [R12-F2 renewable reactivation](checkpoints/current/PS_B5_F2_MARKED_RECOVERY_LEASE_20261210.md), [R12-F3 physical TCP Tool continuation](checkpoints/current/PS_B5_F3_TCP_RECOVERY_20261210.md), and [two-PID worker crash/restart](checkpoints/current/PS_B5_TWO_PID_RECOVERY_20261210.md).
 - Classification: DEVELOPMENT EVIDENCE ONLY; B4 HOLD / ENFORCED OFF / RELEASE HOLD. PostgreSQL parity, grant epoch reproof and real Uvicorn Gateway PID mid-send crash are NOT certified.
+
+- [B5 PostgreSQL parity gated tests](checkpoints/current/PS_B5_PG_PARITY_PREPARED_20261210.md) and [bound grant-epoch fail-closed test](checkpoints/current/PS_B5_GRANT_EPOCH_FAIL_CLOSED_20261210.md): development only; PG parity and ABA NOT_RUN.
