@@ -1,5 +1,6 @@
 """Leased R7 ResumeClaim over real localhost TCP/WebSocket."""
 from contextlib import AsyncExitStack
+from datetime import timedelta, timezone
 from unittest.mock import AsyncMock
 import pytest
 from cl.src.core.client_invocation_ledger import ClientInvocationLedger, ClientInvocationLedgerState
@@ -10,6 +11,7 @@ from se.src.runtimes.agent.adapters.tool import CapabilityToolExecutionAdapter
 from se.src.runtimes.agent.contracts import AgentExecutionResult, AgentLoopState
 from se.src.runtimes.agent.supervisor import AgentExecutionSupervisor
 from se.src.runtimes.agent.resume_claim import ResumeActivationError
+from se.src.runtimes.agent.persistence import LeaseAuthorityConflictError
 from se.src.runtimes.agent.tool_execution.coordinator import AgentToolExecutionCoordinator
 from se.src.runtimes.capability.contracts.definition import CapabilityIdempotency
 from se.src.runtimes.capability.contracts.reconciliation import RemoteReconciliationStatus
@@ -25,7 +27,9 @@ from se.tests.integration.test_uar01b4_resume_committed_tools import prepare_too
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["direct", "client-restart", "post-effect-disconnect"])
+@pytest.mark.parametrize("mode", [
+    "direct", "client-restart", "post-effect-disconnect", "hard-crash-takeover",
+])
 async def test_leased_resume_real_tcp_dispatch_exactly_once_before_ack(
     graph, tmp_path, mode,
 ):
@@ -68,7 +72,7 @@ async def test_leased_resume_real_tcp_dispatch_exactly_once_before_ack(
             connection_id=K2, client_id=CLIENT, principal_id=context.identity.user_id,
             session_id=context.session_id,
             **({"realtime_cls": _CloseBeforeResultRealtime}
-               if mode == "post-effect-disconnect" else {}),
+               if mode in {"post-effect-disconnect", "hard-crash-takeover"} else {}),
         )
         cleanup.push_async_callback(_close_generation, client, shutdown_dispatcher=True)
         capability, wire = _server_runtime(
@@ -95,6 +99,54 @@ async def test_leased_resume_real_tcp_dispatch_exactly_once_before_ack(
             assert result is not None and result.commit_state == "COMMITTED"
             assert result.output == "tcp committed result"
         ack = AsyncMock(side_effect=ready)
+        if mode == "hard-crash-takeover":
+            async def simulated_process_crash(*args, **kwargs):
+                raise RuntimeError("SIMULATED_CRASH_DURING_R7_PREACK_RECOVERY")
+            agent._recover_claimed_resume = simulated_process_crash
+            with pytest.raises(RuntimeError, match="SIMULATED_CRASH"):
+                await agent.run_owned_task_resume(supervisor, context, spec, on_ready=ack)
+            ack.assert_not_awaited()
+            assert calls == ["x"]
+            crashed = await store.load_execution(context.execution_id)
+            assert crashed.state == "RUNNING"
+            assert crashed.owner_instance_id == spec.lease_owner_instance_id
+            assert crashed.lease_expires_at is not None
+            observed_expiry = crashed.lease_expires_at
+            if observed_expiry.tzinfo is None:
+                observed_expiry = observed_expiry.replace(tzinfo=timezone.utc)
+            budget_before_takeover = await service.get_budget(context.task_id)
+            with pytest.raises(
+                LeaseAuthorityConflictError, match="FRESH_LEASE_FENCE_REQUIRED",
+            ):
+                await service.recover_task_scoped_execution(
+                    context.task_id,
+                    execution_id=context.execution_id,
+                    observed_owner_instance_id=crashed.owner_instance_id,
+                    observed_lease_generation=crashed.lease_generation,
+                    observed_lease_expires_at=observed_expiry,
+                    takeover_now_utc=observed_expiry + timedelta(seconds=1),
+                    observed_revision=crashed.revision,
+                )
+            after = await store.load_execution(context.execution_id)
+            assert after.state == "RUNNING"
+            assert after.revision == crashed.revision
+            assert after.lease_generation == crashed.lease_generation
+            assert after.owner_instance_id == crashed.owner_instance_id
+            assert after.current_checkpoint_id == crashed.current_checkpoint_id
+            assert (await service.get_budget(context.task_id)).model_dump() == budget_before_takeover.model_dump()
+            async with store.uow_factory() as uow:
+                staged = await uow.agents.get_execution_checkpoint(
+                    f"{context.execution_id}:checkpoint:{crashed.revision + 1}",
+                )
+                assert staged is None
+                receipt = await uow.agents.get_task_budget_reservation(
+                    context.task_id, "RELEASE_EXECUTION",
+                    f"{context.execution_id}:{crashed.revision + 1}",
+                )
+                assert receipt is None
+            ack.assert_not_awaited()
+            assert calls == ["x"]
+            return
         if mode == "post-effect-disconnect":
             with pytest.raises(ResumeActivationError) as rejected:
                 await agent.run_owned_task_resume(supervisor, context, spec, on_ready=ack)
