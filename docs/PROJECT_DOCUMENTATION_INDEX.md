@@ -132,3 +132,5 @@ On each actual release, record branch, exact reviewed HEAD, affected owner docum
 - [Personal R07 historical failure triage](checkpoints/current/PS_PERSONAL_R07_HISTORICAL_FAILURE_TRIAGE_20261210.md): old 48 failures matched to exact current test IDs; 5 fresh PASS, 43 current NOT_RUN with HMAC/mixed-writer RED contracts kept HOLD.
 
 - [Personal composed Owner-MCP and SQL/CAS](checkpoints/current/PS_PERSONAL_COMPOSED_OWNER_MOCK_MCP_20261210.md): real 5-Gateway-PID synthetic Owner/Provider/Agent/MCP-HITL/restored bundle continuity, 3/3 Client UI tests, WebView2 safety BLOCKED, release HOLD.
+
+- [Personal composed R06 Session Summary continuity](checkpoints/current/PS_PERSONAL_COMPOSED_SUMMARY_R06_20261210.md): same synthetic Owner/MCP dataset, three new Gateway PID Summary/restart/SQL-CAS restore passes, digest stable, 17 test-owned processes reaped; WebView2/live Provider HOLD.
