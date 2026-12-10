@@ -2,17 +2,20 @@
 from contextlib import AsyncExitStack
 from unittest.mock import AsyncMock
 import pytest
-from cl.src.core.client_invocation_ledger import ClientInvocationLedger
+from cl.src.core.client_invocation_ledger import ClientInvocationLedger, ClientInvocationLedgerState
 from se.src.infrastructure.storage.repositories.capability_invocations import SqlCapabilityInvocationStore
+from se.src.runtimes.agent.recovery_planning import AgentRecoveryPlanningService, RecoveryPlanRejected
 from se.src.infrastructure.storage.models.sql.capability.invocation import CapabilityInvocationAttemptRecord
 from se.src.runtimes.agent.adapters.tool import CapabilityToolExecutionAdapter
 from se.src.runtimes.agent.contracts import AgentExecutionResult, AgentLoopState
 from se.src.runtimes.agent.supervisor import AgentExecutionSupervisor
+from se.src.runtimes.agent.resume_claim import ResumeActivationError
 from se.src.runtimes.agent.tool_execution.coordinator import AgentToolExecutionCoordinator
 from se.src.runtimes.capability.contracts.definition import CapabilityIdempotency
+from se.src.runtimes.capability.contracts.reconciliation import RemoteReconciliationStatus
 from se.tests.architecture.test_r2_1_stabilization_v2 import _AllowPolicy
 from se.tests.e2e.test_r6_e_remote_reconciliation_faults import (
-    CAPABILITY_ID, _build_gateway_app, _client_registry, _close_generation,
+    CAPABILITY_ID, _CloseBeforeResultRealtime, _ledger_record, _build_gateway_app, _client_registry, _close_generation,
     _connect_client, _server_runtime, _start_uvicorn, _stop_uvicorn,
 )
 from se.tests.integration.test_r7_f_resume_claim_atomicity import CAPABILITY, CLIENT, INVOCATION, K2, TOOL_CALL
@@ -22,7 +25,10 @@ from se.tests.integration.test_uar01b4_resume_committed_tools import prepare_too
 
 
 @pytest.mark.asyncio
-async def test_leased_resume_real_tcp_dispatch_exactly_once_before_ack(graph, tmp_path):
+@pytest.mark.parametrize("mode", ["direct", "client-restart", "post-effect-disconnect"])
+async def test_leased_resume_real_tcp_dispatch_exactly_once_before_ack(
+    graph, tmp_path, mode,
+):
     service, store, context, spec = await prepare_tool_resume(graph, terminal=False)
     await save_resume_receipt(graph, context)
     sessions, _, _ = graph
@@ -46,11 +52,23 @@ async def test_leased_resume_real_tcp_dispatch_exactly_once_before_ack(graph, tm
         app, catalog, connections = _build_gateway_app(websocket_user_id=context.identity.user_id)
         server, server_task, port = await _start_uvicorn(app)
         cleanup.push_async_callback(_stop_uvicorn, server, server_task)
+        ledger_path = tmp_path / "r7-client-ledger.sqlite3"
+        if mode == "client-restart":
+            first_generation = await _connect_client(
+                port=port, registry=registry,
+                ledger=ClientInvocationLedger(ledger_path),
+                connection_id="conn-r7f-k1", client_id=CLIENT,
+                principal_id=context.identity.user_id,
+                session_id=context.session_id,
+            )
+            await _close_generation(first_generation, shutdown_dispatcher=True)
         client = await _connect_client(
             port=port, registry=registry,
-            ledger=ClientInvocationLedger(tmp_path / "r7-client-ledger.sqlite3"),
+            ledger=ClientInvocationLedger(ledger_path),
             connection_id=K2, client_id=CLIENT, principal_id=context.identity.user_id,
             session_id=context.session_id,
+            **({"realtime_cls": _CloseBeforeResultRealtime}
+               if mode == "post-effect-disconnect" else {}),
         )
         cleanup.push_async_callback(_close_generation, client, shutdown_dispatcher=True)
         capability, wire = _server_runtime(
@@ -77,6 +95,41 @@ async def test_leased_resume_real_tcp_dispatch_exactly_once_before_ack(graph, tm
             assert result is not None and result.commit_state == "COMMITTED"
             assert result.output == "tcp committed result"
         ack = AsyncMock(side_effect=ready)
+        if mode == "post-effect-disconnect":
+            with pytest.raises(ResumeActivationError) as rejected:
+                await agent.run_owned_task_resume(supervisor, context, spec, on_ready=ack)
+            assert rejected.value.code == "RESUME_ACTION_NOT_COMMITTED"
+            ack.assert_not_awaited()
+            agent._execute_loop.assert_not_awaited()
+            assert calls == ["x"]
+            assert _ledger_record(client.ledger, INVOCATION, client_id=CLIENT, principal_id=context.identity.user_id).state is ClientInvocationLedgerState.TERMINAL
+            row = await store.load_execution(context.execution_id)
+            assert row.state == "WAITING"
+            assert (await service.get_budget(context.task_id)).used_tool_calls == before.used_tool_calls
+            await _close_generation(client, shutdown_dispatcher=True)
+            restarted = await _connect_client(
+                port=port, registry=registry,
+                ledger=ClientInvocationLedger(ledger_path),
+                connection_id="conn-r7f-k3", client_id=CLIENT,
+                principal_id=context.identity.user_id, session_id=context.session_id,
+            )
+            cleanup.push_async_callback(_close_generation, restarted, shutdown_dispatcher=True)
+            reconciled = await capability.reconcile_remote_invocation(
+                INVOCATION, restarted.connection_id, timeout=5.0,
+            )
+            assert reconciled.status is RemoteReconciliationStatus.TERMINAL
+            assert calls == ["x"]
+            recovered = await store.load_execution(context.execution_id)
+            assert recovered.wait_reason == "RECOVERY"
+            with pytest.raises(RecoveryPlanRejected) as blocked:
+                await AgentRecoveryPlanningService(
+                    store.uow_factory, capability,
+                ).build_recovery_plan(
+                    context.execution_id, target_connection_id=restarted.connection_id,
+                )
+            assert blocked.value.code == "RECOVERY_FINGERPRINT_MISSING"
+            assert calls == ["x"]
+            return
         result = await agent.run_owned_task_resume(supervisor, context, spec, on_ready=ack)
         assert result.state is AgentLoopState.COMPLETED
         ack.assert_awaited_once()
