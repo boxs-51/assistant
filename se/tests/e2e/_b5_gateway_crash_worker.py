@@ -30,7 +30,8 @@ async def main(db_path, port, marker_file, mode, owner_user_id=None):
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     runtime_store = SqlCapabilityInvocationStore(lambda: _Uow(sessions))
     app, catalog, connections = _build_gateway_app(
-        websocket_user_id=(owner_user_id or B5_USER) if mode == "b5_dispatch" else "r6e-user-1",
+        websocket_user_id=(owner_user_id or B5_USER)
+        if mode in {"b5_dispatch", "b5_dispatch_hold"} else "r6e-user-1",
     )
     capability, wire = _server_runtime(catalog, connections, store=runtime_store)
     config = uvicorn.Config(
@@ -45,7 +46,7 @@ async def main(db_path, port, marker_file, mode, owner_user_id=None):
         print("B5_GATEWAY_PID_READY", os.getpid(), mode, flush=True)
         trigger = Path(marker_file)
         await _wait_until_async(trigger.is_file, timeout=25)
-        if mode == "b5_dispatch":
+        if mode in {"b5_dispatch", "b5_dispatch_hold"}:
             observed = await wire.get(B5_INVOCATION)
             assert observed is not None
             assert observed.capability_id == B5_CAPABILITY
@@ -57,6 +58,9 @@ async def main(db_path, port, marker_file, mode, owner_user_id=None):
                 expected_request_fingerprint=observed.request_fingerprint,
             )
             print("B5_GATEWAY_MARKED_DISPATCH_RESULT", result, flush=True)
+            if mode == "b5_dispatch_hold":
+                print("B5_GATEWAY_R6_COMMITTED_WAITING_FOR_PID_CRASH", os.getpid(), flush=True)
+                await asyncio.Event().wait()
         elif mode == "dispatch":
             print("B5_GATEWAY_DISPATCH_BEGIN", os.getpid(), flush=True)
             result = await capability.execute_capability(

@@ -1,16 +1,22 @@
 """R12-E/F1/F2/F3 across physical Gateway PID loss on the SAME Task/R6 invocation."""
 import asyncio
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 import threading
 
 import psutil
 import pytest
 
 from cl.src.core.client_invocation_ledger import ClientInvocationLedger, ClientInvocationLedgerState
+from se.src.domain.schemas.renewable_task_lease import RenewableTaskLease
 from se.src.infrastructure.storage.models.sql.capability.invocation import CapabilityInvocationAttemptRecord
 from se.src.infrastructure.storage.repositories.capability_invocations import SqlCapabilityInvocationStore
 from se.src.runtimes.capability.contracts.definition import CapabilityIdempotency
 from se.src.runtimes.capability.contracts.invocation import CapabilityInvocationState, RemoteOutcomeState
 from se.src.runtimes.agent.recovery_planning import AgentRecoveryPlanningService, RecoveryPlanDeferred
+from se.src.runtimes.agent.recovery_activation import AgentRecoveryActivationService
+from se.src.runtimes.agent.recovery_execution import AgentRecoveryExecutionService
+from se.src.runtimes.agent.contracts.resume import ResumeClaimIntent, ResumeTriggerType
 from se.tests.e2e.test_b5_gateway_pid_crash import gateway_child, finish_child
 from se.tests.e2e.test_r6_e_remote_reconciliation_faults import (
     CAPABILITY_ID, _BlockingResultRealtime, _client_registry,
@@ -26,8 +32,7 @@ from se.tests.integration.test_r7_f_resume_claim_atomicity import (
 )
 
 
-@pytest.mark.asyncio
-async def test_b5_gateway_pid_crash_r12e_receipt_f1_blocks_unreconciled_r6(graph, tmp_path):
+async def live_marked_gateway_fixture(graph):
     service, store, context, original, _ = await marked_expired_resume(
         graph, terminal=False, expire=False,
     )
@@ -42,6 +47,12 @@ async def test_b5_gateway_pid_crash_r12e_receipt_f1_blocks_unreconciled_r6(graph
             driver_kind="REMOTE_CLIENT", connection_id="conn-r7f-k1",
             state="FAILED", metadata_json={},
         ))
+    return service, store, context, budget_before, database
+
+
+@pytest.mark.asyncio
+async def test_b5_gateway_pid_crash_r12e_receipt_f1_blocks_unreconciled_r6(graph, tmp_path):
+    service, store, context, budget_before, database = await live_marked_gateway_fixture(graph)
     calls = []
     def tool(value, **kwargs):
         calls.append(value)
@@ -136,5 +147,143 @@ async def test_b5_gateway_pid_crash_r12e_receipt_f1_blocks_unreconciled_r6(graph
         print("B5_UNIFIED_GATEWAY_CRASH_F1_HOLD", gateway_pid, blocked.value.code, flush=True)
     finally:
         release.set()
+        await _close_generation(client, shutdown_dispatcher=True)
+        await finish_child(gateway, gateway_pid)
+
+
+@pytest.mark.asyncio
+async def test_b5_real_gateway_pid_crash_after_terminal_full_r12e_f1_f2_f3(graph, tmp_path):
+    service, store, context, budget_before, database = await live_marked_gateway_fixture(graph)
+    calls = []
+    def tool(value, **kwargs):
+        calls.append(value)
+        return "B5 terminal committed before Gateway process death"
+    registry = _client_registry(tool, idempotency=CapabilityIdempotency.IDEMPOTENT)
+    registry.tools[CAPABILITY] = registry.tools.pop(CAPABILITY_ID)
+    registry.tools[CAPABILITY]["metadata"]["name"] = CAPABILITY
+    gateway = client = None
+    gateway_pid = None
+    try:
+        port = _free_tcp_port()
+        signal = tmp_path / "post-terminal-gateway.signal"
+        gateway, gateway_pid = await gateway_child(
+            database, port, signal, "b5_dispatch_hold",
+            owner_user_id=context.identity.user_id,
+        )
+        client = await _connect_client(
+            port=port, registry=registry,
+            ledger=ClientInvocationLedger(tmp_path / "b5-terminal-client-ledger.sqlite3"),
+            connection_id=K2, client_id=CLIENT,
+            principal_id=context.identity.user_id, session_id=context.session_id,
+        )
+        signal.touch()
+        wire = SqlCapabilityInvocationStore(store.uow_factory)
+        current = None
+        deadline = asyncio.get_running_loop().time() + 15
+        while asyncio.get_running_loop().time() < deadline:
+            current = await wire.get(INVOCATION)
+            if (current is not None
+                and current.state is CapabilityInvocationState.COMPLETED
+                and current.remote_outcome_state is RemoteOutcomeState.TERMINAL_COMMITTED):
+                break
+            await asyncio.sleep(0.05)
+        assert current is not None and current.state is CapabilityInvocationState.COMPLETED
+        assert current.remote_outcome_state is RemoteOutcomeState.TERMINAL_COMMITTED
+        assert current.output == "B5 terminal committed before Gateway process death"
+        assert calls == ["x"]
+        assert gateway.returncode is None
+
+        # This Result is projected while the ORIGINAL renewable Task runner
+        # still holds fresh authority, before any lease expiration.
+        active = await store.load_execution(context.execution_id)
+        assert active.state == "RUNNING"
+        lease = RenewableTaskLease(**active.context_state["_uar_fresh_lease"])
+        async with store.uow_factory() as uow:
+            call = await uow.agents.get_tool_call(context.execution_id, TOOL_CALL)
+            assert call is not None and call.invocation_id == INVOCATION
+            identity = dict(
+                execution_id=call.execution_id, iteration_id=call.iteration_id,
+                invocation_id=call.invocation_id, tool_call_id=call.tool_call_id,
+                capability_id=call.capability_id,
+            )
+        await store.save_tool_result({
+            **identity, "success": True,
+            "output": "B5 terminal committed before Gateway process death",
+            "commit_state": "COMMITTED", "extra_metadata": {},
+        }, fresh_lease=lease.projection_fence(context.execution_id))
+        projected = await store.load_tool_result(context.execution_id, TOOL_CALL)
+        assert projected is not None and projected.commit_state == "COMMITTED"
+
+        target = psutil.Process(gateway_pid)
+        assert "se.tests.e2e._b5_gateway_crash_worker" in " ".join(target.cmdline())
+        target.kill()
+        await asyncio.to_thread(target.wait, 8)
+        await asyncio.wait_for(gateway.wait(), timeout=10)
+        assert gateway.returncode != 0
+        await _close_generation(client, shutdown_dispatcher=True)
+        client = None
+        assert (await wire.get(INVOCATION)).state is CapabilityInvocationState.COMPLETED
+        expiry = await _expire_renewable_fixture(store, context.execution_id)
+        stale = await store.load_execution(context.execution_id)
+        revision = await service.recover_task_scoped_execution(
+            context.task_id, **takeover_args(context, stale, expiry),
+        )
+        waiting = await store.load_execution(context.execution_id)
+        assert revision == stale.revision + 1
+        assert waiting.state == "WAITING" and waiting.wait_reason == "RECOVERY"
+        assert waiting.context_state["_uar_recovery_source"]["source_lease"]
+        assert (await service.get_budget(context.task_id)).used_tool_calls == budget_before.used_tool_calls
+        planner = AgentRecoveryPlanningService(store.uow_factory, _Capabilities())
+        plan = await planner.build_recovery_plan(context.execution_id)
+        assert plan.expected_execution_revision == waiting.revision
+        assert plan.ordered_tool_call_ids == ("already-committed", TOOL_CALL)
+        # Both ToolResults are already canonically COMMITTED. F1 freezes
+        # them into the safe point, with no pending dispatch actions.
+        assert plan.invocation_actions == ()
+        now = datetime.now(timezone.utc)
+        claim = await store.get_or_create_resume_claim(ResumeClaimIntent(
+            resume_request_id="b5-post-terminal-gateway-kill",
+            execution_id=plan.execution_id,
+            checkpoint_id=plan.checkpoint_id,
+            expected_execution_revision=plan.expected_execution_revision,
+            plan_fingerprint=plan.plan_fingerprint,
+            user_id=plan.resolved_recovery_principal,
+            client_id=plan.target_client_id,
+            connection_id=plan.target_connection_id,
+            wait_reason="RECOVERY",
+            trigger_type=ResumeTriggerType.SERVER_RECOVERY,
+            claim_expires_at=now + timedelta(minutes=5),
+        ))
+        activated = await AgentRecoveryActivationService(planner, store).activate(
+            plan, claim_id=claim.claim_id, resume_request_id=claim.resume_request_id,
+            expected_claim_revision=claim.revision,
+            activation_owner_instance_id="b5-post-terminal-killed-gateway",
+            activation_now_utc=now,
+            activation_lease_expires_at=now + timedelta(minutes=2),
+        )
+        prepared = await store.prepare_recovery_plan_context(
+            plan, activated, identity=context.identity, agent=context.agent,
+        )
+        no_second_tool = AsyncMock()
+        output = await AgentRecoveryExecutionService(
+            store, _Capabilities(), no_second_tool,
+        ).execute_active_tool_batch(
+            prepared, plan=plan, activation=activated,
+        )
+        assert [x.tool_call_id for x in output] == [
+            "already-committed", TOOL_CALL,
+        ]
+        assert [x.output for x in output] == [
+            "first saved result",
+            "B5 terminal committed before Gateway process death",
+        ]
+        no_second_tool.continue_invocations.assert_not_awaited()
+        assert calls == ["x"]
+        assert (await service.get_budget(context.task_id)).used_tool_calls == budget_before.used_tool_calls
+        live = await store.load_execution(context.execution_id)
+        assert live.state == "RUNNING" and live.owner_instance_id == activated.activation_owner_instance_id
+        assert live.lease_generation == stale.lease_generation + 2
+        print("B5_GATEWAY_POST_TERMINAL_FULL_CHAIN_PASS", gateway_pid, live.lease_generation, flush=True)
+    finally:
         await _close_generation(client, shutdown_dispatcher=True)
         await finish_child(gateway, gateway_pid)

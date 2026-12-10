@@ -284,3 +284,11 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - Scoped tests: 3 TCP E2E PASS and 3 F1/F2/F3 clean-input controls PASS; no PG run or production edits.
 - Checkpoint: docs/checkpoints/current/PS_B5_GATEWAY_PID_R12_E_F1_F2_F3_CHAIN_20261210.md.
 - Next authority: bind orphan R6 CAS and terminal projection to R12-E expired Task receipt before F1; RED-first duplicates, ABA, rollback and PG parity. B4 HOLD / ENFORCED OFF / RELEASE HOLD.
+
+
+## 2026-12-10 - Gateway post-terminal PID crash R12-E/F1/F2/F3 GREEN
+- Parent c5fbed95. Real Gateway continues the same B5 R6 invocation over TCP; Tool effect and R6 terminal are committed while original renewable Task lease is still valid.
+- Original runner projects canonical COMMITTED ToolResult via existing fresh-lease fence; Gateway PID is then killed. R12-E takes over expired Task, F1 finds no pending actions, F2 remints runner and F3 reuses both committed results; one Tool effect / no quota drift.
+- Frozen source 3/3 PASS in .test-runtime/b5-gateway-pid-two-windows-final.xml, including pre-terminal R12-F1 HOLD and R6 Gateway PID crash control.
+- Checkpoint: docs/checkpoints/current/PS_B5_GATEWAY_PID_POST_TERMINAL_FULL_CHAIN_20261210.md.
+- Pre-terminal orphan R6 STILL HOLD: RECOVERY_RECONCILIATION_REQUIRED; no SQL-bound R12-E orphan reconciling/projection authority. B4 HOLD, ENFORCED OFF, RELEASE HOLD.
