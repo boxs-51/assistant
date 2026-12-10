@@ -10,6 +10,8 @@ Mục tiêu là một Owner có thể dùng Desktop Client để đăng nhập v
 
 Phạm vi phát hành Personal đề xuất là một máy, một Owner, một tiến trình Gateway, Client online qua loopback và SQLite/CAS trên đĩa cục bộ. Client offline, định nghĩa Agent, Task/API và dữ liệu cũ đi cùng các gate tương thích. Multi-user, HA, chuyển database chính sang PostgreSQL, Docker làm môi trường phát hành Personal và triển khai từ xa nằm ngoài đường nghiệm thu Personal đề xuất. Tương thích PostgreSQL của các đường Agent/Skill hiện có và gate parity B3 vẫn được giữ. [Roadmap](../checkpoints/current/PS_COMPLETE_V1_ROADMAP_20261124.md) · [Personal launcher](../../se/src/personal_server.py)
 
+Sau khi Personal ổn định, Telegram chatbot là kênh mở rộng đầu tiên. Khi thu hồi liên kết kênh, lịch sử đã lưu vẫn có thể phục vụ Memory của Owner theo quyền của từng nguồn. Bản ghi bên thứ ba cần nhãn nguồn riêng và quản lý tập trung. Tần suất gọi AI chuyên gia vẫn là quyết định mở. [Tài liệu có ghi chú Owner](../../artifacts/Kien-truc-va-luong-hoat-dong-Assistant-20261208.docx) · [Nghiên cứu Multi-Channel](../../artifacts/Nghien-cuu-Multi-Channel-Assistant-20261208.docx)
+
 ## Bốn tài liệu và quyền sở hữu nội dung
 
 | Tài liệu | Câu hỏi trả lời | Nguồn gốc và người xác nhận |

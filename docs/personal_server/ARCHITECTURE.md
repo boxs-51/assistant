@@ -57,6 +57,8 @@ Một agent loop có thể tích hợp tool và dừng tại kết quả cuối.
 
 Lát cảnh báo rủi ro cho Personal đọc quy định Project và Session từ nguồn đã xác minh, đánh giá tại điểm gọi driver chung và gắn cảnh báo vào lượt chat. Tool chỉ đọc vẫn được đối chiếu với quy định tài nguyên. [Hợp đồng cảnh báo](TOOL_RISK.md)
 
+Trên tuyến Agent có lease đang thử nghiệm, Server lưu lô ToolCall vào iteration trước khi tính quota. Lần gửi đầu kiểm các bản ghi đã lưu, quyền runner và lease. Với Remote Tool, Server kiểm trước frame WebSocket và xác nhận lại đúng lần gửi khi Desktop đã qua HITL, ngay trước lúc Desktop kiểm đăng ký và gọi driver. Tiếp tục Tool đang chờ và vòng đời consent theo UAR-03 vẫn cần nghiệm thu riêng. [Kế hoạch và bằng chứng](IMPLEMENTATION.md#kiểm-quyền-server-ở-bước-cuối-sau-hitl)
+
 Với Task Personal lần chạy đầu, runtime lưu định danh profile SQLite và định danh lượt khởi động vào execution. Khi Owner hủy sau crash, TaskBudget chỉ kết thúc root execution còn ở revision đầu nếu bản ghi thuộc cùng profile và lượt khởi động trước. Task, execution và số suất đang dùng cập nhật cùng giao dịch. File khóa mang định danh profile riêng cho từng bộ dữ liệu. Lịch sử invocation được giữ để đối soát kết quả bên ngoài. [Personal lifespan](../../se/src/personal_server.py) · [TaskBudget](../../se/src/runtimes/agent/task_budget.py)
 
 | Điểm lỗi hoặc thay đổi | Hành vi yêu cầu | Bằng chứng cần lấy |
@@ -65,6 +67,24 @@ Với Task Personal lần chạy đầu, runtime lưu định danh profile SQLit
 | Mất SSE, timeout hoặc mất quyền | Giữ correlation, đọc committed history, báo trạng thái chưa rõ khi nguồn không đủ. Revoke/cancel làm vô hiệu quyền cũ theo contract và giải phóng tài nguyên sở hữu. | Timestamp/sequence, receipt, lookup Client và số runner/lease còn giữ. |
 | Process crash ở RUNNING/WAITING | Giữ dữ liệu đã commit. Chỉ Owner lease hợp lệ mới có quyền tiếp tục. Đối soát invocation chưa biết kết quả. | Hai PID, SQL checkpoint/lease và số lần dispatch của fixture vô hại. |
 | Cutover DIRECT → AgentRuntime | B3/B4/B5 trước activation. UAR-02/03/04 đạt parity trước UAR-05. Đo cả online và offline Client. UAR-07 cần rà toàn bộ caller online, UAR-08 giữ U01–U15 cùng GA01–GA14. | [ADR-003](../agent_platform/AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md) · [ADR-004](../agent_platform/AOS_2_GOAL_RISK_HITL_V2.md) · [Ma trận nghiệm thu](ACCEPTANCE.md) |
+
+Trong tuyến thử nghiệm có lease gia hạn, lượt chat không gắn Task đã hết lease được bộ quét hoàn tất bằng `FAILED` sau khi SQL xác nhận chính xác owner, generation, expiry và revision. Biên nhận giữ căn cứ của lần chuyển trạng thái, còn quy trình khôi phục không tự gửi lại inference. Với Tool continuation hiện có, quyền được kiểm lại ngay tại điểm gửi frame WebSocket. Nếu quyền mất trước khi gửi, invocation có thể trở lại `WAITING` và giữ bằng chứng lần gửi trước, kể cả trạng thái kết quả chưa rõ. [Bộ quét H1-A](../../se/src/runtimes/agent/recovery_control_plane.py) · [CapabilityRuntime](../../se/src/runtimes/capability/runtime.py) · [Bằng chứng triển khai](IMPLEMENTATION.md)
+
+Với execution thuộc Task, bộ quét khóa theo thứ tự Task, budget, nhánh và execution. Khi xác nhận đúng lease đã hết hạn, cùng một giao dịch ghi thất bại của execution, trả suất đang dùng và ghi biên nhận. Việc chấp nhận kết quả, thử lại hoặc chốt Task tổng hợp tiếp tục dùng luật nhánh R8/R9. Owner xem lý do hết lease qua bản ghi execution trên Gateway. [Hợp đồng H1-A](../agent_execution_r12/R12_H1A_STALE_RUNNING_EVACUATION_CONTRACT_683C614F.md#task-scoped-terminalization) · [Ma trận R03](ACCEPTANCE.md)
 | Cần quay lui | Quiesce writer, đối soát turn/execution/invocation đang dở, lưu bundle và receipt. Rollback mã hoặc route chỉ sau khi duyệt tương thích schema và dữ liệu. | [Runbook](RUNBOOK.md) · [Roadmap](../checkpoints/current/PS_COMPLETE_V1_ROADMAP_20261124.md) |
+
+### Hợp đồng đề xuất để chuyển Memory selection sang tuyến Agent
+
+Trên `1e9464a4`, Workflow kiểm Memory ở ingress và trả 403 khi tuyến đã chọn là AGENT. DIRECT xác minh snapshot theo revision và chỉ ghép nội dung tham chiếu vào lời gọi suy luận. AgentRuntime có guard trước khi gửi Provider và ghi lại inference request vào checkpoint. Đó là hai điểm cần nối để giữ được hành vi đã kiểm trên Desktop khi chuyển tuyến online. [Workflow](../../se/src/runtimes/workflow/runtime.py) · [DIRECT](../../se/src/runtimes/chat/direct.py) · [AgentRuntime](../../se/src/runtimes/agent/runtime.py)
+
+| Điểm nối | Hành vi cần giữ khi triển khai UAR-02 |
+| --- | --- |
+| Tiếp nhận turn | Dùng `PersonalMemorySelection` với JWT Owner, đúng Session và tối đa bốn tham chiếu có revision. Gắn những tham chiếu hợp lệ với turn do server cấp. Kiểm lời nhắc chỉ chứa văn bản. Ghi đầu vào gốc và các tham chiếu để lần tiếp theo có cùng căn cứ kiểm quyền. |
+| Dựng yêu cầu suy luận | Tạo bản sao dùng cho lần gửi Provider và chỉ ghép tham chiếu vào tin user của đúng turn. Checkpoint lưu request chuẩn, reference ID, revision và digest. Khối Memory mở rộng chỉ có trong bản sao gửi Provider. |
+| Kiểm ngay trước khi gửi | Guard Agent hiện có kiểm fence và quyền chạy. Nối thêm kiểm snapshot Memory bằng nguồn SQL và revision hiện tại ở mỗi lần gửi chưa diễn ra, gồm retry và fallback hợp lệ. Trả lỗi CONTEXT an toàn khi dữ liệu tham chiếu đã thay đổi. |
+| Công cụ và realtime | Với turn chọn Memory, bỏ toàn bộ schema công cụ khỏi yêu cầu suy luận và chặn dispatch nếu Provider vẫn trả tool call. Quyền chọn Memory chỉ cấp việc dùng nội dung tham chiếu cho turn đã xác nhận. |
+| Bằng chứng để chuyển tuyến | So với lượt DIRECT đã xác minh, đường AGENT phải đạt kiểm Owner/Session, revision cũ, revoke trước khi gửi và retry, tool call bất ngờ, đúng lượt khi gửi đồng thời, checkpoint không lưu bản mở rộng và SSE đọc lại đúng. Kiểm riêng một lần suy luận cho câu trả lời đơn giản. [U06/U09/U12](../agent_platform/AOS_2_UAR_UNIFIED_AGENT_CONVERGENCE.md#acceptance-oracles-not-run) |
+
+Áp dụng theo mốc UAR-02 sau khi hợp đồng tiếp nhận và fence của UAR-01 ổn định. Quyết định này đang ở mức thiết kế. `ENFORCED` giữ **OFF**.
 
 Các quyết định chi tiết còn mở trong ADR-003 gồm policy biểu diễn mode hạn chế, mặc định và alias, thời điểm hết đường tương thích. Hồ sơ này giữ chúng là đầu vào cho thiết kế lát tương ứng. Lựa chọn provider/model nghiệm thu, hồ sơ máy và mục tiêu latency/restore được ghi trong manifest ứng viên trước khi lấy bằng chứng phát hành.
