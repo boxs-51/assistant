@@ -326,3 +326,7 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - Remove raw inbound frame logging; emit ASCII exception class only for R7-H waiting ticket, validation and B5 reconciliation boundaries. Keep SQL/auth/R6 authoritative behavior unchanged. Test worker no longer requires UTF-8 stdout workaround.
 - Frozen 6/6 PASS (Unicode and R7-H optional failure 3; physical cp1252 two-Gateway E2E 2; R7-J restart 1). Checkpoint docs/checkpoints/current/PS_PERSONAL_WINDOWS_WS_UNICODE_LOG_GUARD_20261210.md.
 - Personal Owner acceptance R01-R08, PostgreSQL/CR-02 and B4 release remain NOT_RUN/HOLD, ENFORCED OFF, no multi-channel.
+
+## 2026-12-10 - Personal Server frozen P0 scoped smoke
+- Head b353a17c; same-source scoped 12/12 P0 PASS: R01 startup/Owner, R02 Chat/Provider, R03 Task start/cold, R04 real Agent TCP, R05/R06 persistence/memory.
+- Checkpoint docs/checkpoints/current/PS_PERSONAL_SERVER_P0_SCOPED_SMOKE_20261210.md. Full Owner WebView2/provider UAT, backup/restore, PG/CR-02 and broad B3/B4 remain HOLD/NOT_RUN; no multi-channel.

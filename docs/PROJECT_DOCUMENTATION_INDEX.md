@@ -122,3 +122,5 @@ On each actual release, record branch, exact reviewed HEAD, affected owner docum
 - [Personal client-ready R6 auto reconciliation](checkpoints/current/PS_PERSONAL_CLIENT_READY_ORPHAN_AUTORECONCILE_20261210.md): owner Desktop reconnection auto-probes R6 terminal after Gateway restart, with socket ABA, missing-ledger fail-closed, 10 scoped PASS; no multi-channel or release gate changes.
 
 - [Personal Windows WebSocket Unicode privacy guard](checkpoints/current/PS_PERSONAL_WINDOWS_WS_UNICODE_LOG_GUARD_20261210.md): raw Client frames removed from logs; cp1252 Unicode and error logging no longer break registered WebSocket; 6 focused PASS, no multi-channel.
+
+- [Personal Server P0 scoped smoke](checkpoints/current/PS_PERSONAL_SERVER_P0_SCOPED_SMOKE_20261210.md): frozen Windows/SQLite environment and 12 targeted R01-R06 PASS, composed acceptance and release still HOLD.
