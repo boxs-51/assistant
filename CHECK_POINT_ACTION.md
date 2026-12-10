@@ -267,3 +267,13 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - B5 PostgreSQL parity prepared: 36b3b889; 5 preflight PASS, 8 PG cases SKIP/NOT_RUN (no dedicated PG backend).
 - B5 bound grant-epoch: SQLite negative plus F2/F3 positive, 3/3 PASS; keep RECOVERY_GRANT_REPROOF_REQUIRED and B4 HOLD.
 - Next: isolated PostgreSQL grant revoke/regrant ABA, in-flight Gateway PID crash, full B3/B4 regression.
+
+
+## 2026-12-10 — B5 Gateway PID crash, physical R6 boundary
+
+- Base: 3fd59e12; isolated integration branch; original main dirty tree protected.
+- Real Uvicorn Gateway PID killed after client Tool effect/SQLite ledger terminal, before WebSocket terminal receipt. Fresh Gateway PID receives TERMINAL but R6 refuses RUNNING -> COMMITTED (correct HOLD).
+- Test-only validated PID-death + existing lifecycle CAS yields WAITING/OUTCOME_UNKNOWN; third Gateway PID reconciles terminal, effect count still one. This is NOT production auto takeover.
+- Frozen source scoped 3/3 PASS: .test-runtime/b5-gateway-pid-r6-crash-final.xml.
+- Full details: docs/checkpoints/current/PS_B5_GATEWAY_PID_CRASH_R6_20261210.md.
+- Next RED-first: authoritative R12-E expired Task receipt -> orphan R6 invocation CAS within a SQL transaction; duplicate, ABA, PG parity; B4 HOLD, ENFORCED OFF, RELEASE HOLD.

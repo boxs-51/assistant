@@ -102,3 +102,6 @@ On each actual release, record branch, exact reviewed HEAD, affected owner docum
 - Classification: DEVELOPMENT EVIDENCE ONLY; B4 HOLD / ENFORCED OFF / RELEASE HOLD. PostgreSQL parity, grant epoch reproof and real Uvicorn Gateway PID mid-send crash are NOT certified.
 
 - [B5 PostgreSQL parity gated tests](checkpoints/current/PS_B5_PG_PARITY_PREPARED_20261210.md) and [bound grant-epoch fail-closed test](checkpoints/current/PS_B5_GRANT_EPOCH_FAIL_CLOSED_20261210.md): development only; PG parity and ABA NOT_RUN.
+
+
+- [B5 actual Gateway PID crash, R6 terminal-frame fail-closed evidence](checkpoints/current/PS_B5_GATEWAY_PID_CRASH_R6_20261210.md): test-only OS-killed Gateway and client-ledger reconciliation; production orphan RUNNING->WAITING authority still HOLD.
