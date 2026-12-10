@@ -130,3 +130,5 @@ On each actual release, record branch, exact reviewed HEAD, affected owner docum
 - [Personal R01-R08 frozen-source scoped acceptance](checkpoints/current/PS_PERSONAL_R01_R08_FROZEN_ACCEPTANCE_20261210.md): same-SHA 18/18 selected tests R01-R07 plus R08 evidence; full Owner composed acceptance and PG01/B3/B4 gates remain HOLD.
 
 - [Personal R07 historical failure triage](checkpoints/current/PS_PERSONAL_R07_HISTORICAL_FAILURE_TRIAGE_20261210.md): old 48 failures matched to exact current test IDs; 5 fresh PASS, 43 current NOT_RUN with HMAC/mixed-writer RED contracts kept HOLD.
+
+- [Personal composed Owner-MCP and SQL/CAS](checkpoints/current/PS_PERSONAL_COMPOSED_OWNER_MOCK_MCP_20261210.md): real 5-Gateway-PID synthetic Owner/Provider/Agent/MCP-HITL/restored bundle continuity, 3/3 Client UI tests, WebView2 safety BLOCKED, release HOLD.
