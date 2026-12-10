@@ -10,6 +10,7 @@ from ..capability.contracts.definition import (
     CapabilityKind,
 )
 from ..capability.contracts.error import CapabilityError
+from ...infrastructure.storage.repositories.agent import LeaseAuthorityConflictError
 from ..capability.contracts.invocation import (
     TERMINAL_INVOCATION_STATES,
     CapabilityInvocation,
@@ -119,6 +120,12 @@ class AgentRecoveryPlanningService:
                 execution,
                 checkpoint,
             )
+            try:
+                uow.agents.validated_marked_recovery_source(execution, checkpoint)
+            except LeaseAuthorityConflictError as exc:
+                raise RecoveryPlanRejected(
+                    "RECOVERY_SOURCE_PROVENANCE_CONFLICT", str(exc),
+                ) from exc
 
             principal = await self._resolve_principal_in_uow(
                 uow,

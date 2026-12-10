@@ -6436,6 +6436,32 @@ class DurableAgentStore:
                 await uow.commit()
                 return error
 
+            try:
+                marked_source_lease = uow.agents.validated_marked_recovery_source(
+                    execution, checkpoint,
+                )
+            except LeaseAuthorityConflictError as exc:
+                error = await self._reject_created_claim_in_uow(
+                    uow, claim, code="RECOVERY_SOURCE_PROVENANCE_CONFLICT",
+                    now_utc=now_utc,
+                )
+                await uow.commit()
+                return error
+            if marked_source_lease is not None and marked_source_lease.grant_epoch is not None:
+                error = await self._reject_created_claim_in_uow(
+                    uow, claim, code="RECOVERY_GRANT_REPROOF_REQUIRED",
+                    now_utc=now_utc,
+                )
+                await uow.commit()
+                return error
+            recovered_renewable_lease = None
+            if marked_source_lease is not None:
+                recovered_renewable_lease = RenewableTaskLease(**{
+                    **marked_source_lease.marker(),
+                    "owner_instance_id": owner_instance_id,
+                    "lease_generation": int(plan.expected_unowned_lease_generation) + 1,
+                })
+
             session = await uow.agents.get_session(plan.session_id)
             principal = (
                 str(getattr(session, "owner_user_id", "") or "")
@@ -6690,6 +6716,10 @@ class DurableAgentStore:
                     execution_id=plan.execution_id,
                     source_revision=plan.expected_execution_revision,
                     delegated=plan.parent_execution_id is not None,
+                    **({
+                        "renewable_lease": recovered_renewable_lease,
+                        "resume_claim_id": claim.claim_id,
+                    } if recovered_renewable_lease is not None else {}),
                 )
 
             updated_execution = await uow.agents.compare_and_set_waiting_execution(
@@ -6786,6 +6816,17 @@ class DurableAgentStore:
                         "AgentTask activity CAS lost during recovery activation.",
                         retryable=True,
                     )
+
+            # B5: no marked Task may commit a legacy R12-F2 activation.
+            # Mint the new renewable marker and SQL-only seed only after the
+            # same UoW has consumed the recovery claim and booked capacity.
+            if recovered_renewable_lease is not None:
+                await uow.agents.bind_recovered_marked_task_runner(
+                    plan.execution_id,
+                    lease=recovered_renewable_lease,
+                    claim_id=claim.claim_id,
+                    recovery_fingerprint=plan.recovery_fingerprint,
+                )
 
             result = RecoveryActivationResult(
                 claim_id=claim.claim_id,

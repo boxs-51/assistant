@@ -1481,6 +1481,107 @@ class AgentRepository(BaseRepository):
             return None
         return proof
 
+    def validated_marked_recovery_source(self, row, checkpoint, *, activated=False):
+        """Validate the R12-E receipt-bound old lease; no new authority minted."""
+        metadata = dict(getattr(checkpoint, "metadata_json", None) or {})
+        receipt = metadata.get("r12_recovery_receipt") or {}
+        marker = receipt.get("marked_source_lease") if isinstance(receipt, dict) else None
+        state = dict(getattr(row, "context_state", None) or {})
+        source = state.get("_uar_recovery_source")
+        if marker is None and source is None:
+            return None
+        try:
+            lease = RenewableTaskLease(**marker)
+            canonical = lease.marker()
+            source_revision = int(source["source_revision"])
+        except (TypeError, KeyError, ValueError, AttributeError) as exc:
+            self._fresh_conflict("Marked recovery source receipt is malformed.")
+        expected_revision = source_revision + (2 if activated else 1)
+        expected_generation = lease.lease_generation + (2 if activated else 1)
+        if (
+            canonical != marker
+            or not lease.matches_execution(row)
+            or row.task_id != lease.task_id or row.branch_id != lease.branch_id
+            or row.revision != expected_revision
+            or row.lease_generation != expected_generation
+            or checkpoint.execution_revision != source_revision + 1
+            or checkpoint.execution_id != row.id
+            or source.get("version") != 1
+            or source.get("source_lease") != marker
+            or source.get("recovery_fingerprint")
+            != metadata.get("r12_recovery_fingerprint")
+            or receipt.get("source_revision") != source_revision
+            or receipt.get("observed_owner_instance_id") != lease.owner_instance_id
+            or receipt.get("observed_lease_generation") != lease.lease_generation
+            or (not activated and (row.state != "WAITING" or "_uar_fresh_lease" in state))
+            or (activated and row.state != "RUNNING")
+        ):
+            self._fresh_conflict("Marked recovery source lineage or lease changed.")
+        if activated:
+            expected = {**canonical, "owner_instance_id": row.owner_instance_id,
+                        "lease_generation": row.lease_generation}
+            if not row.owner_instance_id or state.get("_uar_fresh_lease") != expected:
+                self._fresh_conflict("Activated recovery runner marker changed.")
+        return lease
+
+    async def bind_recovered_marked_task_runner(
+        self, execution_id, *, lease: RenewableTaskLease, claim_id: str,
+        recovery_fingerprint: str,
+    ):
+        """F2 only: issue a new scoped runner after the recovery claim commits in this UoW."""
+        row = await self.lock_execution_mutation(execution_id)
+        if row is None:
+            self._fresh_conflict("Recovered Task execution missing.")
+        source = (row.context_state or {}).get("_uar_recovery_source")
+        checkpoint = await self.get_execution_checkpoint(row.current_checkpoint_id)
+        receipt = dict(getattr(checkpoint, "metadata_json", None) or {}).get("r12_recovery_receipt")
+        claim = await self.get_resume_claim(claim_id)
+        task = await self.get_task(row.task_id)
+        expiry = row.lease_expires_at
+        if expiry is not None and expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        try:
+            old_lease = RenewableTaskLease(**source["source_lease"])
+        except (TypeError, KeyError, ValueError):
+            self._fresh_conflict("Recovered Task lacks original marked lease.")
+        if (
+            not isinstance(lease, RenewableTaskLease)
+            or row.state != "RUNNING" or row.owner_instance_id != lease.owner_instance_id
+            or row.lease_generation != lease.lease_generation
+            or expiry is None
+            or expiry <= datetime.now(timezone.utc)
+            or row.revision != source.get("source_revision", -99) + 2
+            or lease.marker() != {
+                **old_lease.marker(),
+                "owner_instance_id": row.owner_instance_id,
+                "lease_generation": row.lease_generation,
+            }
+            or not lease.matches_execution(row)
+            or checkpoint is None or checkpoint.execution_revision != row.revision - 1
+            or not isinstance(receipt, dict)
+            or receipt.get("marked_source_lease") != old_lease.marker()
+            or source.get("recovery_fingerprint") != recovery_fingerprint
+            or (checkpoint.metadata_json or {}).get("r12_recovery_fingerprint")
+            != recovery_fingerprint
+            or claim is None or claim.state != "CONSUMED"
+            or claim.trigger_type != "SERVER_RECOVERY"
+            or claim.checkpoint_id != checkpoint.checkpoint_id
+            or claim.expected_execution_revision != row.revision - 1
+            or claim.consumed_execution_revision != row.revision
+            or task is None or claim.user_id != task.created_by
+            or "_uar_fresh_lease" in row.context_state
+            or "_uar_runner_claim" in row.context_state
+        ):
+            self._fresh_conflict("Recovered runner lease/claim source changed.")
+        await self._require_resume_receipt(row.id, row.revision - 1, lease, claim_id)
+        row.context_state = {**row.context_state, "_uar_fresh_lease": lease.marker()}
+        row.context_state = {
+            **row.context_state,
+            "_uar_runner_seed": self._task_runner_seed_receipt(row, lease, row.revision),
+        }
+        await self.session.flush()
+        return row
+
     async def save_renewable_root_execution(self, values, *, lease: RenewableTaskLease, lease_seconds: float, principal_fingerprint=None):
         """Internal R8 admission insert, after capacity and reservations are staged."""
         if (not isinstance(lease, RenewableTaskLease) or lease.lease_generation != 1
@@ -2342,6 +2443,8 @@ class AgentRepository(BaseRepository):
                 or len(fingerprint) != 64
                 or metadata.get("r12_recovery_receipt", {}).get("source_revision")
                 != expected_revision
+                or metadata.get("r12_recovery_receipt", {}).get("marked_source_lease")
+                != proof["source_marker"]
             ):
                 return None
             previous_context = dict(row.context_state or {})

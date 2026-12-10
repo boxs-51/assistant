@@ -3993,6 +3993,21 @@ class TaskBudgetService:
                             ),
                             takeover_now_utc=takeover_now_utc,
                         )
+                        committed_checkpoint = await uow.agents.get_execution_checkpoint(checkpoint_id)
+                        committed_receipt = dict(
+                            (getattr(committed_checkpoint, "metadata_json", None) or {})
+                            .get("r12_recovery_receipt") or {}
+                        )
+                        source = (execution.context_state or {}).get("_uar_recovery_source")
+                        marked = committed_receipt.get("marked_source_lease")
+                        if marked is not None or source is not None:
+                            if (not isinstance(source, dict)
+                                    or marked != source.get("source_lease")
+                                    or source.get("source_revision") != source_revision):
+                                raise TaskBudgetConflictError(
+                                    "Committed marked recovery source identity changed."
+                                )
+                            payload["marked_source_lease"] = marked
                         checkpoint_fingerprint = (
                             recovery_safe_point_fingerprint(payload)
                         )
@@ -4079,6 +4094,15 @@ class TaskBudgetService:
                             "lease receipt."
                         )
 
+                    # B5: bind the old renewable marker to the R12-E
+                    # recovery receipt before any TaskBudget or checkpoint write.
+                    marked_lease = await uow.agents.arm_expired_marked_task_recovery(
+                        execution_id,
+                        observed_owner_instance_id=observed_owner_instance_id,
+                        observed_lease_generation=observed_lease_generation,
+                        observed_lease_expires_at=observed_lease_expires_at,
+                        takeover_now_utc=takeover_now_utc,
+                    )
                     source_revision = current_revision
                     target_revision = source_revision + 1
                     checkpoint_id = (
@@ -4096,6 +4120,8 @@ class TaskBudgetService:
                         ),
                         takeover_now_utc=takeover_now_utc,
                     )
+                    if marked_lease is not None:
+                        payload["marked_source_lease"] = marked_lease.marker()
                     checkpoint_fingerprint = (
                         recovery_safe_point_fingerprint(payload)
                     )
@@ -4143,15 +4169,6 @@ class TaskBudgetService:
                     except SafePointReconstructionError as exc:
                         raise TaskBudgetConflictError(str(exc)) from exc
 
-                    # B5: prove the expired marked runner in the same UoW
-                    # before staging its REF_BACKED recovery checkpoint.
-                    await uow.agents.arm_expired_marked_task_recovery(
-                        execution_id,
-                        observed_owner_instance_id=observed_owner_instance_id,
-                        observed_lease_generation=observed_lease_generation,
-                        observed_lease_expires_at=observed_lease_expires_at,
-                        takeover_now_utc=takeover_now_utc,
-                    )
                     budget = _budget_from_record(budget_record)
                     if budget.active_executions <= 0:
                         raise TaskBudgetConflictError(
