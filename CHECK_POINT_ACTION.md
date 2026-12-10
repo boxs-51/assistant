@@ -341,3 +341,8 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - Parent 2e7b01c1, tree 8a29a13e: R01 3/3, R02 3/3, R03 1/1 real TCP server restart, R04 2/2 real WebSocket HITL approve/deny, R05 2/2 SQL/CAS bundle, R06 2/2 Owner Memory/HTTP summary, R07 5/5 cross-module and signed JWT HTTP; 18/18 selected PASS on same frozen source.
 - No observed behavioral RED in these bounded tests, so no production source change. Checkpoint: docs/checkpoints/current/PS_PERSONAL_R01_R08_FROZEN_ACCEPTANCE_20261210.md with 7 JUnit paths, environment and exact open acceptance gates. R08 evidence commit only, not full final acceptance.
 - Full composed Owner WebView2/Provider/MCP+restore UAT, broad B3/B4 failures, Compensation Claim, PG01/CR-02, U01-U15/GA01-GA14 remain HOLD/UNVERIFIED. Personal-server-first, B4 HOLD, ENFORCED OFF, no multi-channel, no merge/push/deploy.
+
+## 2026-12-10 - R07 historical failure reconciliation / same-source reproof
+- Historical c2e9da61 JUnit: 2209/2257 PASS and 48 FAIL in 24 modules. Compared exact test identifiers; current source 2e7b01c1 / parent checkpoint 13e457ac reproof: 5 former FAIL now 5/5 PASS (DLQ 2, foreign-session 2, duplicate Tool invocation 1), each with current JUnit.
+- Remaining 43 historical tests current NOT_RUN; 18 HMAC V2 design RED and 5 S2 mixed-writer explicitly intentional RED at release HOLD must not be silently forced into Personal Server. Other 20 require triage. No current behavioral RED in checked cases; no production edits.
+- Checkpoint docs/checkpoints/current/PS_PERSONAL_R07_HISTORICAL_FAILURE_TRIAGE_20261210.md. Continue Personal single-Owner R01-R08 composed acceptance, PG01/CR-02 and broad Server matrix before release. B4 HOLD, ENFORCED OFF.
