@@ -29,6 +29,7 @@ from se.src.runtimes.capability.contracts.implementation import (
 )
 from se.src.runtimes.capability.invocation import CapabilityInvocationLifecycle
 from se.src.runtimes.capability.runtime import CapabilityRuntime
+from se.src.runtimes.capability.fingerprint import capability_request_fingerprint
 from se.src.runtimes.connection.registry import ConnectionRegistry
 from se.tests.integration.test_r7_f_resume_claim_atomicity import CAPABILITY, CLIENT, INVOCATION, K2, TOOL_CALL, _invocation_values
 from se.tests.integration.test_uar01b3_descendant_waiting import active_descendant, checkpoint_for, graph, wait
@@ -51,6 +52,10 @@ async def prepare_tool_resume(graph, *, terminal):
         "owner_user_id": identity.user_id, "session_id": execution.session_id,
         "remote_outcome_state": "NOT_DISPATCHED",
     }
+    invocation["request_fingerprint"] = capability_request_fingerprint(
+        capability_id=CAPABILITY, capability_version="1.0",
+        arguments={"value": "x"}, target=None,
+    )
     tool_rows = [
         {"execution_id": execution.id, "iteration_id": iteration_id, "capability_id": CAPABILITY,
          "tool_call_id": call_id, "invocation_id": invocation_id}
@@ -169,5 +174,185 @@ async def test_leased_resume_not_dispatched_fails_closed_without_saved_quota(gra
         agent._tool_execution.execute_many.assert_not_awaited()
         after = await service.get_budget(context.task_id)
         assert after.used_tool_calls == before.used_tool_calls
+    finally:
+        await supervisor.shutdown()
+
+
+async def save_resume_receipt(graph, context):
+    from se.src.domain.schemas.task_budget import (
+        TaskBudgetReservationKind, task_budget_reservation_fingerprint,
+    )
+    from se.src.infrastructure.storage.models.sql.agent.task_budget import (
+        TaskBudgetRecord, TaskBudgetReservationRecord,
+    )
+    sessions, _, _ = graph
+    async with sessions.begin() as session:
+        budget = await session.get(TaskBudgetRecord, context.task_id)
+        assert budget is not None
+        kind = TaskBudgetReservationKind.TOOL_CALL
+        payload = {
+            "execution_id": context.execution_id,
+            "tool_call_id": TOOL_CALL, "capability_id": CAPABILITY,
+            "arguments": {"value": "x"},
+        }
+        session.add(TaskBudgetReservationRecord(
+            task_id=context.task_id, kind=kind.value, reservation_key=TOOL_CALL,
+            task_budget_incarnation_generation=budget.incarnation_generation,
+            payload_fingerprint=task_budget_reservation_fingerprint(kind, TOOL_CALL, payload),
+        ))
+
+
+@pytest.mark.asyncio
+async def test_leased_resume_saved_receipt_never_accepts_uncommitted_continuation(graph):
+    from se.src.runtimes.agent.contracts.tool import ToolExecutionResult
+    from se.src.runtimes.agent.runtime import ResumeActivationError
+
+    service, store, context, spec = await prepare_tool_resume(graph, terminal=False)
+    await save_resume_receipt(graph, context)
+    agent = runtime(service, store)
+    agent._tool_execution = AsyncMock()
+    agent._tool_execution.continue_invocations.return_value = (
+        ToolExecutionResult(
+            execution_id=context.execution_id, iteration=context.iteration,
+            invocation_id=INVOCATION, tool_call_id=TOOL_CALL,
+            capability_id=CAPABILITY, success=True, output="not committed",
+        ),
+    )
+    agent._execute_loop = AsyncMock()
+    ack = AsyncMock()
+    supervisor = AgentExecutionSupervisor()
+    before = await service.get_budget(context.task_id)
+    try:
+        with pytest.raises(ResumeActivationError, match="TERMINAL_COMMITTED") as raised:
+            await agent.run_owned_task_resume(supervisor, context, spec, on_ready=ack)
+        assert raised.value.code == "RESUME_ACTION_NOT_COMMITTED"
+        ack.assert_not_awaited()
+        agent._execute_loop.assert_not_awaited()
+        agent._tool_execution.continue_invocations.assert_awaited_once()
+        assert (await service.get_budget(context.task_id)).used_tool_calls == before.used_tool_calls
+    finally:
+        await supervisor.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_leased_resume_dispatch_commits_before_ack(graph):
+    from se.src.runtimes.agent.contracts.tool import ToolExecutionResult
+
+    sessions, _, _ = graph
+    service, store, context, spec = await prepare_tool_resume(graph, terminal=False)
+    await save_resume_receipt(graph, context)
+    agent = runtime(service, store)
+    tools = AsyncMock()
+    seen = []
+
+    async def continue_once(current_context, actions, **kwargs):
+        assert len(actions) == 1
+        assert kwargs["preserve_started_on_failure"] is True
+        prepared = await kwargs["pre_dispatch_prepare"](actions[0])
+        assert prepared == actions[0]
+        current = await SqlCapabilityInvocationStore(store.uow_factory).get(INVOCATION)
+        await kwargs["canonical_dispatch_guard"](
+            actions[0], current, f"{K2}:{CAPABILITY}", K2, current.connection_id,
+        )
+        seen.append("send-authorized")
+        async with sessions.begin() as session:
+            await session.execute(update(CapabilityInvocationRecord).where(
+                CapabilityInvocationRecord.invocation_id == INVOCATION,
+            ).values(
+                state="COMPLETED", wait_reason=None,
+                remote_outcome_state="TERMINAL_COMMITTED",
+                revision=current.revision + 1, output="continued saved R6 result",
+            ))
+        return (ToolExecutionResult(
+            execution_id=context.execution_id, iteration=context.iteration,
+            invocation_id=INVOCATION, tool_call_id=TOOL_CALL,
+            capability_id=CAPABILITY, success=True,
+            output="continued saved R6 result",
+        ),)
+
+    tools.continue_invocations.side_effect = continue_once
+    agent._tool_execution = tools
+    agent._execute_loop = AsyncMock(return_value=AgentExecutionResult(
+        execution_id=context.execution_id, agent_id=context.agent_id,
+        state=AgentLoopState.COMPLETED,
+    ))
+    supervisor = AgentExecutionSupervisor()
+    before = await service.get_budget(context.task_id)
+
+    async def check_ack(consumed):
+        seen.append("ack")
+        assert seen == ["send-authorized", "ack"]
+        row = await store.load_execution(context.execution_id)
+        assert row.revision == consumed.consumed_execution_revision
+        adopted = [item for item in row.transcript if item["role"] == "tool"]
+        assert [item["tool_call_id"] for item in adopted] == [
+            "already-committed", TOOL_CALL,
+        ]
+        assert [item["content"] for item in adopted] == [
+            "first saved result", "continued saved R6 result",
+        ]
+        committed = await store.load_committed_tool_result(
+            context.execution_id, TOOL_CALL,
+        )
+        assert committed is not None and committed.commit_state == "COMMITTED"
+
+    ack = AsyncMock(side_effect=check_ack)
+    try:
+        result = await agent.run_owned_task_resume(
+            supervisor, context, spec, on_ready=ack,
+        )
+        assert result.state is AgentLoopState.COMPLETED
+        ack.assert_awaited_once()
+        tools.continue_invocations.assert_awaited_once()
+        agent._execute_loop.assert_awaited_once()
+        assert (await service.get_budget(context.task_id)).used_tool_calls == before.used_tool_calls
+    finally:
+        await supervisor.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_leased_resume_send_fence_blocks_revoked_receipt(graph):
+    from sqlalchemy import delete
+    from se.src.infrastructure.storage.models.sql.agent.task_budget import TaskBudgetReservationRecord
+    from se.src.runtimes.capability.contracts.error import CapabilityContinuationDispatchGuardError
+
+    sessions, _, _ = graph
+    service, store, context, spec = await prepare_tool_resume(graph, terminal=False)
+    await save_resume_receipt(graph, context)
+    agent = runtime(service, store)
+    tools = AsyncMock()
+    observed = []
+
+    async def continue_with_receipt_revoked(current_context, actions, **kwargs):
+        assert kwargs["preserve_started_on_failure"] is True
+        await kwargs["pre_dispatch_prepare"](actions[0])
+        observed.append("prepared")
+        async with sessions.begin() as session:
+            await session.execute(delete(TaskBudgetReservationRecord).where(
+                TaskBudgetReservationRecord.task_id == context.task_id,
+                TaskBudgetReservationRecord.kind == "TOOL_CALL",
+                TaskBudgetReservationRecord.reservation_key == TOOL_CALL,
+            ))
+        current = await SqlCapabilityInvocationStore(store.uow_factory).get(INVOCATION)
+        await kwargs["canonical_dispatch_guard"](
+            actions[0], current, f"{K2}:{CAPABILITY}", K2, current.connection_id,
+        )
+        observed.append("physical-dispatch")
+        raise AssertionError("Unreachable: revoked receipt must block send")
+
+    tools.continue_invocations.side_effect = continue_with_receipt_revoked
+    agent._tool_execution = tools
+    agent._execute_loop = AsyncMock()
+    ack = AsyncMock()
+    supervisor = AgentExecutionSupervisor()
+    before = await service.get_budget(context.task_id)
+    try:
+        with pytest.raises(CapabilityContinuationDispatchGuardError) as raised:
+            await agent.run_owned_task_resume(supervisor, context, spec, on_ready=ack)
+        assert raised.value.code == "LEASED_RESUME_TOOL_AUTHORITY_LOST"
+        assert observed == ["prepared"]
+        ack.assert_not_awaited()
+        agent._execute_loop.assert_not_awaited()
+        assert (await service.get_budget(context.task_id)).used_tool_calls == before.used_tool_calls
     finally:
         await supervisor.shutdown()

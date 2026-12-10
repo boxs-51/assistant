@@ -1028,6 +1028,8 @@ class AgentRuntime:
         self,
         context: AgentExecutionContext,
         plan: ResumePlan,
+        *,
+        fresh_lease=None,
     ) -> tuple[ToolExecutionResult, ...]:
         """Resolve every R7-D action without creating a new logical invocation."""
 
@@ -1058,10 +1060,20 @@ class AgentRuntime:
                 "Resume action ordering differs from canonical tool-call order.",
             )
 
-        by_tool_call: dict[str, ToolExecutionResult] = {}
+        saved_records = ()
+        if fresh_lease is not None:
+            saved_records = await self._durable_store.load_leased_resume_tool_results(
+                context, plan, fresh_lease, catalog=self.personal_agent_catalog,
+                allow_dispatch=True,
+            )
+        by_tool_call: dict[str, ToolExecutionResult] = {
+            tool_call_id: self._committed_tool_result(record, context.iteration)
+            for tool_call_id, record in zip(ordered_ids, saved_records)
+            if record is not None
+        }
         action_ids = {item.tool_call_id for item in actions}
         for tool_call_id in ordered_ids:
-            if tool_call_id in action_ids:
+            if tool_call_id in action_ids or tool_call_id in by_tool_call:
                 continue
             by_tool_call[tool_call_id] = (
                 await self._load_committed_tool_result_by_id(
@@ -1073,6 +1085,8 @@ class AgentRuntime:
 
         for action in actions:
             if action.action is ResumeInvocationActionKind.REUSE_COMMITTED:
+                if action.tool_call_id in by_tool_call:
+                    continue
                 request = self._resume_action_request(context, action)
                 committed = await self._load_committed_tool_result(request)
                 if committed is None:
@@ -1096,11 +1110,53 @@ class AgentRuntime:
                     "Tool execution boundary does not expose R7-E continuation.",
                 )
 
+            guard_options = {}
+            if fresh_lease is not None:
+                async def prepare_one(raw_action):
+                    context.ensure_active()
+                    await self._durable_store.require_leased_resume_dispatch_receipts(
+                        context, plan, fresh_lease,
+                        catalog=self.personal_agent_catalog,
+                        selected_action=raw_action,
+                    )
+                    context.ensure_active()
+                    return raw_action
+
+                async def guard_send(raw_action, invocation, selected_id, target_id, origin_id):
+                    from ..capability.contracts.error import CapabilityContinuationDispatchGuardError
+                    try:
+                        if (
+                            invocation.invocation_id != raw_action.invocation_id
+                            or invocation.tool_call_id != raw_action.tool_call_id
+                            or invocation.capability_id != raw_action.capability_id
+                            or invocation.request_fingerprint != raw_action.request_fingerprint
+                            or invocation.execution_id != context.execution_id
+                            or invocation.owner_user_id != context.identity.user_id
+                            or target_id != plan.target_connection_id
+                            or context.connection_id != plan.target_connection_id
+                        ):
+                            raise ExecutionConflictError("Leased R7 dispatch identity changed.")
+                        await self._durable_store.require_fresh_tool_dispatch(
+                            context, invocation,
+                            iteration_id=f"{context.execution_id}:iteration:{context.iteration}",
+                            fresh_lease=fresh_lease, catalog=self.personal_agent_catalog,
+                        )
+                    except (ExecutionConflictError, LeaseAuthorityConflictError) as exc:
+                        raise CapabilityContinuationDispatchGuardError(
+                            "LEASED_RESUME_TOOL_AUTHORITY_LOST", str(exc),
+                            retryable=True,
+                        ) from exc
+                guard_options = {
+                    "pre_dispatch_prepare": prepare_one,
+                    "canonical_dispatch_guard": guard_send,
+                    "preserve_started_on_failure": True,
+                }
             raw_results = await self._await_contextual(
                 continuation_runner(
                     context,
                     continuation_actions,
                     max_parallel=context.limits.max_parallel_tools,
+                    **guard_options,
                 ),
                 context=context,
                 timeout_seconds=context.remaining_iteration_seconds,
@@ -1131,14 +1187,21 @@ class AgentRuntime:
                     )
 
                 request = self._resume_action_request(context, action)
-                committed = await self._load_committed_tool_result(request)
+                committed = await self._load_committed_tool_result(
+                    request, fresh_lease=fresh_lease,
+                )
                 if committed is None:
                     # Persist transport output only when no durable committed
                     # projection has already won a post-claim race. This keeps
                     # stale continuation failures from conflicting with an
                     # authoritative terminal result committed by another actor.
-                    await self._persist_tool_result(result, iteration_id)
-                    committed = await self._load_committed_tool_result(request)
+                    await self._persist_tool_result(
+                        result, iteration_id,
+                        **({"fresh_lease": fresh_lease} if fresh_lease is not None else {}),
+                    )
+                    committed = await self._load_committed_tool_result(
+                        request, fresh_lease=fresh_lease,
+                    )
                 if committed is None:
                     # A connection loss / stale R7-E fence can leave the
                     # invocation non-terminal. Never turn that provisional
@@ -1197,8 +1260,12 @@ class AgentRuntime:
             if fresh_lease is not None and plan.has_tool_dispatch_actions:
                 await self._durable_store.require_leased_resume_dispatch_receipts(
                     context, plan, fresh_lease, catalog=self.personal_agent_catalog)
-                raise ExecutionConflictError("RENEWABLE_RESUME_DISPATCH_NOT_YET_ENABLED")
-            if fresh_lease is None:
+                seed = self._runner_context_fingerprint(context)
+                resumed_results = await self._execute_resume_plan_actions(
+                    context, plan, fresh_lease=fresh_lease,
+                )
+                self._require_local_runner_seed(context, seed)
+            elif fresh_lease is None:
                 resumed_results = await self._execute_resume_plan_actions(context, plan)
             elif plan.ordered_tool_call_ids or plan.invocation_actions:
                 seed = self._runner_context_fingerprint(context)
