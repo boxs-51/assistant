@@ -22,6 +22,15 @@ from se.src.domain.schemas.message import decode_persisted_message_content
 
 @pytest.mark.asyncio
 async def test_signed_http_selected_turn_commits_only_original_question(real_jwt_gateway,monkeypatch):
+    await _check_selected_turn(real_jwt_gateway,monkeypatch,correct=False)
+
+
+@pytest.mark.asyncio
+async def test_signed_http_corrected_revision_lifecycle(real_jwt_gateway,monkeypatch):
+    await _check_selected_turn(real_jwt_gateway,monkeypatch,correct=True)
+
+
+async def _check_selected_turn(real_jwt_gateway,monkeypatch,*,correct):
     g=real_jwt_gateway
     c=g.app.state.container
     monkeypatch.setattr(lineage,"OWNER",_MEMBER_ID)
@@ -79,19 +88,40 @@ async def test_signed_http_selected_turn_commits_only_original_question(real_jwt
             denied=await http.post(path,headers=g.headers("admin"),json={**body,"config":{"stream":False}})
             assert denied.status_code==403 and not requests_seen
             assert await history()==[]
+            revision=0
+            correction="Owner corrected QA reference"
+            if correct:
+                original_digest=detail.json()["original_content_digest"]
+                corrected=await http.patch(memory_path,headers=headers,json={
+                    "expected_revision":0,"action":"correct","content":correction})
+                assert corrected.status_code==200 and corrected.json()["revision"]==1
+                fresh=await http.get(memory_path,headers=headers)
+                assert fresh.status_code==200
+                assert fresh.json()["state"]=="CORRECTED" and fresh.json()["content"]==correction
+                assert fresh.json()["original_content_digest"]==original_digest
+                stale=await http.post(path,headers=headers,json={**body,"config":{"stream":False}})
+                assert stale.status_code==403 and not requests_seen and await history()==[]
+                revision=1
+                body["memory_selection"][0]["expected_revision"]=revision
             accepted=await asyncio.wait_for(http.post(path,headers=headers,json=body),timeout=80)
             assert accepted.status_code==200 and "[DONE]" in accepted.text
             assert "qa answer" in accepted.text and "error_code" not in accepted.text,accepted.text
             assert len(requests_seen)==1
             assert record.memory_id in requests_seen[0].messages[-1].content
+            if correct:
+                assert correction in requests_seen[0].messages[-1].content
             assert not requests_seen[0].tools
             rows=await history()
             assert len(rows)==2
             assert rows[0][:2]==("user","qa question") and rows[1][:2]==("assistant","qa answer")
             assert rows[0][2]==rows[1][2] and rows[0][2]
             assert record.memory_id not in str(rows)
-            revoked=await http.patch(memory_path,headers=headers,json={"expected_revision":0,"action":"revoke"})
+            if correct:
+                assert correction not in str(rows)
+            revoked=await http.patch(memory_path,headers=headers,json={"expected_revision":revision,"action":"revoke"})
             assert revoked.status_code==200 and revoked.json()["state"]=="REVOKED"
+            assert revoked.json()["revision"]==revision+1
+            assert (await http.get(memory_path,headers=headers)).status_code==404
             denied=await http.post(path,headers=headers,json={**body,"config":{"stream":False}})
             assert denied.status_code==403 and len(requests_seen)==1 and await history()==rows
             ordinary={k:v for k,v in body.items() if k!="memory_selection"}
