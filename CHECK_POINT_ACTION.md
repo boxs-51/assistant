@@ -9,6 +9,11 @@ Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02
 
 ## Current action — read this first
 
+### 2026-12-11 - R06 composed Memory storage restore
+
+Parent 5d79c990. Test-only 7f7d90cb adds test_ps_memory_composed_restore.py, reusing existing synthetic Owner/CAS and committed ToolResult fixtures. One new dataset across storage engine reopen, corrected SQL/CAS bundle restore and revoked bundle restore; original digest, current revision, stale/revoked selection denial, integrity/FK, ToolResult and exact asset bytes verified. First 48s attempt timeout/no JUnit; independent rerun 1/1 PASS 28.80s, exit 0, verified .test-runtime/r06-5d79c990-memory-restore-reproof.xml. Not the historical Owner/MCP bundle (absent in main workspace), not real Gateway PID restart. No behavioral RED or application changes. Agent parity trace: DTO/workflow intentionally deny AGENT; fresh runtime.py:3176 uses context guard, recovery :2416 uses recovery guard; transcript and :3244 checkpoint persistence must exclude injected reference text. Next RED-first shared inference-only reference projection and combined guards, preserve current deny gate until fresh/recovery authority, no-tool and persistence tests pass. B4/PG01/release HOLD, ENFORCED OFF, no push/deploy/multi-channel.
+
+
 ### 2026-12-11 - R06 storage dependencies
 
 Parent 542c54c1. Isolated project-venv tests, no application changes: test_ps_memory_state_migration.py 1/1 PASS (4.57s), additive migration preserves original record and refuses downgrade with revoked state. test_ps_f05_sql_cas_bundle_red.py::test_p005_red_full_personal_bundle_restores_sql_and_canonical_asset 1/1 PASS (28.09s), restores canonical SQL and asset bytes. JUnit .test-runtime/r06-542c54c1-{memory-migration,bundle}.xml verified zero failures/errors/skips. Separate datasets: no claim of composed Memory restore on earlier Owner/MCP chain. Next composed Memory restore/restart with same synthetic dataset, then Agent/Tool parity. B4/PG01/release HOLD, ENFORCED OFF, no push or deploy.
