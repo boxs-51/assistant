@@ -356,3 +356,50 @@ async def test_leased_resume_send_fence_blocks_revoked_receipt(graph):
         assert (await service.get_budget(context.task_id)).used_tool_calls == before.used_tool_calls
     finally:
         await supervisor.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_leased_resume_send_fence_blocks_expired_lease(graph):
+    from datetime import datetime, timedelta, timezone
+    from se.src.runtimes.agent.persistence import LeaseAuthorityConflictError
+    from se.src.infrastructure.storage.models.sql.agent import AgentExecutionRecord
+    from se.src.runtimes.capability.contracts.error import CapabilityContinuationDispatchGuardError
+
+    sessions, _, _ = graph
+    service, store, context, spec = await prepare_tool_resume(graph, terminal=False)
+    await save_resume_receipt(graph, context)
+    agent = runtime(service, store)
+    tools = AsyncMock()
+    observed = []
+
+    async def continue_after_lease_expiry(current_context, actions, **kwargs):
+        await kwargs["pre_dispatch_prepare"](actions[0])
+        observed.append("prepared")
+        async with sessions.begin() as session:
+            await session.execute(update(AgentExecutionRecord).where(
+                AgentExecutionRecord.id == context.execution_id,
+            ).values(lease_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)))
+        current = await SqlCapabilityInvocationStore(store.uow_factory).get(INVOCATION)
+        with pytest.raises(CapabilityContinuationDispatchGuardError) as raised:
+            await kwargs["canonical_dispatch_guard"](
+                actions[0], current, f"{K2}:{CAPABILITY}", K2, current.connection_id,
+            )
+        assert raised.value.code == "LEASED_RESUME_TOOL_AUTHORITY_LOST"
+        observed.append("send-blocked")
+        raise raised.value
+
+    tools.continue_invocations.side_effect = continue_after_lease_expiry
+    agent._tool_execution = tools
+    agent._execute_loop = AsyncMock()
+    ack = AsyncMock()
+    supervisor = AgentExecutionSupervisor()
+    before = await service.get_budget(context.task_id)
+    try:
+        with pytest.raises((CapabilityContinuationDispatchGuardError, LeaseAuthorityConflictError)):
+            await agent.run_owned_task_resume(supervisor, context, spec, on_ready=ack)
+        assert observed == ["prepared", "send-blocked"]
+        ack.assert_not_awaited()
+        agent._execute_loop.assert_not_awaited()
+        assert (await service.get_budget(context.task_id)).used_tool_calls == before.used_tool_calls
+    finally:
+        await supervisor.shutdown()
