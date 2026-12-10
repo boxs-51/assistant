@@ -336,3 +336,8 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - Checkpoint: docs/checkpoints/current/PS_PERSONAL_R04_R05_OWNER_HITL_RESTORE_20261210.md. Full composed Owner UAT, PG01/CR-02, B3/B4/Compensation remains HOLD; no multi-channel.
 
 - 2026-12-10 PG01 read-only preflight on 8969a14a: HOLD (asyncpg available, isolated DSN/opt-in missing, local pg_ctl/initdb/psql unavailable on PATH). No database contact, no DDL. Personal P0 further work stays SQLite/loopback; PG parity NOT_RUN. See PS_PERSONAL_R04_R05_OWNER_HITL_RESTORE_20261210.md.
+
+## 2026-12-10 - Personal R01-R08 frozen-source scoped acceptance
+- Parent 2e7b01c1, tree 8a29a13e: R01 3/3, R02 3/3, R03 1/1 real TCP server restart, R04 2/2 real WebSocket HITL approve/deny, R05 2/2 SQL/CAS bundle, R06 2/2 Owner Memory/HTTP summary, R07 5/5 cross-module and signed JWT HTTP; 18/18 selected PASS on same frozen source.
+- No observed behavioral RED in these bounded tests, so no production source change. Checkpoint: docs/checkpoints/current/PS_PERSONAL_R01_R08_FROZEN_ACCEPTANCE_20261210.md with 7 JUnit paths, environment and exact open acceptance gates. R08 evidence commit only, not full final acceptance.
+- Full composed Owner WebView2/Provider/MCP+restore UAT, broad B3/B4 failures, Compensation Claim, PG01/CR-02, U01-U15/GA01-GA14 remain HOLD/UNVERIFIED. Personal-server-first, B4 HOLD, ENFORCED OFF, no multi-channel, no merge/push/deploy.

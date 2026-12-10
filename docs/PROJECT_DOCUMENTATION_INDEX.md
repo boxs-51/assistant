@@ -126,3 +126,5 @@ On each actual release, record branch, exact reviewed HEAD, affected owner docum
 - [Personal Server P0 scoped smoke](checkpoints/current/PS_PERSONAL_SERVER_P0_SCOPED_SMOKE_20261210.md): frozen Windows/SQLite environment and 12 targeted R01-R06 PASS, composed acceptance and release still HOLD.
 
 - [Personal R04 HITL and R05 WAL restore](checkpoints/current/PS_PERSONAL_R04_R05_OWNER_HITL_RESTORE_20261210.md): 9 scoped PASS covering Client/Gateway HITL approval/deny, Owner history, Session restart and WAL backup/restore; composed acceptance still HOLD.
+
+- [Personal R01-R08 frozen-source scoped acceptance](checkpoints/current/PS_PERSONAL_R01_R08_FROZEN_ACCEPTANCE_20261210.md): same-SHA 18/18 selected tests R01-R07 plus R08 evidence; full Owner composed acceptance and PG01/B3/B4 gates remain HOLD.
