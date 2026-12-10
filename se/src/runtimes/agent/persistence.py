@@ -3845,6 +3845,36 @@ class DurableAgentStore:
             await uow.commit()
             return result
 
+    async def reconcile_marked_orphan_terminal(
+        self, *, execution_id: str, invocation_id: str,
+        expected_invocation_revision: int, expected_attempt_id: str,
+        capability_runtime, target_connection_id: str,
+        timeout: float = 12.0,
+    ) -> bool:
+        """Probe originating Desktop through R6; atomically promote result in SQL.
+
+        Network IO happens outside the transaction. Its result is re-fenced
+        against the exact R12-E receipt, attempt, invocation CAS and Task scope
+        in the terminal projection transaction.
+        """
+        from ..capability.runtime import CapabilityRuntime
+        from ..capability.contracts.reconciliation import RemoteReconciliationStatus
+        if not isinstance(capability_runtime, CapabilityRuntime):
+            raise ExecutionConflictError("Canonical CapabilityRuntime is required.")
+        probe = await capability_runtime.probe_remote_invocation(
+            invocation_id, target_connection_id, timeout=timeout,
+        )
+        if probe.status is not RemoteReconciliationStatus.TERMINAL:
+            return False
+        async with self.uow_factory() as uow:
+            committed = await uow.agents.cas_marked_recovery_r6_terminal(
+                execution_id, invocation_id,
+                expected_invocation_revision=expected_invocation_revision,
+                expected_attempt_id=expected_attempt_id, terminal=probe,
+            )
+            await uow.commit()
+            return committed
+
     async def save_tool_result(
         self,
         values: Dict[str, Any],

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import se.src.infrastructure.storage.core.unit_of_work  # noqa: F401
 from se.src.infrastructure.storage.repositories.capability_invocations import SqlCapabilityInvocationStore
+from se.src.runtimes.agent.persistence import DurableAgentStore
 from se.src.runtimes.capability.contracts.invocation import ExistingInvocationContinuationMode
 from se.tests.integration.test_r7_f_resume_claim_atomicity import (
     CAPABILITY as B5_CAPABILITY, USER as B5_USER, INVOCATION as B5_INVOCATION,
@@ -31,7 +32,7 @@ async def main(db_path, port, marker_file, mode, owner_user_id=None):
     runtime_store = SqlCapabilityInvocationStore(lambda: _Uow(sessions))
     app, catalog, connections = _build_gateway_app(
         websocket_user_id=(owner_user_id or B5_USER)
-        if mode in {"b5_dispatch", "b5_dispatch_hold"} else "r6e-user-1",
+        if mode in {"b5_dispatch", "b5_dispatch_hold", "b5_orphan_reconcile"} else "r6e-user-1",
     )
     capability, wire = _server_runtime(catalog, connections, store=runtime_store)
     config = uvicorn.Config(
@@ -71,6 +72,20 @@ async def main(db_path, port, marker_file, mode, owner_user_id=None):
                 timeout_seconds=25,
             )
             print("B5_GATEWAY_DISPATCH_RESULT", result, flush=True)
+        elif mode == "b5_orphan_reconcile":
+            current = await runtime_store.get(B5_INVOCATION)
+            attempts = await runtime_store.list_attempts(B5_INVOCATION)
+            assert current is not None and attempts
+            result = await DurableAgentStore(lambda: _Uow(sessions)).reconcile_marked_orphan_terminal(
+                execution_id=current.execution_id,
+                invocation_id=B5_INVOCATION,
+                expected_invocation_revision=current.revision,
+                expected_attempt_id=attempts[-1].attempt_id,
+                capability_runtime=capability,
+                target_connection_id=B5_CONNECTION,
+            )
+            assert result is True
+            print("B5_ORPHAN_CLIENT_VERIFIED_TERMINAL_COMMITTED", os.getpid(), flush=True)
         elif mode in {"reconcile", "reconcile_verified"}:
             connection_id = "b5-gateway-k2" if mode == "reconcile" else "b5-gateway-k3"
             print("B5_GATEWAY_RECONCILE_BEGIN", os.getpid(), flush=True)

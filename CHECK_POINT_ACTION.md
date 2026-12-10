@@ -298,3 +298,9 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - RED-first stale Gateway update_attempt overwritten FAILED marker; fixed with invocation serialization and terminal-attempt state CAS.
 - Frozen 5/5 B5 arm/replay/ABA/rollback/stale writer PASS; R6 SQL lifecycle and Gateway crash 2/2 PASS.
 - Checkpoint: docs/checkpoints/current/PS_B5_ORPHAN_R6_ARM_CAS_20261210.md. F1 still HOLD until R6 terminal + ToolResult committed by canonical SQL proof.
+
+## 2026-12-10 — B5 canonical orphan R6 terminal
+- Parent 75b0f5f8. Canonical originating-client read-only R6 probe through CapabilityRuntime, followed by a single R12-E receipt-fenced SQL transaction for terminal invocation CAS and COMMITTED AgentToolResult. Ordinary R6 terminal bypass is denied for orphan-marked attempts.
+- Real Gateway A PID death before R6 receipt, Gateway B connects to same client ledger; explicit arm + terminal reconcile unlock F1/F2/F3 and reuse committed results with one Tool effect and no TaskBudget drift. Unarmed F1 remains HOLD.
+- Frozen-source matrix: 14/14 PASS (3 Gateway E2E, 6 terminal positive/duplicate/ABA/rollback, 3 R6 regression, 2 arm CAS regression). No test Gateway workers left.
+- Checkpoint: docs/checkpoints/current/PS_B5_ORPHAN_R6_ATOMIC_TERMINAL_20261210.md. PG01/CR-02 cross-process parity and automatic startup orchestration remain HOLD / NOT_RUN. B4 HOLD; ENFORCED OFF; RELEASE HOLD.

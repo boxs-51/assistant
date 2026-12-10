@@ -40,6 +40,7 @@ class RemoteInvocationReconciliationService:
         connection_id: str,
         *,
         timeout: float | None = None,
+        commit_terminal: bool = True,
     ) -> RemoteReconciliationResult:
         invocation = await self._lifecycle.store.get(invocation_id)
         if invocation is None:
@@ -106,7 +107,7 @@ class RemoteInvocationReconciliationService:
                 },
             )
 
-        if result.status is RemoteReconciliationStatus.TERMINAL:
+        if result.status is RemoteReconciliationStatus.TERMINAL and commit_terminal:
             await self._commit_terminal(invocation, result)
 
         return result
@@ -198,6 +199,24 @@ class RemoteInvocationReconciliationService:
                 capability_id=invocation.capability_id,
                 invocation_id=invocation.invocation_id,
                 details={"state": invocation.state.value},
+            )
+        # An R12-E orphan attempt is only terminalized together with the
+        # canonical AgentToolResult by the receipt-fenced SQL transaction.
+        # The ordinary R6 path must never commit this invocation alone.
+        attempts = await self._lifecycle.store.list_attempts(
+            invocation.invocation_id,
+        )
+        if attempts and (attempts[-1].metadata or {}).get(
+            "r12_orphan_recovery_fingerprint"
+        ):
+            raise CapabilityError(
+                code=REMOTE_RESULT_RECONCILIATION_REQUIRED,
+                message="R12-E orphan terminal requires atomic ToolResult projection.",
+                category="RECONCILIATION",
+                retryable=False,
+                safe_for_client=True,
+                capability_id=invocation.capability_id,
+                invocation_id=invocation.invocation_id,
             )
         if result.terminal_type is None or result.terminal_payload is None:
             raise CapabilityError(

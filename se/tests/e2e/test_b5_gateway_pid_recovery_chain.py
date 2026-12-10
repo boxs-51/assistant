@@ -25,7 +25,7 @@ from se.tests.e2e.test_r6_e_remote_reconciliation_faults import (
 from se.tests.integration.test_b5_marked_lease_takeover import (
     graph, marked_expired_resume, takeover_args,
 )
-from se.tests.integration.test_r12_f2_recovery_activation import _Capabilities
+from se.tests.integration.test_r12_f2_recovery_activation import _Capabilities, _plan_and_claim
 from se.tests.integration.test_r12_h1a_stale_running_evacuation import _expire_renewable_fixture
 from se.tests.integration.test_r7_f_resume_claim_atomicity import (
     CAPABILITY, CLIENT, INVOCATION, K2, TOOL_CALL,
@@ -50,9 +50,9 @@ async def live_marked_gateway_fixture(graph):
     return service, store, context, budget_before, database
 
 
-@pytest.mark.asyncio
-async def test_b5_gateway_pid_crash_r12e_receipt_f1_blocks_unreconciled_r6(graph, tmp_path):
+async def crashed_marked_gateway_before_receipt(graph, tmp_path):
     service, store, context, budget_before, database = await live_marked_gateway_fixture(graph)
+    ledger_path = tmp_path / "b5-pid-client.sqlite3"
     calls = []
     def tool(value, **kwargs):
         calls.append(value)
@@ -73,7 +73,7 @@ async def test_b5_gateway_pid_crash_r12e_receipt_f1_blocks_unreconciled_r6(graph
         try:
             client = await _connect_client(
                 port=port, registry=registry,
-                ledger=ClientInvocationLedger(tmp_path / "b5-pid-client.sqlite3"),
+                ledger=ClientInvocationLedger(ledger_path),
                 connection_id=K2, client_id=CLIENT,
                 principal_id=context.identity.user_id, session_id=context.session_id,
                 realtime_cls=_BlockingResultRealtime,
@@ -125,30 +125,40 @@ async def test_b5_gateway_pid_crash_r12e_receipt_f1_blocks_unreconciled_r6(graph
             budget_before.active_executions - 1
         )
 
-        # Source-of-truth RED: this is one Task and one R6 invocation.
-        # F1 must fail closed until the orphan R6 state/terminal projection
-        # can be re-proven atomically from a canonical R12-E takeover receipt.
-        checkpoint = await store.load_current_checkpoint(context.execution_id)
-        assert checkpoint.metadata["r12_recovery_fingerprint"]
-        receipt = checkpoint.metadata["r12_recovery_receipt"]
-        assert receipt["observed_lease_generation"] == stale.lease_generation
-        assert recovered.context_state["_uar_recovery_source"]["source_lease"]
-        budget_after_takeover = await service.get_budget(context.task_id)
-        assert budget_after_takeover.used_tool_calls == budget_before.used_tool_calls
-        planner = AgentRecoveryPlanningService(store.uow_factory, _Capabilities())
-        with pytest.raises(RecoveryPlanDeferred) as blocked:
-            await planner.build_recovery_plan(context.execution_id)
-        assert blocked.value.code == "RECOVERY_RECONCILIATION_REQUIRED"
-        assert await store.load_tool_result(context.execution_id, TOOL_CALL) is None
-        assert (await wire.get(INVOCATION)).state is CapabilityInvocationState.RUNNING
-        assert (await store.load_execution(context.execution_id)).revision == recovered.revision
-        assert (await service.get_budget(context.task_id)).model_dump() == budget_after_takeover.model_dump()
-        assert calls == ["x"]
-        print("B5_UNIFIED_GATEWAY_CRASH_F1_HOLD", gateway_pid, blocked.value.code, flush=True)
+        return (service, store, context, budget_before, wire,
+                crashed_invocation, recovered, calls, registry, ledger_path, gateway_pid)
     finally:
         release.set()
         await _close_generation(client, shutdown_dispatcher=True)
         await finish_child(gateway, gateway_pid)
+
+
+@pytest.mark.asyncio
+async def test_b5_gateway_pid_crash_r12e_receipt_f1_blocks_unreconciled_r6(graph, tmp_path):
+    (service, store, context, budget_before, wire, crashed_invocation,
+     recovered, calls, registry, ledger_path, gateway_pid) = (
+        await crashed_marked_gateway_before_receipt(graph, tmp_path)
+    )
+    # Source-of-truth RED: this is one Task and one R6 invocation.
+    # F1 must fail closed until the orphan R6 state/terminal projection
+    # can be re-proven atomically from a canonical R12-E takeover receipt.
+    checkpoint = await store.load_current_checkpoint(context.execution_id)
+    assert checkpoint.metadata["r12_recovery_fingerprint"]
+    receipt = checkpoint.metadata["r12_recovery_receipt"]
+    assert receipt["observed_lease_generation"] == recovered.lease_generation - 1
+    assert recovered.context_state["_uar_recovery_source"]["source_lease"]
+    budget_after_takeover = await service.get_budget(context.task_id)
+    assert budget_after_takeover.used_tool_calls == budget_before.used_tool_calls
+    planner = AgentRecoveryPlanningService(store.uow_factory, _Capabilities())
+    with pytest.raises(RecoveryPlanDeferred) as blocked:
+        await planner.build_recovery_plan(context.execution_id)
+    assert blocked.value.code == "RECOVERY_RECONCILIATION_REQUIRED"
+    assert await store.load_tool_result(context.execution_id, TOOL_CALL) is None
+    assert (await wire.get(INVOCATION)).state is CapabilityInvocationState.RUNNING
+    assert (await store.load_execution(context.execution_id)).revision == recovered.revision
+    assert (await service.get_budget(context.task_id)).model_dump() == budget_after_takeover.model_dump()
+    assert calls == ["x"]
+    print("B5_UNIFIED_GATEWAY_CRASH_F1_HOLD", gateway_pid, blocked.value.code, flush=True)
 
 
 @pytest.mark.asyncio
@@ -287,3 +297,94 @@ async def test_b5_real_gateway_pid_crash_after_terminal_full_r12e_f1_f2_f3(graph
     finally:
         await _close_generation(client, shutdown_dispatcher=True)
         await finish_child(gateway, gateway_pid)
+
+
+@pytest.mark.asyncio
+async def test_b5_gateway_pid_preterminal_orphan_receipt_reconciles_and_runs_f1_f2_f3(
+    graph, tmp_path,
+):
+    (service, store, context, budget_before, wire, crashed_invocation,
+     recovered, calls, registry, ledger_path, killed_pid) = (
+        await crashed_marked_gateway_before_receipt(graph, tmp_path)
+    )
+    attempts = await wire.list_attempts(INVOCATION)
+    assert attempts[-1].state is CapabilityInvocationState.RUNNING
+    source_rev = crashed_invocation.revision
+    assert await store.arm_marked_recovery_r6_orphan(
+        execution_id=context.execution_id,
+        invocation_id=INVOCATION,
+        expected_invocation_revision=source_rev,
+        expected_attempt_id=attempts[-1].attempt_id,
+    )
+    parked = await wire.get(INVOCATION)
+    assert parked.state is CapabilityInvocationState.WAITING
+    assert parked.remote_outcome_state is RemoteOutcomeState.OUTCOME_UNKNOWN
+    with pytest.raises(RecoveryPlanDeferred) as blocked:
+        await AgentRecoveryPlanningService(
+            store.uow_factory, _Capabilities(),
+        ).build_recovery_plan(context.execution_id)
+    assert blocked.value.code == "RECOVERY_RECONCILIATION_REQUIRED"
+    second = second_client = None
+    second_pid = None
+    try:
+        port = _free_tcp_port()
+        trigger = tmp_path / "orphan-reconcile-new-gateway.signal"
+        second, second_pid = await gateway_child(
+            graph[0].kw["bind"].url.database,
+            port, trigger, "b5_orphan_reconcile",
+            owner_user_id=context.identity.user_id,
+        )
+        assert second_pid != killed_pid
+        second_client = await _connect_client(
+            port=port, registry=registry, ledger=ClientInvocationLedger(ledger_path),
+            connection_id=K2, client_id=CLIENT,
+            principal_id=context.identity.user_id, session_id=context.session_id,
+        )
+        trigger.touch()
+        text_output, _ = await asyncio.wait_for(second.communicate(), timeout=18)
+        assert second.returncode == 0, text_output.decode(errors="replace")[-4500:]
+        assert "B5_ORPHAN_CLIENT_VERIFIED_TERMINAL_COMMITTED" in text_output.decode(errors="replace")
+    finally:
+        await _close_generation(second_client, shutdown_dispatcher=True)
+        await finish_child(second, second_pid)
+
+    terminal = await wire.get(INVOCATION)
+    assert terminal.state is CapabilityInvocationState.COMPLETED
+    assert terminal.remote_outcome_state is RemoteOutcomeState.TERMINAL_COMMITTED
+    assert terminal.output == "B5 PID crash durable effect"
+    result = await store.load_tool_result(context.execution_id, TOOL_CALL)
+    assert result is not None and result.commit_state == "COMMITTED"
+    assert result.output == "B5 PID crash durable effect"
+    now = datetime.now(timezone.utc)
+    planner, plan, claim = await _plan_and_claim(
+        store.uow_factory, store, execution_id=context.execution_id,
+        now_utc=now, request_id="b5-gateway-orphan-full-chain",
+    )
+    assert len(plan.invocation_actions) == 1
+    assert plan.invocation_actions[0].action.value == "REUSE_COMMITTED"
+    activated = await AgentRecoveryActivationService(planner, store).activate(
+        plan, claim_id=claim.claim_id, resume_request_id=claim.resume_request_id,
+        expected_claim_revision=claim.revision,
+        activation_owner_instance_id="b5-orphan-new-runner",
+        activation_now_utc=now,
+        activation_lease_expires_at=now + timedelta(minutes=2),
+    )
+    prepared = await store.prepare_recovery_plan_context(
+        plan, activated, identity=context.identity, agent=context.agent,
+    )
+    tools = AsyncMock()
+    replayed = await AgentRecoveryExecutionService(
+        store, _Capabilities(), tools,
+    ).execute_active_tool_batch(
+        prepared, plan=plan, activation=activated,
+    )
+    assert [x.tool_call_id for x in replayed] == [
+        "already-committed", TOOL_CALL,
+    ]
+    assert [x.output for x in replayed] == [
+        "first saved result", "B5 PID crash durable effect",
+    ]
+    tools.continue_invocations.assert_not_awaited()
+    assert calls == ["x"]
+    assert (await service.get_budget(context.task_id)).used_tool_calls == budget_before.used_tool_calls
+    print("B5_ORPHAN_PRETERMINAL_FULL_CHAIN_PASS", killed_pid, second_pid, flush=True)

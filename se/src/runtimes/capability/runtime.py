@@ -170,6 +170,18 @@ class CapabilityRuntime(BaseRuntime):
             timeout=timeout,
         )
 
+    async def probe_remote_invocation(
+        self, invocation_id: str, connection_id: str,
+        *, timeout: float | None = None,
+    ):
+        """Read-only R6 originating-client reconciliation; SQL owner commits later."""
+        if self.reconciliation_service is None:
+            raise RuntimeError("Remote invocation reconciliation is unavailable.")
+        return await self.reconciliation_service.reconcile(
+            invocation_id, connection_id, timeout=timeout,
+            commit_terminal=False,
+        )
+
     async def initialize(self, context: RuntimeContext) -> None:
         await super().initialize(context)
         self.event_bus = context.event_bus

@@ -1536,7 +1536,9 @@ class AgentRepository(BaseRepository):
                 self._fresh_conflict("Activated recovery runner marker changed.")
         return lease
 
-    async def lock_marked_orphan_recovery_scope(self, execution_id, invocation_id):
+    async def lock_marked_orphan_recovery_scope(
+        self, execution_id, invocation_id, *, allow_committed_result=False,
+    ):
         """Lock R12-E source and exact frozen R6 pending slot before an orphan CAS.
 
         Callers own the transaction. A PID or client-provided receipt cannot
@@ -1590,7 +1592,8 @@ class AgentRepository(BaseRepository):
         if (
             call is None or call.invocation_id != invocation_id
             or call.capability_id != slot.capability_id
-            or await self.get_tool_result(execution_id, slot.tool_call_id) is not None
+            or (not allow_committed_result and
+                await self.get_tool_result(execution_id, slot.tool_call_id) is not None)
         ):
             self._fresh_conflict("Orphan ToolCall/result projection changed.")
         return row, checkpoint, slot, call, lease
@@ -1693,6 +1696,148 @@ class AgentRepository(BaseRepository):
         if result.rowcount != 1:
             self._fresh_conflict("Orphan R6 attempt CAS lost.")
         await self.session.flush()
+        return True
+
+    async def cas_marked_recovery_r6_terminal(
+        self, execution_id, invocation_id, *, expected_invocation_revision,
+        expected_attempt_id, terminal,
+    ):
+        """Atomic R6 terminal + AgentToolResult under R12-E and orphan attempt proof.
+
+        The remote terminal must be obtained by the trusted R6 originating-client
+        read-only probe before this UoW; never infer success from dead PID.
+        """
+        from fastapi.encoders import jsonable_encoder
+        from ....runtimes.capability.fingerprint import capability_request_fingerprint
+        from .capability_invocations import (
+            CapabilityInvocationRepository, terminal_tool_projection,
+        )
+        from ....runtimes.capability.contracts.reconciliation import (
+            RemoteReconciliationResult, RemoteReconciliationStatus,
+            RemoteTerminalType,
+        )
+        if (
+            not isinstance(terminal, RemoteReconciliationResult)
+            or terminal.status is not RemoteReconciliationStatus.TERMINAL
+            or terminal.terminal_type is None
+            or not isinstance(terminal.terminal_payload, dict)
+            or terminal.ledger_state not in (None, "TERMINAL")
+        ):
+            self._fresh_conflict("Orphan terminal requires originating client ledger proof.")
+        row, checkpoint, slot, call, lease = (
+            await self.lock_marked_orphan_recovery_scope(
+                execution_id, invocation_id, allow_committed_result=True,
+            )
+        )
+        repo = CapabilityInvocationRepository(self.session)
+        invocation = await repo.lock_invocation_gc_serialization_fence(invocation_id)
+        if invocation is None:
+            self._fresh_conflict("Orphan R6 invocation missing.")
+        attempts = (await self.session.execute(
+            select(CapabilityInvocationAttemptRecord).where(
+                CapabilityInvocationAttemptRecord.invocation_id == invocation_id,
+            ).order_by(CapabilityInvocationAttemptRecord.attempt_number.asc())
+            .with_for_update()
+        )).scalars().all()
+        if (
+            not attempts or attempts[-1].attempt_id != expected_attempt_id
+            or attempts[-1].attempt_number != invocation.attempt
+            or invocation.execution_id != execution_id
+            or invocation.session_id != row.session_id
+            or invocation.tool_call_id != slot.tool_call_id
+            or invocation.capability_id != slot.capability_id
+            or invocation.capability_version != slot.capability_version
+            or invocation.request_fingerprint != slot.request_fingerprint
+            or invocation.kind != "TOOL"
+            or invocation.driver_kind != "REMOTE_CLIENT"
+            or invocation.connection_id != attempts[-1].connection_id
+            or invocation.implementation_id != attempts[-1].implementation_id
+            or [a.attempt_number for a in attempts]
+            != list(range(1, invocation.attempt + 1))
+            or slot.invocation_revision > invocation.revision
+            or invocation.request_fingerprint != capability_request_fingerprint(
+                capability_id=invocation.capability_id,
+                capability_version=invocation.capability_version,
+                arguments=dict(invocation.arguments or {}),
+                target=invocation.target_json,
+            )
+            or invocation.capability_id != terminal.capability_id
+            or invocation.capability_version != terminal.capability_version
+            or invocation.request_fingerprint != terminal.request_fingerprint
+            or invocation.invocation_id != terminal.invocation_id
+            or invocation.origin_client_id != slot.origin_client_id
+            or invocation.owner_user_id != getattr(await self.get_task(row.task_id), "created_by", None)
+            or attempts[-1].state != "FAILED"
+            or dict(attempts[-1].error or {}).get("code") != "R12_ORPHANED_GATEWAY"
+            or dict(attempts[-1].metadata_json or {}).get("r12_orphan_recovery_fingerprint")
+            != (checkpoint.metadata_json or {}).get("r12_recovery_fingerprint")
+            or dict(attempts[-1].metadata_json or {}).get("r12_orphan_source_invocation_revision")
+            != expected_invocation_revision - 1
+        ):
+            self._fresh_conflict("Orphan terminal lost exact attempt/receipt binding.")
+        kind = terminal.terminal_type
+        if kind is RemoteTerminalType.RESULT:
+            target, output, error = (
+                "COMPLETED", jsonable_encoder(terminal.terminal_payload.get("output")), None,
+            )
+        elif kind is RemoteTerminalType.ERROR:
+            target, output, error = "FAILED", None, jsonable_encoder(terminal.terminal_payload)
+        else:
+            target, output, error = "CANCELLED", None, {
+                "code": "CAPABILITY_CANCELLED",
+                "message": "Remote capability reported cancellation.",
+                "details": jsonable_encoder(terminal.terminal_payload),
+            }
+        existing = await self.get_tool_result(execution_id, slot.tool_call_id)
+        if (
+            invocation.state == target
+            and invocation.remote_outcome_state == "TERMINAL_COMMITTED"
+            and invocation.revision == expected_invocation_revision + 1
+            and existing is not None and existing.commit_state == "COMMITTED"
+            and existing.output == output and existing.error_code == (
+                None if target == "COMPLETED" else error.get("error_code") or error.get("code")
+            )
+        ):
+            return True
+        if (
+            existing is not None or invocation.revision != expected_invocation_revision
+            or invocation.state != "WAITING" or invocation.wait_reason != "CONNECTION"
+            or invocation.remote_outcome_state != "OUTCOME_UNKNOWN"
+        ):
+            self._fresh_conflict("Orphan R6 terminal CAS stale or already committed.")
+        changed = await self.session.execute(
+            update(CapabilityInvocationRecord).where(
+                CapabilityInvocationRecord.invocation_id == invocation_id,
+                CapabilityInvocationRecord.revision == expected_invocation_revision,
+                CapabilityInvocationRecord.state == "WAITING",
+                CapabilityInvocationRecord.wait_reason == "CONNECTION",
+                CapabilityInvocationRecord.remote_outcome_state == "OUTCOME_UNKNOWN",
+                CapabilityInvocationRecord.attempt == attempts[-1].attempt_number,
+            ).values(
+                state=target, wait_reason=None,
+                remote_outcome_state="TERMINAL_COMMITTED",
+                revision=expected_invocation_revision + 1,
+                output=output, error=error,
+                completed_at=datetime.now(timezone.utc),
+            )
+        )
+        if changed.rowcount != 1:
+            self._fresh_conflict("Orphan R6 terminal CAS lost.")
+        await self.session.flush()
+        await self.session.refresh(invocation)
+        values = terminal_tool_projection({
+            "id": f"{execution_id}:orphan-tool-result:{slot.tool_call_id}",
+            "execution_id": execution_id,
+            "iteration_id": call.iteration_id,
+            "invocation_id": invocation_id,
+            "tool_call_id": slot.tool_call_id,
+            "capability_id": slot.capability_id,
+            "attempt": attempts[-1].attempt_number,
+            "extra_metadata": {},
+        }, invocation)
+        if values["commit_state"] != "COMMITTED":
+            self._fresh_conflict("Orphan result must be a canonical terminal projection.")
+        await self.save_tool_result(values)
         return True
 
     async def bind_recovered_marked_task_runner(
