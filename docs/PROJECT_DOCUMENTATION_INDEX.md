@@ -120,3 +120,5 @@ On each actual release, record branch, exact reviewed HEAD, affected owner docum
 - [B5 H1-A WAITING orphan admission](checkpoints/current/PS_B5_H1A_WAITING_R6_ORPHAN_ADMISSION_20261210.md): bounded startup re-detection and receipt-fenced arm of orphan R6 after R12-E, without Tool re-send or automatic terminal projection.
 
 - [Personal client-ready R6 auto reconciliation](checkpoints/current/PS_PERSONAL_CLIENT_READY_ORPHAN_AUTORECONCILE_20261210.md): owner Desktop reconnection auto-probes R6 terminal after Gateway restart, with socket ABA, missing-ledger fail-closed, 10 scoped PASS; no multi-channel or release gate changes.
+
+- [Personal Windows WebSocket Unicode privacy guard](checkpoints/current/PS_PERSONAL_WINDOWS_WS_UNICODE_LOG_GUARD_20261210.md): raw Client frames removed from logs; cp1252 Unicode and error logging no longer break registered WebSocket; 6 focused PASS, no multi-channel.

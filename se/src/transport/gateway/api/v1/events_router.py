@@ -105,15 +105,13 @@ async def _publish_waiting_tickets(
             owner_user_id=identity.user_id or "",
             client_id=client_id,
         )
-    except Exception:
-        # Ticket replay is read-only publication after capability ACK. A
-        # malformed/stale durable row must fail closed for auto-resume without
-        # retroactively invalidating the successful registration handshake.
-        logger.exception(
-            "Failed to replay R7-H waiting tickets",
-            user_id=identity.user_id,
-            client_id=client_id,
-            connection_id=connection_id,
+    except Exception as exc:
+        # Ticket replay is read-only and must not invalidate registration ACK.
+        # Logging a raw SQL traceback on Windows cp1252 can itself raise
+        # UnicodeEncodeError and kill the WebSocket receive task.
+        logger.warning(
+            "R7-H waiting ticket replay deferred",
+            failure_type=type(exc).__name__,
         )
         return
     for payload in tickets:
@@ -174,9 +172,9 @@ async def _reconcile_client_ready_r6_orphans(
             )
         except asyncio.CancelledError:
             raise
-        except Exception:
-            logger.exception("B5 client-ready orphan discovery deferred",
-                             connection_id=connection_id)
+        except Exception as exc:
+            logger.warning("B5 client-ready orphan discovery deferred",
+                           failure_type=type(exc).__name__)
             return
         for item in rows:
             if not item.get("receipt_marked"):
@@ -202,14 +200,12 @@ async def _reconcile_client_ready_r6_orphans(
                 )
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 # Ledger may be NOT_FOUND, client may disconnect, or CAS may
-                # lose to another Gateway. Keep F1 fail-closed and allow
-                # reconnection to retry; do not poison the registration ACK.
+                # lose to another Gateway. Keep F1 fail-closed. Avoid raw
+                # exception/SQL payload logging on cp1252 Windows consoles.
                 logger.warning("B5 orphan reconciliation deferred",
-                               execution_id=item["execution_id"],
-                               invocation_id=item["invocation_id"],
-                               exc_info=True)
+                               failure_type=type(exc).__name__)
         if len(rows) < 8:
             return
         cursor = (rows[-1]["execution_id"], rows[-1]["invocation_id"])
@@ -1251,9 +1247,9 @@ async def websocket_endpoint(
     try:
         # Vòng lặp để nhận tin nhắn từ client (ví dụ: yêu cầu subscribe)
         while True:
+            # Never log raw WebSocket frames: they can contain Owner prompts,
+            # capability arguments and non-cp1252 Unicode on Windows consoles.
             data = await websocket.receive_text()
-            if data:
-                logger.info("data tu ws", data=data)
             try:
                 message = json.loads(data)
                 action = message.get("action")
@@ -1357,7 +1353,10 @@ async def websocket_endpoint(
                             envelope,
                         )
             except (ValidationError, ValueError, RuntimeError, LookupError, PermissionError) as error:
-                logger.exception("Validation/Runtime error during WebSocket message processing", error=str(error))
+                # Never log untrusted frame contents, validation strings or
+                # Unicode tracebacks to an unknown Windows console codepage.
+                logger.warning("Realtime envelope rejected",
+                               failure_type=type(error).__name__)
                 await websocket.send_text(json.dumps({"status": "error", "message": str(error)}))
             except json.JSONDecodeError:
                 logger.error("Invalid JSON received from WebSocket client")

@@ -320,3 +320,9 @@ Normalize Agent Execution R14 through R0 evidence, close audit findings AUD-01..
 - RED first missing post-registration callback; fixed with bounded one-shot 16 probes per socket, single in-flight task, detached WebSocket receiver, exact user/client and connection generation fences. Socket replacement ABA RED->GREEN. Missing ledger stays F1 HOLD.
 - Source-frozen 10/10 scoped PASS across TCP E2E, SQL origin isolation, WebSocket registration, R6 foreign principal and real R7-J TCP server restart regression.
 - Checkpoint docs/checkpoints/current/PS_PERSONAL_CLIENT_READY_ORPHAN_AUTORECONCILE_20261210.md. PostgreSQL, CR-02, full personal UAT and B4 release HOLD. ENFORCED OFF.
+
+## 2026-12-10 - Personal Windows WebSocket Unicode/log guard
+- Parent 8716760b. RED: raw WebSocket frame logger leaked Owner Tool metadata and raised UnicodeEncodeError on cp1252; optional R7-H SQL failure logger.exception also killed registered socket on Windows stdout.
+- Remove raw inbound frame logging; emit ASCII exception class only for R7-H waiting ticket, validation and B5 reconciliation boundaries. Keep SQL/auth/R6 authoritative behavior unchanged. Test worker no longer requires UTF-8 stdout workaround.
+- Frozen 6/6 PASS (Unicode and R7-H optional failure 3; physical cp1252 two-Gateway E2E 2; R7-J restart 1). Checkpoint docs/checkpoints/current/PS_PERSONAL_WINDOWS_WS_UNICODE_LOG_GUARD_20261210.md.
+- Personal Owner acceptance R01-R08, PostgreSQL/CR-02 and B4 release remain NOT_RUN/HOLD, ENFORCED OFF, no multi-channel.

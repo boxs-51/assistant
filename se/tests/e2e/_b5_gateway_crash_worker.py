@@ -27,10 +27,6 @@ SESSION = "r6e-session-1"
 
 
 async def main(db_path, port, marker_file, mode, owner_user_id=None):
-    if mode in {"b5_orphan_auto", "b5_orphan_auto_notfound"}:
-        # Windows terminal cp1252 must not mask the underlying boot/runtime error.
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     engine = create_async_engine("sqlite+aiosqlite:///" + db_path)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     runtime_store = SqlCapabilityInvocationStore(lambda: _Uow(sessions))

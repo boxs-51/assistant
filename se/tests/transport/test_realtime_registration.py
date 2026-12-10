@@ -208,3 +208,67 @@ async def test_receive_failure_cleans_registered_transport():
     assert runtime.registry.get("conn-1").state.value == "DISCONNECTED"
     assert not catalog.list_implementations("filesystem.read",routable_only=True)
     assert socket not in container.eventing_manager.ws_manager.active_connections
+
+
+def test_websocket_unicode_capability_payload_never_logs_raw_frame(monkeypatch):
+    """Personal Windows stdout can use cp1252; raw Tool metadata is private."""
+    app, _, _ = make_app()
+    raw_frames = []
+    original = events_router.logger
+    class Cp1252Guard:
+        def __getattr__(self, name):
+            return getattr(original, name)
+        def info(self, event, *args, **kwargs):
+            if "data" in kwargs:
+                payload = str(kwargs["data"])
+                raw_frames.append(payload)
+                payload.encode("cp1252")  # RED: Unicode capability description.
+            return original.info(event, *args, **kwargs)
+    monkeypatch.setattr(events_router, "logger", Cp1252Guard())
+    registration = registration_payload()
+    registration["capabilities"][0]["definition"]["description"] = (
+        "Đọc tập tin riêng tư 🔒"
+    )
+    with TestClient(app) as client:
+        with client.websocket_connect("/v1/events/ws?args={}&kwargs={}") as ws:
+            ws.send_json({
+                "type": "connection.register", "message_id": "conn-unicode",
+                "connection_id": "conn-1", "session_id": "session-1",
+                "payload": {"client_id": "desktop-1"},
+            })
+            assert ws.receive_json()["type"] == "connection.registered"
+            ws.send_json({
+                "type": "capability.register", "message_id": "cap-unicode",
+                "connection_id": "conn-1", "session_id": "session-1",
+                "payload": registration,
+            })
+            assert ws.receive_json()["type"] == "capability.registered"
+    assert raw_frames == [], "WebSocket envelopes must never be logged verbatim"
+
+
+@pytest.mark.asyncio
+async def test_r7_ticket_replay_unicode_storage_failure_does_not_break_client_ack(monkeypatch):
+    from unittest.mock import AsyncMock
+    original = events_router.logger
+    warnings = []
+    class Cp1252LogGuard:
+        def __getattr__(self, name):
+            return getattr(original, name)
+        def warning(self, message, **kwargs):
+            (str(message) + str(kwargs)).encode("cp1252")
+            warnings.append((message, kwargs))
+        def exception(self, message, **kwargs):
+            raise AssertionError("Untrusted SQL exception must not reach console traceback")
+    monkeypatch.setattr(events_router, "logger", Cp1252LogGuard())
+    ws = SimpleNamespace(send_json=AsyncMock())
+    loader = AsyncMock(side_effect=RuntimeError("Bảng riêng tư bị thiếu 🔒"))
+    container = SimpleNamespace(
+        agent_durable_store=SimpleNamespace(load_pending_resume_tickets=loader),
+    )
+    await events_router._publish_waiting_tickets(
+        ws, Identity(user_id="user-1", auth_type="jwt"),
+        container, connection_id="conn-1", client_id="desktop-1",
+    )
+    ws.send_json.assert_not_awaited()
+    assert len(warnings) == 1
+    assert warnings[0][1] == {"failure_type": "RuntimeError"}
