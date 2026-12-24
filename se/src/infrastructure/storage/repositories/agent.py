@@ -1437,7 +1437,7 @@ class AgentRepository(BaseRepository):
             or (lease.delegated and budget.active_parallel_agents <= 0)
             or branch is None or branch.task_id != lease.task_id
             or branch.resolution_state != "OPEN"
-            or branch.current_execution_id != row.id
+            or branch.current_execution_id != self._renewable_branch_head(row, lease)
             or branch.parent_branch_id != lease.parent_branch_id
         ):
             self._fresh_conflict("Expired marked Task takeover scope changed.")
@@ -1900,8 +1900,8 @@ class AgentRepository(BaseRepository):
 
     async def save_renewable_root_execution(self, values, *, lease: RenewableTaskLease, lease_seconds: float, principal_fingerprint=None):
         """Internal R8 admission insert, after capacity and reservations are staged."""
-        if (not isinstance(lease, RenewableTaskLease) or lease.lease_generation != 1
-                or values.get("task_id") != lease.task_id or values.get("branch_id") != lease.branch_id
+        if (not isinstance(lease, RenewableTaskLease) or lease.activation_kind != "ROOT"
+                or lease.lease_generation != 1 or values.get("task_id") != lease.task_id or values.get("branch_id") != lease.branch_id
                 or values.get("state") != "RUNNING" or values.get("revision") != 1
                 or any(values.get(k) is not None for k in (
                     "owner_instance_id", "lease_expires_at", "parent_execution_id",
@@ -2037,7 +2037,8 @@ class AgentRepository(BaseRepository):
                 or budget.active_executions <= 0 or budget.active_branches <= 0
                 or (lease.delegated and budget.active_parallel_agents <= 0)
                 or branch is None or branch.task_id != lease.task_id
-                or branch.resolution_state != "OPEN" or branch.current_execution_id != row.id
+                or branch.resolution_state != "OPEN"
+                or branch.current_execution_id != self._renewable_branch_head(row, lease)
                 or branch.parent_branch_id != lease.parent_branch_id):
             self._fresh_conflict("Task lease scope or capacity lost.")
         for kind, key in (("NEW_EXECUTION", row.id), ("BRANCH", lease.branch_id)):
@@ -2096,7 +2097,66 @@ class AgentRepository(BaseRepository):
         if receipt is None or receipt.payload_fingerprint != expected:
             self._fresh_conflict("Renewable continuation receipt fingerprint changed.")
 
+    async def insert_renewable_child(self, values, *, lease, proof, lease_seconds, principal_fingerprint):
+        """Called under the parent projection lock after charging execution capacity."""
+        if (lease.activation_kind != "CHILD" or lease.lease_generation != 1
+                or values["id"] != lease.execution_id or values["parent_execution_id"] != lease.parent_execution_id
+                or values["task_id"] != lease.task_id or values["branch_id"] != lease.branch_id
+                or values["state"] != "RUNNING" or values["revision"] != 1
+                or not principal_fingerprint or not math.isfinite(lease_seconds) or lease_seconds <= 0):
+            self._fresh_conflict("Invalid child activation.")
+        # A retry with another process-generated child ID cannot launch a second
+        # execution for a ToolCall that has already crossed this boundary.
+        model = AgentExecutionRecord
+        prior = (await self.session.execute(select(model.id).where(
+            model.parent_execution_id == lease.parent_execution_id,
+            model.context_state["causation_id"].as_string() == proof["invocation_id"],
+        ).limit(1))).first()
+        if prior is not None or await self.get_execution(lease.execution_id) is not None:
+            self._fresh_conflict("Child invocation already admitted.")
+        now = datetime.now(timezone.utc)
+        row = await self._insert_execution({
+            **values, **lease.fence(), "lease_expires_at": now + timedelta(seconds=lease_seconds),
+            "context_state": {**values["context_state"], "_uar_fresh_lease": lease.marker(),
+                              "_uar_child_admission": proof},
+        })
+        seed = self._task_runner_seed_receipt(row, lease, 1, principal_fingerprint=principal_fingerprint)
+        row.context_state = {**row.context_state, "_uar_runner_seed": seed}
+        await self.session.flush()
+        return row
+
+    @staticmethod
+    def _renewable_branch_head(row, lease):
+        if lease.activation_kind == "CHILD":
+            return (row.context_state.get("_uar_child_admission") or {}).get("branch_head")
+        return row.id
+
+    async def _require_child_receipt(self, row, lease):
+        proof = row.context_state.get("_uar_child_admission")
+        kind = TaskBudgetReservationKind.NEW_EXECUTION
+        receipt = await self.get_task_budget_reservation(
+            lease.task_id, kind.value, row.id,
+            expected_incarnation_generation=lease.task_budget_incarnation_generation,
+        )
+        if (not isinstance(proof, dict) or not proof.get("branch_head")
+                or receipt is None or receipt.payload_fingerprint != lease.admission_fingerprint
+                or task_budget_reservation_fingerprint(kind, row.id, proof) != lease.admission_fingerprint
+                or proof["parent_fence"]["execution_id"] != row.parent_execution_id
+                or proof["invocation_id"] != row.context_state.get("causation_id")
+                or proof["child_agent_id"] != row.agent_id):
+            self._fresh_conflict("Child delegation receipt changed.")
+        parent = await self.get_execution(row.parent_execution_id)
+        call = await self.get_tool_call(row.parent_execution_id, proof["tool_call_id"])
+        if (parent is None or parent.task_id != row.task_id or parent.session_id != row.session_id
+                or parent.branch_id != row.branch_id or call is None
+                or call.invocation_id != proof["invocation_id"] or call.iteration_id != proof["iteration_id"]
+                or call.capability_id != row.agent_id or call.arguments != row.request):
+            self._fresh_conflict("Child ToolCall lineage changed.")
+
     async def _require_descendant_lease_admission(self, row, lease, task, branch):
+        if lease.activation_kind == "CHILD":
+            await self._require_child_receipt(row, lease)
+            return
         kind = lease.activation_kind
         receipt = await getattr(self, f"get_task_{kind.lower()}_admission_by_execution")(row.id)
         if (receipt is None or receipt.execution_id != row.id

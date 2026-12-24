@@ -2268,7 +2268,7 @@ class DurableAgentStore:
             if (context.iteration != 0 or context.resume_revision is not None or context.resume_transcript
                     or context.wait_expires_at is not None):
                 reject()
-            if kind != "ROOT":
+            if kind not in {"ROOT", "CHILD"}:
                 expected_fields["connection_id"] = None
                 for key in ("client_id", "connection_id", "origin_client_id", "origin_connection_id", "routing_connection_id"):
                     expected_metadata.pop(key, None)
@@ -2343,6 +2343,32 @@ class DurableAgentStore:
             organization_id=context.identity.organization_id, agent_id=context.agent_id)
         return witness
 
+    async def _require_parent_dispatch(self, uow, row, context, catalog):
+        """Reprove each ancestor in the same transaction as the child's next effect."""
+        proof = row.context_state.get("_uar_child_admission")
+        if context._parent_dispatch is None or not isinstance(proof, Mapping):
+            raise PermissionError("No live parent Tool dispatch.")
+        dispatch = context._parent_dispatch
+        parent, invocation = dispatch.parent, dispatch.invocation
+        iteration_id, fence = dispatch.iteration_id, dispatch.fence
+        if (parent.execution_id != row.parent_execution_id or parent.identity != context.identity
+                or parent.cancellation_event.is_set() or iteration_id != proof["iteration_id"]
+                or fence != proof["parent_fence"] or invocation.invocation_id != proof["invocation_id"]
+                or invocation.tool_call_id != proof["tool_call_id"]
+                or invocation.state is not CapabilityInvocationState.RUNNING):
+            raise PermissionError("Parent dispatch changed.")
+        parent.ensure_active()
+        source, call = await self.lock_fresh_tool_dispatch(
+            uow, parent, invocation, iteration_id=iteration_id, fresh_lease=fence, catalog=catalog,
+        )
+        if (source.revision != proof["parent_revision"] or call.status != "PENDING"
+                or await uow.agents.get_tool_result(source.id, call.tool_call_id) is not None):
+            raise PermissionError("Parent ToolCall is no longer pending.")
+        self._require_projection_lease_now(source, fence)
+        parent.ensure_active()
+        if dispatch.check_binding is not None:
+            dispatch.check_binding()
+
     async def _require_live_task_runner_grant_in_uow(self, uow, row, context, catalog):
         """Revalidate canonical personal Owner/Session and admitted Agent."""
         try:
@@ -2353,6 +2379,8 @@ class DurableAgentStore:
                     or row.task_id != context.task_id):
                 raise PermissionError("Runner grant scope changed.")
             marker = row.context_state.get("_uar_fresh_lease") or {}
+            if marker.get("activation_kind") == "CHILD":
+                await self._require_parent_dispatch(uow, row, context, catalog)
             expected_epoch = marker.get("grant_epoch")
             if expected_epoch is not None and catalog is None:
                 raise PermissionError("Bound Task grant authority unavailable.")
@@ -3615,50 +3643,57 @@ class DurableAgentStore:
         catalog=None,
     ) -> None:
         """Recheck the current lease, saved ToolCall and any Task quota receipt."""
+        async with self.uow_factory() as uow:
+            await self.lock_fresh_tool_dispatch(
+                uow, context, invocation, iteration_id=iteration_id, fresh_lease=fresh_lease, catalog=catalog,
+            )
+            await uow.commit()
+
+    async def lock_fresh_tool_dispatch(self, uow, context, invocation, *, iteration_id, fresh_lease, catalog):
+        """Keep runner and quota rows locked through the caller's admission transaction."""
         execution_id = context.execution_id
         owner_user_id = context.identity.user_id
         if (not owner_user_id or invocation.execution_id != execution_id
                 or invocation.owner_user_id != owner_user_id):
             raise ExecutionConflictError("Tool invocation changed execution scope.")
-        async with self.uow_factory() as uow:
-            execution = await self._lock_projection_lease_in_uow(uow, execution_id, fresh_lease)
-            if (invocation.session_id != execution.session_id or context.session_id != execution.session_id
-                    or context.task_id != execution.task_id or context.branch_id != execution.branch_id):
-                raise ExecutionConflictError("Tool invocation changed session or Task scope.")
-            call = await uow.agents.get_tool_call(execution_id, invocation.tool_call_id)
-            if call is None:
-                raise ExecutionConflictError("Tool dispatch requires its saved ToolCall.")
-            self._validate_existing_tool_call_identity(call, {
-                "execution_id": invocation.execution_id,
-                "iteration_id": iteration_id,
-                "invocation_id": invocation.invocation_id,
-                "tool_call_id": invocation.tool_call_id,
-                "capability_id": invocation.capability_id,
-                "arguments": invocation.arguments,
-            })
-            expected_request = capability_request_fingerprint(
-                capability_id=call.capability_id, capability_version=invocation.capability_version,
-                arguments=call.arguments, target=invocation.target,
+        execution = await self._lock_projection_lease_in_uow(uow, execution_id, fresh_lease)
+        if (invocation.session_id != execution.session_id or context.session_id != execution.session_id
+                or context.task_id != execution.task_id or context.branch_id != execution.branch_id):
+            raise ExecutionConflictError("Tool invocation changed session or Task scope.")
+        call = await uow.agents.get_tool_call(execution_id, invocation.tool_call_id)
+        if call is None:
+            raise ExecutionConflictError("Tool dispatch requires its saved ToolCall.")
+        self._validate_existing_tool_call_identity(call, {
+            "execution_id": invocation.execution_id,
+            "iteration_id": iteration_id,
+            "invocation_id": invocation.invocation_id,
+            "tool_call_id": invocation.tool_call_id,
+            "capability_id": invocation.capability_id,
+            "arguments": invocation.arguments,
+        })
+        expected_request = capability_request_fingerprint(
+            capability_id=call.capability_id, capability_version=invocation.capability_version,
+            arguments=call.arguments, target=invocation.target,
+        )
+        if expected_request != invocation.request_fingerprint:
+            raise ExecutionConflictError("Tool invocation differs from its saved arguments.")
+        if execution.task_id is not None:
+            await self.require_live_task_runner_grant_in_uow(
+                uow, execution, context, fresh_lease, catalog=catalog,
             )
-            if expected_request != invocation.request_fingerprint:
-                raise ExecutionConflictError("Tool invocation differs from its saved arguments.")
-            if execution.task_id is not None:
-                await self.require_live_task_runner_grant_in_uow(
-                    uow, execution, context, fresh_lease, catalog=catalog,
-                )
-                kind = TaskBudgetReservationKind.TOOL_CALL
-                receipt = await uow.agents.get_task_budget_reservation(
-                    execution.task_id, kind.value, call.tool_call_id,
-                    expected_incarnation_generation=fresh_lease["task_lease"]["task_budget_incarnation_generation"],
-                )
-                expected_charge = task_budget_reservation_fingerprint(kind, call.tool_call_id, {
-                    "execution_id": execution.id, "tool_call_id": call.tool_call_id,
-                    "capability_id": call.capability_id, "arguments": call.arguments,
-                })
-                if receipt is None or receipt.payload_fingerprint != expected_charge:
-                    raise ExecutionConflictError("Tool dispatch requires its saved Task quota receipt.")
-            self._require_projection_lease_now(execution, fresh_lease)
-            await uow.commit()
+            kind = TaskBudgetReservationKind.TOOL_CALL
+            receipt = await uow.agents.get_task_budget_reservation(
+                execution.task_id, kind.value, call.tool_call_id,
+                expected_incarnation_generation=fresh_lease["task_lease"]["task_budget_incarnation_generation"],
+            )
+            expected_charge = task_budget_reservation_fingerprint(kind, call.tool_call_id, {
+                "execution_id": execution.id, "tool_call_id": call.tool_call_id,
+                "capability_id": call.capability_id, "arguments": call.arguments,
+            })
+            if receipt is None or receipt.payload_fingerprint != expected_charge:
+                raise ExecutionConflictError("Tool dispatch requires its saved Task quota receipt.")
+        self._require_projection_lease_now(execution, fresh_lease)
+        return execution, call
 
     async def save_tool_call(self, values: Dict[str, Any], *, fresh_lease: Mapping[str, Any] | None = None):
         values = _normalize_json_fields(

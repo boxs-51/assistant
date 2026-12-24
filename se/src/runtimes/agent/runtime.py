@@ -39,6 +39,7 @@ from .contracts import (
     ToolExecutionResult,
     transition,
 )
+from .contracts.context import ParentToolDispatch
 from .contracts.context_builder import AgentContextHistoryMode
 from ..context.memory_projection import AgentMemoryBinding, project_memory_reference
 from .contracts.policy import AgentExecutionPolicy, PolicyDecision
@@ -73,6 +74,7 @@ from .wait_policy import (
     ConfiguredExecutionWaitPolicy,
     ExecutionWaitPolicy,
 )
+from ..capability.contracts.context import OwnedChildWaiting
 from ..capability.contracts.error import CAPABILITY_DISPATCH_AUTHORITY_LOST
 from ..capability.sandbox import SandboxManager
 
@@ -2563,6 +2565,51 @@ class AgentRuntime:
             raise ExecutionConflictError("TASK_LEASE_HANDOFF_UNSUPPORTED")
         return lease.projection_fence(context.execution_id)
 
+    async def _dispatch_owned_child(self, supervisor, child, *, waiting, invocation, **authority):
+        result = await self.run_owned_child_task(
+            supervisor, child, invocation=invocation, **authority,
+        )
+        if result.state is AgentLoopState.WAITING:
+            # This is an internal signal from the runner after its checkpoint
+            # transaction. Driver error codes and model arguments cannot set it.
+            if not result.checkpoint_id or result.execution_id != child.execution_id:
+                raise ExecutionConflictError("CHILD_WAITING_CHECKPOINT_REQUIRED")
+            waiting.add(invocation.invocation_id)
+            raise OwnedChildWaiting(invocation)
+        return result
+
+    async def run_owned_child_task(
+        self, supervisor, context, *, parent, iteration_id, parent_fence, invocation,
+        check_binding=None,
+    ):
+        """Admit a synchronous child under its own heartbeat on the parent's branch."""
+        if (self._fresh_lease_owner_instance_id is None or not self._uses_task_budget(context)
+                or not parent_fence.get("task_lease")
+                or parent_fence["task_lease"].get("owner_instance_id") != self._fresh_lease_owner_instance_id
+                or context.execution_id == parent.execution_id or context.iteration
+                or context._parent_dispatch is not None or context.resume_pending_tool_calls
+                or context.resume_transcript or any(getattr(context, key) is not None for key in (
+                    "retry_of_execution_id", "base_execution_id", "base_checkpoint_id",
+                    "resume_revision", "branch_base_transcript"))):
+            raise ExecutionConflictError("CHILD_ADMISSION_UNSUPPORTED")
+        parent.ensure_active()
+        principal = runner_principal_fingerprint(context.agent, context.identity)
+        context._parent_dispatch = ParentToolDispatch(parent, iteration_id, parent_fence, invocation, check_binding)
+
+        async def admit():
+            values = self._new_execution_values(context)
+            values.update(state="RUNNING", revision=1, started_at=context.clock.now_utc())
+            return await self._task_budget_service.start_owned_child(
+                self._durable_store, parent, parent_fence, invocation, iteration_id, context, values,
+                lease_seconds=self._fresh_lease_seconds, catalog=self.personal_agent_catalog,
+                principal_fingerprint=principal,
+            )
+
+        try:
+            return await self.run_owned_task_activation(supervisor, context, admit, _initial_admission=True)
+        finally:
+            context._parent_dispatch = None
+
     async def run_owned_root_task(self, supervisor, context: AgentExecutionContext):
         """Development-only first-root admission under supervisor ownership."""
         if (self._fresh_lease_owner_instance_id is None or not self._uses_task_budget(context)
@@ -2591,7 +2638,7 @@ class AgentRuntime:
                 context.task_id, execution_id=context.execution_id, execution_values=values,
                 lease_owner_instance_id=self._fresh_lease_owner_instance_id,
                 lease_seconds=self._fresh_lease_seconds, principal_fingerprint=principal, **scope)
-        return await self.run_owned_task_activation(supervisor, context, admit, _root=True)
+        return await self.run_owned_task_activation(supervisor, context, admit, _initial_admission=True)
 
     async def run_owned_task_resume(self, supervisor, context, spec, *, on_ready):
         plan = spec.plan
@@ -2617,7 +2664,7 @@ class AgentRuntime:
                          if self.personal_agent_catalog is not None else {})),
             _resume_plan=plan, _on_ready=on_ready)
 
-    async def run_owned_task_activation(self, supervisor, context: AgentExecutionContext, activate, *, _resume_plan=None, _on_ready=None, _root=False):
+    async def run_owned_task_activation(self, supervisor, context: AgentExecutionContext, activate, *, _resume_plan=None, _on_ready=None, _initial_admission=False):
         """Internal reserve -> renewable activation -> owned start, with exact compensation.
 
         Activation must return the durable winner, not reconstructed authority.
@@ -2627,7 +2674,7 @@ class AgentRuntime:
         token = await supervisor.reserve(context)
         activation = owned_task = None
         def authority(result):
-            if _root:
+            if _initial_admission:
                 if result.already_admitted or result.lease is None:
                     raise ExecutionConflictError("ROOT_RUNNER_ALREADY_ADMITTED")
                 if result.execution_id != context.execution_id or result.task_id != context.task_id:
@@ -2652,7 +2699,7 @@ class AgentRuntime:
                 raise ExecutionConflictError("RESUME_RUNNER_ALREADY_CONSUMED")
             revision, lease = authority(activation)
             self._owned_task_projection_fence(context, revision, lease)
-            if not _root:
+            if not _initial_admission:
                 context.restore_active_budget(activation.remaining_active_budget_seconds)
             if context.cancellation_event.is_set():
                 raise asyncio.CancelledError()
@@ -2670,7 +2717,7 @@ class AgentRuntime:
                     if owned_task is not None:
                         await supervisor.cancel_execution(context.execution_id, expected_task=owned_task)
                     if (activation is None or (_resume_plan is not None and activation.already_consumed)
-                            or (_root and activation.already_admitted)):
+                            or (_initial_admission and activation.already_admitted)):
                         return
                     revision, lease = authority(activation)
                     fence = self._owned_task_projection_fence(context, revision, lease)
@@ -3402,11 +3449,18 @@ class AgentRuntime:
                 record.state = transition(record.state, AgentLoopState.WAITING_TOOL)
                 await self._persist_iteration(record, **lease_kwargs)
                 iteration_id = f"{record.execution_id}:iteration:{record.iteration}"
+                waiting_children: set[str] = set()
                 if fresh_lease is not None:
                     for request in tool_requests:
                         request._initial_dispatch_guard = partial(
                             self._require_fresh_tool_authority, context, iteration_id, fresh_lease,
                         )
+                        if context.task_id is not None and "task_lease" in fresh_lease:
+                            request._owned_child_runner = partial(
+                                self._dispatch_owned_child, waiting=waiting_children, parent=context,
+                                iteration_id=iteration_id,
+                                parent_fence=fresh_lease,
+                            )
                 tool_activities: dict[str, dict[str, Any]] = {}
                 assistant_text = _extract_text(response.message.content).strip()
                 for request in tool_requests:
@@ -3652,23 +3706,25 @@ class AgentRuntime:
                                 "WAITING without the canonical R7 checkpoint "
                                 "transaction."
                             )
-                        record.close(
-                            AgentLoopState.FAILED,
-                            error_code="WAITING_FOR_CONNECTION",
-                        )
+                        if any(item.invocation_id in waiting_children for item in remote_waiting):
+                            reason = AgentExecutionWaitReason.AGENT
+                            message = "Waiting for a delegated Agent."
+                            record.close(AgentLoopState.FAILED, error_code="WAITING_FOR_AGENT")
+                        else:
+                            reason = AgentExecutionWaitReason.CONNECTION
+                            message = "Remote capability requires a new connection."
+                            record.close(AgentLoopState.FAILED, error_code="WAITING_FOR_CONNECTION")
                         await self._persist_iteration(record, **lease_kwargs)
                         return AgentExecutionResult(
                             execution_id=context.execution_id,
                             agent_id=context.agent_id,
                             state=AgentLoopState.WAITING,
-                            wait_reason=AgentExecutionWaitReason.CONNECTION,
+                            wait_reason=reason,
                             iterations=tuple(iterations),
                             last_tool_results=latest_tool_results,
                             usage=context.usage,
-                            error_code="WAITING_FOR_CONNECTION",
-                            error_message=(
-                                "Remote capability requires a new connection."
-                            ),
+                            error_code=record.error_code,
+                            error_message=message,
                             checkpoint_id=None,
                         )
 

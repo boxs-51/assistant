@@ -42,13 +42,17 @@ class RenewableTaskLease:
         if self.activation_kind == "ROOT":
             if any(value is not None for value in lineage):
                 raise ValueError("Root Task lease cannot carry descendant lineage.")
-        elif self.activation_kind in {"RETRY", "FORK", "AGGREGATE"}:
+        elif self.activation_kind in {"RETRY", "FORK", "AGGREGATE", "CHILD"}:
             if any(value is not None and (not isinstance(value, str) or not value.strip())
                    for value in lineage):
                 raise ValueError("Invalid descendant Task lease lineage.")
             if not self.execution_id or not self.admission_fingerprint:
                 raise ValueError("Descendant lease must bind execution and admission.")
-            if self.activation_kind == "RETRY":
+            if self.activation_kind == "CHILD":
+                if (not self.parent_execution_id or self.parent_execution_id == self.execution_id
+                        or self.retry_of_execution_id or self.base_execution_id or self.base_checkpoint_id):
+                    raise ValueError("Child lease must bind a distinct parent on the same branch.")
+            elif self.activation_kind == "RETRY":
                 if not self.retry_of_execution_id:
                     raise ValueError("Retry lease must bind source execution.")
             elif (self.retry_of_execution_id is not None or not self.base_execution_id

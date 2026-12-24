@@ -4,13 +4,26 @@ import asyncio
 import math
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional
 
 from ....domain.schemas.agent import AgentDefinition
 from ....domain.schemas.agent_execution import AgentExecutionLimits, MAX_AGENT_PROPOSED_TASK_SECONDS
 from ....domain.schemas.identity import Identity
 from .clock import ExecutionClock, SystemExecutionClock
 from .inference import InferenceUsage
+
+
+if TYPE_CHECKING:
+    from ...capability.contracts.invocation import CapabilityInvocation
+
+
+@dataclass(frozen=True, slots=True)
+class ParentToolDispatch:
+    parent: AgentExecutionContext
+    iteration_id: str
+    fence: Mapping[str, Any]
+    invocation: CapabilityInvocation
+    check_binding: Callable[[], None] | None
 
 
 class UnknownActiveBudgetError(RuntimeError):
@@ -67,6 +80,8 @@ class AgentExecutionContext:
     agent: AgentDefinition | None = None
     input: Dict[str, Any] = field(default_factory=dict)
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # Process-local proof for a synchronous Agent-to-Agent call. Never serialized.
+    _parent_dispatch: ParentToolDispatch | None = field(default=None, init=False, repr=False, compare=False)
 
     clock: ExecutionClock = field(
         default_factory=SystemExecutionClock,

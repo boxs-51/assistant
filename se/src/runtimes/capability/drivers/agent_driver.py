@@ -124,7 +124,9 @@ class AgentCapabilityDriver(BaseCapabilityDriver):
                 or context.metadata.get("trace_id")
             ),
         )
-        if self._execution_supervisor is None:
+        if context._owned_child_runner is not None:
+            result = await context._owned_child_runner(self._execution_supervisor, execution_context)
+        elif self._execution_supervisor is None:
             try:
                 result = await self._agent_runtime.execute(execution_context)
             except TaskBudgetError as exc:

@@ -28,7 +28,7 @@ async def remote_read_tool(tmp_path):
     )
 
     async with AsyncExitStack() as cleanup:
-        async def start(owner_id, calls, approvals, approval_check, invocation_store):
+        async def start(owner_id, calls, approvals, approval_check, invocation_store, execution_mode):
             app, catalog, connections = _build_gateway_app(websocket_user_id=owner_id)
             server, server_task, port = await _start_uvicorn(app)
             cleanup.push_async_callback(_stop_uvicorn, server, server_task)
@@ -38,7 +38,9 @@ async def remote_read_tool(tmp_path):
                 return "synthetic result"
 
             registry = _client_registry(read, idempotency=CapabilityIdempotency.IDEMPOTENT)
-            registry.tools[CAPABILITY_ID]["metadata"].update(base_risk="HIGH", effects=["READ"])
+            registry.tools[CAPABILITY_ID]["metadata"].update(
+                base_risk="HIGH", effects=["READ"], execution_mode=execution_mode.value,
+            )
             connection_id = "personal-fixture-remote-tool"
             client = await _connect_client(
                 port=port, registry=registry, ledger=ClientInvocationLedger(tmp_path / "remote-client.sqlite3"),
@@ -142,6 +144,22 @@ async def test_expiry_before_tool_charge_commit_rolls_back_whole_batch(graph, mo
     "remote_root", "remote_grant_revoked", "remote_lease_expired",
 ])
 async def test_owned_task_read_dispatch_proves_runner_and_saved_charge(graph, mode, monkeypatch, remote_read_tool):
+    await _exercise_owned_read(graph, mode, monkeypatch, remote_read_tool, long_running=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [
+    "current", "current_root", "expired_after_accounting", "missing_receipt", "grant_revoked",
+    "remote_root", "remote_grant_revoked", "remote_lease_expired",
+    "renew", "cancel", "lost", "changed_mode", "changed_kind",
+    "removed", "replaced", "re_registered", "changed_idempotency",
+    "catalog_current", "catalog_unbound", "catalog_disabled", "catalog_reenabled",
+])
+async def test_owned_long_running_tool(graph, mode, monkeypatch, remote_read_tool):
+    await _exercise_owned_read(graph, mode, monkeypatch, remote_read_tool, long_running=True)
+
+
+async def _exercise_owned_read(graph, mode, monkeypatch, remote_read_tool, *, long_running):
     from sqlalchemy import update
     from se.src.infrastructure.storage.models.sql.agent.session import AgentSessionRecord
     from se.src.infrastructure.storage.repositories.capability_invocations import SqlCapabilityInvocationStore
@@ -150,8 +168,15 @@ async def test_owned_task_read_dispatch_proves_runner_and_saved_charge(graph, mo
     from se.src.runtimes.agent.contracts.inference import InferenceMessage, InferenceToolCall, InferenceToolDefinition
     from se.src.runtimes.agent.supervisor import AgentExecutionSupervisor
     from se.src.runtimes.agent.tool_execution.coordinator import AgentToolExecutionCoordinator
-    from se.src.runtimes.capability.contracts.definition import CapabilityDefinition, CapabilityEffect
+    from se.src.runtimes.capability.contracts.definition import (
+        CapabilityDefinition, CapabilityEffect, CapabilityExecutionMode, CapabilityIdempotency, CapabilityKind,
+    )
     from se.src.runtimes.capability.drivers.python_driver import PythonCapabilityDriver
+    from se.src.runtimes.capability.catalog import CapabilityCatalog
+    from se.src.runtimes.capability.contracts.implementation import (
+        CapabilityExecutionLocation, CapabilityImplementation, CapabilityImplementationState,
+    )
+    from se.src.runtimes.capability.policy import CapabilityRoutingPolicy
     from se.src.runtimes.capability.invocation import CapabilityInvocationLifecycle
     from se.src.runtimes.capability.runtime import CapabilityRuntime
     from se.tests.architecture.test_r2_1_stabilization_v2 import _AllowPolicy, _ContextBuilder, _CountingInference
@@ -161,7 +186,9 @@ async def test_owned_task_read_dispatch_proves_runner_and_saved_charge(graph, mo
 
     remote = mode in {"remote_root", "remote_grant_revoked", "remote_lease_expired"}
     from_root = remote or mode in {"current_root", "grant_revoked"}
-    authorized = mode in {"current", "current_root", "remote_root"}
+    authorized = mode in {"current", "current_root", "remote_root", "renew", "catalog_current"}
+    execution_mode = CapabilityExecutionMode.LONG_RUNNING if long_running else CapabilityExecutionMode.ONE_SHOT
+    entered, renewed, stopped = asyncio.Event(), asyncio.Event(), asyncio.Event()
     if from_root:
         service, store, context = await root_context(graph)
         activation = None
@@ -186,18 +213,45 @@ async def test_owned_task_read_dispatch_proves_runner_and_saved_charge(graph, mo
     if remote:
         approval_check = {"remote_grant_revoked": revoke_grant, "remote_lease_expired": expire_lease}.get(mode)
         capability, tool_name, context.connection_id = await remote_read_tool(
-            context.identity.user_id, calls, approvals, approval_check, wire,
+            context.identity.user_id, calls, approvals, approval_check, wire, execution_mode,
         )
         arguments = {"value": "fixture"}
     else:
         capability = CapabilityRuntime(invocation_lifecycle=CapabilityInvocationLifecycle(wire))
         tool_name = "synthetic.read"
         arguments = {"resource": "fixture"}
-        capability.register_capability(PythonCapabilityDriver(
+
+        async def read(*, resource):
+            assert len(assessed) == 1
+            calls.append(resource)
+            entered.set()
+            try:
+                if mode == "renew":
+                    await asyncio.wait_for(renewed.wait(), 10)
+                if mode in {"cancel", "lost"}:
+                    await asyncio.Event().wait()
+                return "synthetic result"
+            finally:
+                stopped.set()
+
+        driver = PythonCapabilityDriver(
             CapabilityDefinition(id=tool_name, name="Read fixture", description="Fixture",
-                                 effects={CapabilityEffect.READ}),
-            lambda *, resource: calls.append(resource) or "synthetic result",
-        ))
+                                 effects={CapabilityEffect.READ}, execution_mode=execution_mode),
+            read,
+        )
+        if mode.startswith("catalog_"):
+            catalog = capability.catalog = CapabilityCatalog()
+            capability.routing_policy = CapabilityRoutingPolicy()
+            catalog.register_definition(driver.definition)
+            implementation_id = "server:synthetic.read"
+            catalog.register_implementation(CapabilityImplementation.from_definition(
+                driver.definition, implementation_id=implementation_id,
+                location=CapabilityExecutionLocation.SERVER, driver_kind="PYTHON",
+            ))
+            catalog.transition_implementation(implementation_id, CapabilityImplementationState.ENABLED)
+            capability.driver_registry.bind(implementation_id, driver)
+        else:
+            capability.register_capability(driver)
 
     class Policies(_AllowPolicy):
         def check_tool_call(self, context, request):
@@ -237,6 +291,24 @@ async def test_owned_task_read_dispatch_proves_runner_and_saved_charge(graph, mo
                 await expire_lease()
             if mode == "grant_revoked":
                 await revoke_grant()
+            if mode == "changed_mode":
+                capability.registry.get_driver(tool_name).definition.execution_mode = CapabilityExecutionMode.ONE_SHOT
+            if mode == "changed_kind":
+                capability.registry.get_driver(tool_name).definition.kind = CapabilityKind.AGENT
+            if mode == "changed_idempotency":
+                capability.registry.get_driver(tool_name).definition.idempotency = CapabilityIdempotency.IDEMPOTENT
+            if mode in {"removed", "replaced", "re_registered"}:
+                old = capability.registry.unregister(tool_name)
+                if mode == "replaced":
+                    capability.register_capability(PythonCapabilityDriver(old.definition, read))
+                if mode == "re_registered":
+                    capability.register_capability(old.driver)
+            if mode == "catalog_unbound":
+                capability.driver_registry.unbind(implementation_id)
+            if mode in {"catalog_disabled", "catalog_reenabled"}:
+                catalog.transition_implementation(implementation_id, CapabilityImplementationState.DISABLED)
+                if mode == "catalog_reenabled":
+                    catalog.transition_implementation(implementation_id, CapabilityImplementationState.ENABLED)
 
     if mode == "missing_receipt":
         async def skip_fixture_reservation(*args, **kwargs):
@@ -250,7 +322,18 @@ async def test_owned_task_read_dispatch_proves_runner_and_saved_charge(graph, mo
     agent._execution_policy = policy
     agent._context_builder = ContextBuilder()
     agent._tool_execution = AgentToolExecutionCoordinator(CapabilityToolExecutionAdapter(capability, policy, policy))
-    agent._fresh_lease_interval_seconds = 60
+    agent._fresh_lease_interval_seconds = 0.1 if mode in {"renew", "cancel", "lost"} else 60
+    if mode == "renew":
+        original = store.renew_fresh_execution_lease
+
+        async def renew(*args, **kwargs):
+            during_driver = entered.is_set() and not stopped.is_set()
+            result = await original(*args, **kwargs)
+            if during_driver:
+                renewed.set()
+            return result
+
+        monkeypatch.setattr(store, "renew_fresh_execution_lease", renew)
     supervisor = AgentExecutionSupervisor()
 
     async def execute_task():
@@ -259,10 +342,41 @@ async def test_owned_task_read_dispatch_proves_runner_and_saved_charge(graph, mo
         return await run(supervisor, agent, context, activation)
 
     try:
+        if mode in {"cancel", "lost"}:
+            worker = asyncio.create_task(execute_task())
+            started = asyncio.create_task(entered.wait())
+            try:
+                await asyncio.wait({worker, started}, timeout=15, return_when=asyncio.FIRST_COMPLETED)
+                if worker.done():
+                    await worker
+                assert entered.is_set()
+                if mode == "cancel":
+                    await supervisor.cancel_execution(context.execution_id)
+                    with pytest.raises(asyncio.CancelledError):
+                        await worker
+                else:
+                    await expire_lease()
+                    with pytest.raises(LeaseAuthorityConflictError):
+                        await asyncio.wait_for(worker, 15)
+                assert stopped.is_set() and calls == ["fixture"] and inference.calls == 1
+                assert await store.load_tool_result(context.execution_id, "task-read") is None
+                assert (await wire.get(assessed[0])).state.value == "CANCELLED"
+                saved = await store.load_execution(context.execution_id)
+                assert saved.state == ("CANCELLED" if mode == "cancel" else "RUNNING")
+                after = await service.get_budget(context.task_id)
+                assert after.active_executions == before.active_executions - int(mode == "cancel")
+                assert after.used_tool_calls == before.used_tool_calls + 1
+            finally:
+                started.cancel()
+                worker.cancel()
+                await asyncio.gather(started, worker, return_exceptions=True)
+            return
         if authorized:
             result = await execute_task()
             assert result.state is AgentLoopState.COMPLETED
             assert calls == ["fixture"] and inference.calls == 2
+            if mode == "renew":
+                assert renewed.is_set() and stopped.is_set()
             projection = await store.load_tool_result(context.execution_id, "task-read")
             assert projection.commit_state == "COMMITTED" and projection.output == "synthetic result"
         else:
@@ -273,6 +387,7 @@ async def test_owned_task_read_dispatch_proves_runner_and_saved_charge(graph, mo
         assert len(assessed) == 1
         assert approvals == ([True] if remote else [])
         invocation = await wire.get(assessed[0])
+        assert invocation.execution_mode is execution_mode
         assert invocation.state.value == ("COMPLETED" if authorized else "FAILED")
         if not authorized:
             assert invocation.error["code"] == "CAPABILITY_DISPATCH_AUTHORITY_LOST"
