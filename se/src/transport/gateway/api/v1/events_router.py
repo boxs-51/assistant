@@ -1,4 +1,5 @@
 import asyncio
+from collections import OrderedDict
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -127,9 +128,48 @@ async def _publish_waiting_tickets(
         )
 
 
+async def _watch_delegated_waits(identity, container, *, connection_id, client_id, wake):
+    """Subscribe before the first scan so a concurrent root commit cannot be lost."""
+    registry = container.connection_runtime.registry
+    original = registry.get(connection_id)
+    bound_socket = registry.get_socket(connection_id)
+    generation = original.connected_at, original.session_id
+    subscribe = getattr(getattr(container, "agent_durable_store", None), "subscribe_delegated_waits", None)
+    pending_tasks = {}
+
+    def root_committed(task_id):
+        pending_tasks[task_id] = None
+        wake.set()
+
+    unsubscribe = subscribe(identity.user_id, client_id, original.session_id, root_committed) if callable(subscribe) else None
+    try:
+        while True:
+            wake.clear()
+            # Each commit revisits that Task from the beginning. The ACK
+            # cursor may already be past it when an ancestor releases its lease.
+            targets = tuple(pending_tasks) or (None,)
+            pending_tasks.clear()
+            for task_id in targets:
+                current = registry.get(connection_id)
+                if ((current.connected_at, current.session_id) != generation or bound_socket is None
+                        or registry.get_socket(connection_id) is not bound_socket or not current.is_usable
+                        or current.user_id != identity.user_id or current.metadata.get("client_id") != client_id):
+                    return
+                await _reconcile_client_ready_r6_orphans(
+                    identity, container, connection_id=connection_id, client_id=client_id,
+                    task_id=task_id,
+                )
+            if unsubscribe is None:
+                return
+            await wake.wait()
+    finally:
+        if unsubscribe is not None:
+            unsubscribe()
+
+
 async def _reconcile_client_ready_r6_orphans(
     identity: Identity, container: ApplicationContainer, *,
-    connection_id: str, client_id: str,
+    connection_id: str, client_id: str, task_id: str | None = None,
 ) -> None:
     """After durable capability ACK, probe only this Owner's originating Client.
 
@@ -146,19 +186,26 @@ async def _reconcile_client_ready_r6_orphans(
         or not identity.user_id or not client_id
     ):
         return
-    cursor = (None, None)
+    # A missing ledger entry can remain WAITING indefinitely. Rotate the
+    # bounded scan within this Gateway without retaining sockets or payloads.
+    cursors = OrderedDict() if task_id is not None else getattr(connection_runtime.registry, "_r6_scan_cursors", None)
+    if cursors is None:
+        cursors = connection_runtime.registry._r6_scan_cursors = OrderedDict()
     bound_socket = connection_runtime.registry.get_socket(connection_id)
     if bound_socket is None:
         return
     bound_generation = None
-    # At most 16 probes per registration (two bounded pages, five seconds
-    # each). Later reconnections can recover any remaining eligible rows.
-    for _ in range(2):
+    # At most 16 probes per registration. A root commit walks only its
+    # finite checkpoint set in ascending order, visiting each slot once.
+    page = 0
+    while task_id is not None or page < 2:
         try:
             snapshot = connection_runtime.registry.get(connection_id)
             generation = (snapshot.connected_at, snapshot.session_id)
             if bound_generation is None:
                 bound_generation = generation
+                scope = identity.user_id, client_id, snapshot.session_id
+                cursor = cursors.get(scope, (None, None))
             if (
                 not snapshot.is_usable or snapshot.user_id != identity.user_id
                 or snapshot.metadata.get("client_id") != client_id
@@ -168,7 +215,8 @@ async def _reconcile_client_ready_r6_orphans(
                 return
             rows = await store.list_client_ready_marked_r6_orphan_observations(
                 owner_user_id=identity.user_id, client_id=client_id, limit=8,
-                after_execution_id=cursor[0], after_invocation_id=cursor[1],
+                after_execution_id=cursor[0], after_invocation_id=cursor[1], child_session_id=snapshot.session_id,
+                **({"task_id": task_id} if task_id is not None else {}),
             )
         except asyncio.CancelledError:
             raise
@@ -177,7 +225,7 @@ async def _reconcile_client_ready_r6_orphans(
                            failure_type=type(exc).__name__)
             return
         for item in rows:
-            if not item.get("receipt_marked"):
+            if not item.get("receipt_marked") and not item.get("waiting_child"):
                 continue
             try:
                 current = connection_runtime.registry.get(connection_id)
@@ -189,6 +237,16 @@ async def _reconcile_client_ready_r6_orphans(
                     or connection_runtime.registry.get_socket(connection_id) is not bound_socket
                 ):
                     return
+                if item.get("waiting_child"):
+                    await store.reconcile_waiting_child_terminal(
+                        execution_id=item["execution_id"], invocation_id=item["invocation_id"],
+                        expected_invocation_revision=item["expected_invocation_revision"],
+                        expected_attempt_id=item["expected_attempt_id"],
+                        owner_user_id=identity.user_id, client_id=client_id, session_id=current.session_id,
+                        capability_runtime=capability, target_connection_id=connection_id,
+                        bound_socket=bound_socket, connected_at=current.connected_at, timeout=5.0,
+                    )
+                    continue
                 await store.reconcile_marked_orphan_terminal(
                     execution_id=item["execution_id"],
                     invocation_id=item["invocation_id"],
@@ -206,9 +264,34 @@ async def _reconcile_client_ready_r6_orphans(
                 # exception/SQL payload logging on cp1252 Windows consoles.
                 logger.warning("B5 orphan reconciliation deferred",
                                failure_type=type(exc).__name__)
-        if len(rows) < 8:
+        try:
+            current = connection_runtime.registry.get(connection_id)
+        except LookupError:
             return
-        cursor = (rows[-1]["execution_id"], rows[-1]["invocation_id"])
+        if (not current.is_usable or current.user_id != identity.user_id
+                or current.metadata.get("client_id") != client_id
+                or (current.connected_at, current.session_id) != bound_generation
+                or connection_runtime.registry.get_socket(connection_id) is not bound_socket
+                or cursors.get(scope, (None, None)) != cursor):
+            return
+        if len(rows) < 8:
+            cursors.pop(scope, None)
+            if task_id is None and page == 0 and not rows and cursor[0] is not None:
+                # The prior scan ended exactly at a page boundary. Reuse
+                # this wakeup for newly eligible earlier rows.
+                cursor = (None, None)
+                page += 1
+                continue
+            return
+        last = rows[-1]["execution_id"], rows[-1]["invocation_id"]
+        if cursor[0] is not None and last <= cursor:
+            return
+        cursor = last
+        page += 1
+        cursors[scope] = cursor
+        cursors.move_to_end(scope)
+        if len(cursors) > 256:
+            cursors.popitem(last=False)
 
 
 def _resume_exception_code(exc: BaseException, fallback: str) -> str:
@@ -1195,6 +1278,7 @@ async def websocket_endpoint(
     logger.info("WebSocket client connected", client_host=websocket.client.host, user_id=identity.user_id)
     resume_tasks: set[asyncio.Task] = set()
     orphan_reconcile_task: asyncio.Task | None = None
+    orphan_wake = asyncio.Event()
 
     async def run_resume_request(
         connection_id: str,
@@ -1322,8 +1406,8 @@ async def websocket_endpoint(
                         # replay. The receiver must remain free for R6 RPC replies.
                         if orphan_reconcile_task is None or orphan_reconcile_task.done():
                             orphan_reconcile_task = asyncio.create_task(
-                                _reconcile_client_ready_r6_orphans(
-                                    identity, container,
+                                _watch_delegated_waits(
+                                    identity, container, wake=orphan_wake,
                                     connection_id=active_connection_id,
                                     client_id=request.client_id,
                                 ),
@@ -1331,6 +1415,8 @@ async def websocket_endpoint(
                             )
                             resume_tasks.add(orphan_reconcile_task)
                             orphan_reconcile_task.add_done_callback(resume_done)
+                        else:
+                            orphan_wake.set()
                     elif envelope.type == "execution.resume":
                         # Do not await inline. Resume planning may send
                         # capability.reconcile over this same socket and must

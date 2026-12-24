@@ -218,6 +218,16 @@ class RemoteInvocationReconciliationService:
                 capability_id=invocation.capability_id,
                 invocation_id=invocation.invocation_id,
             )
+        target, changes = self.terminal_changes(invocation, result)
+        await self._lifecycle.transition(
+            invocation,
+            target,
+            remote_outcome_state=RemoteOutcomeState.TERMINAL_COMMITTED,
+            **changes,
+        )
+
+    @staticmethod
+    def terminal_changes(invocation: CapabilityInvocation, result: RemoteReconciliationResult):
         if result.terminal_type is None or result.terminal_payload is None:
             raise CapabilityError(
                 code=REMOTE_INVOCATION_CONFLICT,
@@ -247,12 +257,7 @@ class RemoteInvocationReconciliationService:
                 }
             }
 
-        await self._lifecycle.transition(
-            invocation,
-            target,
-            remote_outcome_state=RemoteOutcomeState.TERMINAL_COMMITTED,
-            **changes,
-        )
+        return target, changes
 
     @staticmethod
     def _local_terminal(

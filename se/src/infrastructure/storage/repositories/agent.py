@@ -106,6 +106,8 @@ class AgentRepository(BaseRepository):
         self._staged_task_checkpoints = {}
         self._task_publication_proofs = {}
         self._expired_task_recovery_proofs = {}
+        self._orphan_grant_proofs = {}
+        self._child_terminal_proof = None
 
     async def _insert_immutable_do_nothing(
         self,
@@ -1536,6 +1538,19 @@ class AgentRepository(BaseRepository):
                 self._fresh_conflict("Activated recovery runner marker changed.")
         return lease
 
+    def _stage_orphan_grant(self, row, invocation_id, lease, witness):
+        """Retain the store's CR-02 proof only for this SQL transaction and slot."""
+        transaction = self.session.sync_session.get_transaction()
+        if (transaction is None or not transaction.is_active
+                or lease.grant_epoch is None or witness.epoch != lease.grant_epoch
+                or witness.organization_id != lease.grant_organization_id
+                or witness.agent_id != row.agent_id):
+            self._fresh_conflict("Orphan grant does not cover this execution.")
+        self._orphan_grant_proofs[row.id, invocation_id] = (
+            transaction, row.revision, row.session_id, row.agent_id, witness.user_id,
+            lease, row.context_state["_uar_recovery_source"]["recovery_fingerprint"],
+        )
+
     async def lock_marked_orphan_recovery_scope(
         self, execution_id, invocation_id, *, allow_committed_result=False,
     ):
@@ -1566,7 +1581,15 @@ class AgentRepository(BaseRepository):
         if checkpoint is None:
             self._fresh_conflict("R12-E orphan checkpoint missing.")
         lease = self.validated_marked_recovery_source(row, checkpoint)
-        if lease is None or lease.grant_epoch is not None:
+        if lease is None:
+            self._fresh_conflict("Orphan recovery lacks a marked lease.")
+        if lease.grant_epoch is not None and self._orphan_grant_proofs.get(
+            (execution_id, invocation_id)
+        ) != (
+            self.session.sync_session.get_transaction(), row.revision, row.session_id,
+            row.agent_id, task.created_by, lease,
+            checkpoint.metadata_json["r12_recovery_fingerprint"],
+        ):
             self._fresh_conflict("Orphan recovery lacks current grant epoch proof.")
         if budget.incarnation_generation != lease.task_budget_incarnation_generation:
             self._fresh_conflict("R12-E orphan TaskBudget incarnation changed.")
@@ -1952,11 +1975,12 @@ class AgentRepository(BaseRepository):
             self._owned_task_query(statement, owner_user_id).where(execution.id == execution_id))
         return result.scalar_one_or_none()
 
-    async def get_execution_for_update(self, execution_id: str):
+    async def get_execution_for_update(self, execution_id: str, *, refresh=False):
         result = await self.session.execute(
             select(AgentExecutionRecord)
             .where(AgentExecutionRecord.id == execution_id)
             .with_for_update()
+            .execution_options(populate_existing=refresh)
         )
         return result.scalar_one_or_none()
 
@@ -3052,10 +3076,162 @@ class AgentRepository(BaseRepository):
             for row, r6, active_attempt in result.all()
         ]
 
+    async def lock_waiting_child_chain(
+        self, execution_id, invocation_id, *, owner_user_id, session_id, client_id,
+        expected_invocation_revision, expected_attempt_id, expected_leases,
+    ):
+        """Prove a released remote leaf and each waiting parent under the Task lock."""
+        from .capability_invocations import CapabilityInvocationRepository, pending_invocation_snapshot
+        from ....runtimes.capability.fingerprint import capability_request_fingerprint
+
+        candidate = await self.get_execution(execution_id)
+        if not self._marked_task_lease(candidate):
+            self._fresh_conflict("Missing delegated Task.")
+        task = await self.lock_task_gc_serialization_fence(candidate.task_id)
+        session = await self.get_owned_session(session_id, owner_user_id, for_update=True)
+        if session is None or session.status != "ACTIVE":
+            self._fresh_conflict("Delegation requires an active Owner session.")
+        budget = await self.get_task_budget_for_update(candidate.task_id)
+        branch = await self.get_task_branch_for_update(candidate.branch_id)
+        if (not owner_user_id or not client_id or not session_id
+                or task is None or task.status != "RUNNING" or task.created_by != owner_user_id
+                or task.session_id != session_id or budget is None or budget.state != "OPEN"
+                or branch is None or branch.resolution_state != "OPEN" or branch.task_id != task.id):
+            self._fresh_conflict("Delegated Task is no longer open.")
+        repo = CapabilityInvocationRepository(self.session)
+        chain = []
+        current, pending_id, child_proof = execution_id, invocation_id, None
+        visited = set()
+        while current not in visited:
+            visited.add(current)
+            row = await self.lock_execution_mutation(current)
+            leaf = current == execution_id
+            if (row is None or row.state != "WAITING" or row.task_id != task.id
+                    or row.branch_id != branch.branch_id or row.session_id != session_id
+                    or row.wait_reason not in (("CONNECTION", "AGENT") if leaf else ("AGENT",))
+                    or row.current_checkpoint_id != f"{current}:checkpoint:{row.revision}"):
+                self._fresh_conflict("Delegated WAITING checkpoint changed.")
+            lease = await self.require_released_task_source(row)
+            if (expected_leases.get(current) != lease
+                    or self._renewable_branch_head(row, lease) != branch.current_execution_id
+                    or (leaf and lease.activation_kind != "CHILD")
+                    or (child_proof and (
+                        child_proof["parent_fence"] != lease.projection_fence(current)
+                        or child_proof["parent_revision"] + 1 != row.revision))):
+                self._fresh_conflict("Delegation chain changed.")
+            cp = await self.get_execution_checkpoint(row.current_checkpoint_id)
+            if (cp is None or cp.execution_id != current or cp.execution_revision != row.revision
+                    or cp.task_id != row.task_id or cp.session_id != session_id or cp.branch_id != row.branch_id
+                    or cp.wait_reason != row.wait_reason or cp.origin_client_id not in (None, client_id)):
+                self._fresh_conflict("Delegation checkpoint scope changed.")
+            slots = await self.list_checkpoint_pending_invocations(cp.checkpoint_id)
+            matches = [item for item in slots if item.invocation_id == pending_id]
+            inv = await repo.lock_invocation_gc_serialization_fence(pending_id)
+            if (len(matches) != 1 or inv is None or inv.state != "WAITING"
+                    or inv.owner_user_id != owner_user_id or inv.session_id != session_id
+                    or inv.execution_id != current or inv.kind != ("TOOL" if leaf else "AGENT")
+                    or inv.wait_reason != ("CONNECTION" if leaf else "DEPENDENCY")):
+                self._fresh_conflict("Delegated invocation changed.")
+            slot = matches[0]
+            snapshot = pending_invocation_snapshot(cp.checkpoint_id, slot.ordinal, inv)
+            call = await self.get_tool_call(current, inv.tool_call_id)
+            result = await self.get_tool_result(current, inv.tool_call_id)
+            if (any(getattr(slot, key) != value for key, value in snapshot.items())
+                    or call is None or call.invocation_id != pending_id or call.capability_id != inv.capability_id
+                    or call.arguments != inv.arguments or result is None or result.commit_state != "PROVISIONAL"
+                    or result.invocation_id != pending_id or result.iteration_id != call.iteration_id
+                    or result.capability_id != inv.capability_id
+                    or capability_request_fingerprint(capability_id=inv.capability_id,
+                        capability_version=inv.capability_version, arguments=inv.arguments,
+                        target=inv.target_json) != inv.request_fingerprint):
+                self._fresh_conflict("Delegated invocation snapshot changed.")
+            kind = TaskBudgetReservationKind.TOOL_CALL
+            charge = await self.get_task_budget_reservation(
+                task.id, kind.value, call.tool_call_id,
+                expected_incarnation_generation=lease.task_budget_incarnation_generation,
+            )
+            fingerprint = task_budget_reservation_fingerprint(kind, call.tool_call_id, {
+                "execution_id": current, "tool_call_id": call.tool_call_id,
+                "capability_id": call.capability_id, "arguments": call.arguments,
+            })
+            if charge is None or charge.payload_fingerprint != fingerprint:
+                self._fresh_conflict("Delegated Tool charge changed.")
+            if leaf:
+                attempt = (await self.session.execute(select(CapabilityInvocationAttemptRecord).where(
+                    CapabilityInvocationAttemptRecord.invocation_id == invocation_id,
+                    CapabilityInvocationAttemptRecord.attempt_number == inv.attempt,
+                ).with_for_update())).scalar_one_or_none()
+                if (inv.revision != expected_invocation_revision or inv.driver_kind != "REMOTE_CLIENT"
+                        or inv.origin_client_id != client_id or inv.remote_outcome_state != "OUTCOME_UNKNOWN"
+                        or not inv.connection_id or cp.origin_connection_id != inv.connection_id
+                        or attempt is None or attempt.attempt_id != expected_attempt_id or attempt.state != "FAILED"
+                        or attempt.connection_id != inv.connection_id or attempt.implementation_id != inv.implementation_id
+                        or (attempt.metadata_json or {}).get("r12_orphan_recovery_fingerprint")):
+                    self._fresh_conflict("Delegated remote attempt changed.")
+                remote = inv
+            chain.append((lease, cp.checkpoint_id, snapshot))
+            if lease.activation_kind != "CHILD":
+                if set(expected_leases) != visited:
+                    self._fresh_conflict("Delegated lease chain changed.")
+                return remote, chain
+            child_proof = row.context_state["_uar_child_admission"]
+            current, pending_id = row.parent_execution_id, child_proof["invocation_id"]
+        self._fresh_conflict("Delegation cycle.")
+
+    def _stage_child_terminal_proof(self, execution_id, invocation_id, terminal, leases):
+        """Only the originating-client probe followed by live grant locks may stage this fact."""
+        self._child_terminal_proof = (
+            self.session.sync_session.get_transaction(), execution_id, invocation_id, terminal, dict(leases),
+        )
+
+    async def cas_waiting_child_terminal(
+        self, execution_id, invocation_id, *, prior_chain, terminal, **scope,
+    ):
+        """Commit the R6 fact only. Agent projections still require a live runner."""
+        from .capability_invocations import SqlCapabilityInvocationStore
+        from ....runtimes.capability.invocation import transition_invocation
+        from ....runtimes.capability.reconciliation import RemoteInvocationReconciliationService
+        from ....runtimes.capability.contracts.invocation import RemoteOutcomeState
+        from ....runtimes.capability.contracts.reconciliation import (
+            RemoteReconciliationResult, RemoteReconciliationStatus,
+        )
+
+        proof, self._child_terminal_proof = self._child_terminal_proof, None
+        transaction = self.session.sync_session.get_transaction()
+        if (transaction is None or proof is None or proof[0] is not transaction
+                or proof[1:3] != (execution_id, invocation_id) or proof[3] is not terminal
+                or proof[4] != scope["expected_leases"]):
+            self._fresh_conflict("Delegated terminal requires a current transaction probe.")
+        invocation, confirmed = await self.lock_waiting_child_chain(execution_id, invocation_id, **scope)
+        if (prior_chain != confirmed or not isinstance(terminal, RemoteReconciliationResult)
+                or terminal.status is not RemoteReconciliationStatus.TERMINAL
+                or terminal.ledger_state != "TERMINAL"):
+            self._fresh_conflict("Delegation or terminal changed during reconciliation.")
+        current = SqlCapabilityInvocationStore._from_record(invocation)
+        RemoteInvocationReconciliationService._validate_response_identity(current, terminal)
+        if terminal.invocation_id != current.invocation_id:
+            self._fresh_conflict("Delegated response invocation changed.")
+        target, changes = RemoteInvocationReconciliationService.terminal_changes(current, terminal)
+        transition_invocation(current, target, remote_outcome_state=RemoteOutcomeState.TERMINAL_COMMITTED, **changes)
+        values = SqlCapabilityInvocationStore._values(current)
+        model = CapabilityInvocationRecord
+        updated = await self.session.execute(update(model).where(
+            model.invocation_id == current.invocation_id, model.revision == current.revision - 1,
+            model.state == "WAITING", model.wait_reason == "CONNECTION",
+            model.remote_outcome_state == "OUTCOME_UNKNOWN", model.attempt == current.attempt,
+            model.request_fingerprint == current.request_fingerprint,
+        ).values({key: values[key] for key in (
+            "state", "wait_reason", "remote_outcome_state", "output", "error", "revision",
+            "updated_at", "completed_at",
+        )}))
+        if updated.rowcount != 1:
+            self._fresh_conflict("Delegated terminal CAS lost.")
+
     async def list_client_ready_marked_r6_orphan_observations(
         self, *, owner_user_id: str, client_id: str,
         limit: int = 16, after_execution_id: str | None = None,
-        after_invocation_id: str | None = None,
+        after_invocation_id: str | None = None, child_session_id: str | None = None,
+        task_id: str | None = None,
     ) -> list[dict]:
         """Read-only bounded client-ready scan; projection authority remains SQL CAS."""
         if not owner_user_id or not client_id:
@@ -3068,6 +3244,15 @@ class AgentRepository(BaseRepository):
         invocation = CapabilityInvocationRecord
         attempt = CapabilityInvocationAttemptRecord
         pending = AgentCheckpointPendingInvocationRecord
+        eligible = execution.wait_reason == "RECOVERY"
+        if child_session_id:
+            eligible = or_(eligible, and_(
+                # A child can have both a pending Agent dependency and an
+                # independent Desktop Tool in its current checkpoint.
+                execution.wait_reason.in_(("CONNECTION", "AGENT")),
+                execution.session_id == child_session_id,
+                execution.context_state["_uar_fresh_lease"]["activation_kind"].as_string() == "CHILD",
+            ))
         query = (
             select(execution, invocation, attempt)
             .join(invocation, invocation.execution_id == execution.id)
@@ -3085,7 +3270,7 @@ class AgentRepository(BaseRepository):
             )
             .where(
                 execution.state == "WAITING",
-                execution.wait_reason == "RECOVERY",
+                eligible,
                 execution.owner_instance_id.is_(None),
                 execution.lease_expires_at.is_(None),
                 invocation.owner_user_id == owner_user_id,
@@ -3096,6 +3281,9 @@ class AgentRepository(BaseRepository):
                 attempt.state == "FAILED",
             )
         )
+        if task_id is not None:
+            # A delegated root commit cannot schedule unrelated R12 recovery.
+            query = query.where(execution.task_id == task_id, execution.wait_reason != "RECOVERY")
         if after_execution_id is not None:
             query = query.where(or_(
                 execution.id > after_execution_id,
@@ -3110,6 +3298,7 @@ class AgentRepository(BaseRepository):
             "invocation_id": r6.invocation_id,
             "expected_invocation_revision": r6.revision,
             "expected_attempt_id": active.attempt_id,
+            **({"waiting_child": True} if row.wait_reason in ("CONNECTION", "AGENT") else {}),
             "receipt_marked": bool(
                 isinstance(row.context_state, dict)
                 and row.context_state.get("_uar_recovery_source")

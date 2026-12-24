@@ -347,9 +347,83 @@ _TASK_TERMINAL_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
 class DurableAgentStore:
     """Adapter that persists multi-agent records through the existing UoW."""
 
-    def __init__(self, uow_factory, *, allow_sqlite_fixture_runner=False):
+    def __init__(self, uow_factory, *, allow_sqlite_fixture_runner=False, recovery_catalog=None):
         self.uow_factory = uow_factory
         self._allow_sqlite_fixture_runner = allow_sqlite_fixture_runner is True
+        self.recovery_catalog = recovery_catalog
+        self._delegated_waiters = {}
+
+    def subscribe_delegated_waits(self, owner, client, session, wake):
+        """Local scheduling hint only. Gateway must reprove the socket and SQL chain."""
+        scope = owner, client, session
+        waiters = self._delegated_waiters.setdefault(scope, set())
+        waiters.add(wake)
+
+        def unsubscribe():
+            waiters.discard(wake)
+            if not waiters and self._delegated_waiters.get(scope) is waiters:
+                self._delegated_waiters.pop(scope)
+
+        return unsubscribe
+
+    def notify_delegated_wait(self, owner, client, session, task_id):
+        for wake in self._delegated_waiters.get((owner, client, session), ()):
+            wake(task_id)
+
+    async def _lock_recovery_grant(self, uow, row, lease, *, principal=None, context=None):
+        """Hold the original CR-02 witness through the recovery transaction."""
+        if lease is None or lease.grant_epoch is None:
+            return
+        from ...application.personal_agents import (
+            canonical_agent_values, validate_owner_agent_configuration,
+        )
+        from ...application.policy.chat_grant_epoch import ChatGrantEpochAuthority
+
+        catalog = self.recovery_catalog
+        try:
+            if catalog is None or not lease.grant_organization_id:
+                raise PermissionError
+            definition = catalog.get_definition(row.agent_id)
+            metadata = definition.metadata or {}
+            owner = metadata.get("caller_owner_user_id")
+            if (not owner or (principal is not None and owner != principal)
+                    or not metadata.get("required_permissions")
+                    or metadata.get("kind") != "AGENT"):
+                raise PermissionError
+            witness = await ChatGrantEpochAuthority(catalog=catalog).lock_current(
+                uow=uow, user_id=owner, organization_id=lease.grant_organization_id,
+                agent_id=row.agent_id,
+            )
+            if (witness.epoch != lease.grant_epoch or witness.user_id != owner
+                    or witness.agent_id != row.agent_id
+                    or witness.organization_id != lease.grant_organization_id):
+                raise PermissionError
+            task = await uow.agents.get_owned_task_for_update(row.task_id, owner)
+            if (task is None or task.session_id != row.session_id
+                    or task.status in _TASK_TERMINAL_STATES):
+                raise PermissionError
+            physical = await uow.agents.lock_admitted_personal_agent(owner, row.agent_id)
+            if physical is None:
+                raise PermissionError
+            canonical = validate_owner_agent_configuration(physical, owner)
+            if metadata.get("agent") != canonical["definition_json"]:
+                raise PermissionError
+            await uow.agents.require_personal_session_member(owner, row.session_id, row.agent_id)
+            if context is not None and (
+                context.identity.auth_type != "jwt" or context.identity.user_id != owner
+                or context.identity.organization_id != witness.organization_id
+                or context.agent_id != row.agent_id or context.execution_id != row.id
+                or context.task_id != row.task_id or context.session_id != row.session_id
+                or context.agent is None
+                or canonical_agent_values(context.agent, owner)["canonical_digest"]
+                != canonical["canonical_digest"]
+            ):
+                raise PermissionError
+            return witness
+        except (PermissionError, ValueError, KeyError, RuntimeError, TypeError, AttributeError) as exc:
+            raise LeaseAuthorityConflictError(
+                "RECOVERY_GRANT_REPROOF_REQUIRED", "Recovery grant unavailable.",
+            ) from exc
 
     async def create_session(self, session_id: str, owner_user_id: str, agent_ids: List[str], *, personal_agent_digests=None):
         async with self.uow_factory() as uow:
@@ -2945,27 +3019,91 @@ class DurableAgentStore:
     async def list_client_ready_marked_r6_orphan_observations(
         self, *, owner_user_id: str, client_id: str, limit: int = 16,
         after_execution_id: str | None = None,
-        after_invocation_id: str | None = None,
+        after_invocation_id: str | None = None, child_session_id: str | None = None,
+        task_id: str | None = None,
     ) -> list[dict]:
-        """Read one bounded set of read-only R12-E orphan reconciliation hints."""
+        """Read one bounded set of read-only R12-E orphan or delegated Tool reconciliation hints."""
         async with self.uow_factory() as uow:
             items = await uow.agents.list_client_ready_marked_r6_orphan_observations(
                 owner_user_id=owner_user_id, client_id=client_id, limit=limit,
                 after_execution_id=after_execution_id,
-                after_invocation_id=after_invocation_id,
+                after_invocation_id=after_invocation_id, child_session_id=child_session_id, task_id=task_id,
             )
             await uow.commit()
             return items
+    async def _lock_waiting_child_grants(self, uow, execution_id, owner_user_id):
+        # Acquire the same live grant witnesses as recovery, before locking
+        # execution rows. The repository rechecks the exact set under lock.
+        leases = {}
+        current = execution_id
+        while current not in leases:
+            row = await uow.agents.get_execution(current)
+            if row is None:
+                raise ExecutionConflictError("Delegated execution missing.")
+            lease = uow.agents._require_task_lease_identity(row)
+            await self._lock_recovery_grant(uow, row, lease, principal=owner_user_id)
+            leases[current] = lease
+            if lease.activation_kind != "CHILD":
+                return leases
+            current = row.parent_execution_id
+        raise ExecutionConflictError("Delegation cycle.")
+
+    async def reconcile_waiting_child_terminal(
+        self, *, execution_id, invocation_id, expected_invocation_revision,
+        expected_attempt_id, owner_user_id, client_id, session_id,
+        capability_runtime, target_connection_id, bound_socket, connected_at, timeout,
+    ):
+        """Query the originating Desktop outside SQL, then reprove the whole waiting chain."""
+        from ..capability.runtime import CapabilityRuntime
+        from ..capability.contracts.reconciliation import RemoteReconciliationStatus
+
+        if not isinstance(capability_runtime, CapabilityRuntime):
+            raise ExecutionConflictError("Canonical CapabilityRuntime is required.")
+        registry = capability_runtime.connection_registry
+
+        def require_connection():
+            current = registry.get(target_connection_id)
+            if (not current.is_usable or current.user_id != owner_user_id or current.session_id != session_id
+                    or current.metadata.get("client_id") != client_id or current.connected_at != connected_at
+                    or bound_socket is None or registry.get_socket(target_connection_id) is not bound_socket):
+                raise ExecutionConflictError("Delegated reconciliation connection changed.")
+
+        scope = dict(owner_user_id=owner_user_id, session_id=session_id, client_id=client_id,
+                     expected_invocation_revision=expected_invocation_revision, expected_attempt_id=expected_attempt_id)
+        async with self.uow_factory() as uow:
+            leases = await self._lock_waiting_child_grants(uow, execution_id, owner_user_id)
+            before, chain = await uow.agents.lock_waiting_child_chain(
+                execution_id, invocation_id, expected_leases=leases, **scope,
+            )
+            if before.connection_id == target_connection_id:
+                raise ExecutionConflictError("Reconciliation requires a new connection.")
+            await uow.commit()
+        require_connection()
+        terminal = await capability_runtime.probe_remote_invocation(invocation_id, target_connection_id, timeout=timeout)
+        if terminal.status is not RemoteReconciliationStatus.TERMINAL or terminal.ledger_state != "TERMINAL":
+            return False
+        async with self.uow_factory() as uow:
+            leases = await self._lock_waiting_child_grants(uow, execution_id, owner_user_id)
+            require_connection()
+            uow.agents._stage_child_terminal_proof(execution_id, invocation_id, terminal, leases)
+            await uow.agents.cas_waiting_child_terminal(
+                execution_id, invocation_id, expected_leases=leases, prior_chain=chain, terminal=terminal, **scope,
+            )
+            require_connection()
+            await uow.commit()
+            return True
+
 
     async def list_waiting_recovery_r6_orphan_observations(
         self, *, limit: int = 16, after_execution_id: str | None = None,
-        after_invocation_id: str | None = None,
+        after_invocation_id: str | None = None, child_session_id: str | None = None,
+        task_id: str | None = None,
     ) -> list[dict]:
         """Read-only startup observations; no R6 ownership is granted."""
         async with self.uow_factory() as uow:
             rows = await uow.agents.list_waiting_recovery_r6_orphan_observations(
                 limit=limit, after_execution_id=after_execution_id,
-                after_invocation_id=after_invocation_id,
+                after_invocation_id=after_invocation_id, child_session_id=child_session_id, task_id=task_id,
             )
             await uow.commit()
             return rows

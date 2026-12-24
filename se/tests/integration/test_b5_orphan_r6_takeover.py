@@ -33,6 +33,18 @@ async def orphaned_r12e_task(graph, *, takeover=True):
         graph, terminal=False,
     )
     sessions, _, _ = graph
+    await record_interrupted_attempt(sessions)
+    if not takeover:
+        return service, store, context, before.revision
+    revision = await service.recover_task_scoped_execution(
+        context.task_id, **takeover_args(context, before, expiry),
+    )
+    checkpoint = await store.load_current_checkpoint(context.execution_id)
+    assert checkpoint.metadata["r12_recovery_receipt"]["marked_source_lease"]
+    return service, store, context, revision
+
+
+async def record_interrupted_attempt(sessions):
     async with sessions.begin() as session:
         row = (await session.execute(
             select(CapabilityInvocationRecord).where(
@@ -59,14 +71,6 @@ async def orphaned_r12e_task(graph, *, takeover=True):
             driver_kind="REMOTE_CLIENT", connection_id="conn-r7f-k2",
             state="RUNNING", metadata_json={},
         ))
-    if not takeover:
-        return service, store, context, before.revision
-    revision = await service.recover_task_scoped_execution(
-        context.task_id, **takeover_args(context, before, expiry),
-    )
-    checkpoint = await store.load_current_checkpoint(context.execution_id)
-    assert checkpoint.metadata["r12_recovery_receipt"]["marked_source_lease"]
-    return service, store, context, revision
 
 
 @pytest.mark.asyncio

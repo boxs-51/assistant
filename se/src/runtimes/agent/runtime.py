@@ -426,7 +426,19 @@ class AgentRuntime:
                 operation = self._durable_store.compare_and_set_execution(
                     context.execution_id, revision, values, fresh_lease=fresh_lease)
             # Drain the original SQL winner on cancellation, including R7 WAITING.
-            write = asyncio.create_task(operation, name=f"agent-lease-terminal:{context.execution_id}")
+            async def commit_and_notify():
+                await operation
+                if (lease is not None and checkpoint_values is not None
+                        and values.get("wait_reason") == AgentExecutionWaitReason.AGENT.value
+                        and lease.activation_kind != "CHILD"):
+                    # The Desktop may have reconnected before the root released its
+                    # lease. Signal only after commit, even when the caller cancels.
+                    notify = getattr(self._durable_store, "notify_delegated_wait", None)
+                    if callable(notify):
+                        notify(context.identity.user_id, checkpoint_values.get("origin_client_id"),
+                               context.session_id, context.task_id)
+
+            write = asyncio.create_task(commit_and_notify(), name=f"agent-lease-terminal:{context.execution_id}")
             try:
                 await asyncio.shield(write)
             except asyncio.CancelledError:
