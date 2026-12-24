@@ -1300,6 +1300,7 @@ async def bootstrap_runtime_kernel(
             agent_registry=container.agent_registry,
             capability_catalog=capability_catalog,
             authorization=container.authorization_service,
+            skill_loader=lambda skill_id: container.support_loader.load_skill(skill_id),
         ),
         selector=DeterministicCapabilitySelector(),
     )

@@ -6388,6 +6388,12 @@ class DurableAgentStore:
                         "STALE_RECOVERY_ACTIVATION",
                         "Committed recovery activation no longer owns the exact lease.",
                     )
+                if "_server_memory_binding" in (execution.request or {}):
+                    await uow.commit()
+                    return ResumeClaimRejected(
+                        "RECOVERY_MEMORY_SELECTION_UNSUPPORTED",
+                        "Selected Memory recovery has not been admitted.",
+                    )
                 result = RecoveryActivationResult(
                     claim_id=claim.claim_id,
                     resume_request_id=claim.resume_request_id,
@@ -6466,6 +6472,15 @@ class DurableAgentStore:
                     claim,
                     code="RECOVERY_ACTIVATION_CONFLICT",
                     now_utc=now_utc,
+                )
+                await uow.commit()
+                return error
+
+            # The durable request can differ from the snapshot used by the planner.
+            # Reject before reacquiring capacity or advancing the execution.
+            if "_server_memory_binding" in (execution.request or {}):
+                error = await self._reject_created_claim_in_uow(
+                    uow, claim, code="RECOVERY_MEMORY_SELECTION_UNSUPPORTED", now_utc=now_utc,
                 )
                 await uow.commit()
                 return error

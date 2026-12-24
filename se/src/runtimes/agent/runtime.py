@@ -2452,6 +2452,7 @@ class AgentRuntime:
                 budget_identity=context.identity,
                 cancellation_event=context.cancellation_event,
                 recovery_pre_attempt_guard=recovery_pre_attempt_guard,
+                context_pre_attempt_guard=getattr(snapshot, "context_pre_attempt_guard", None),
                 metadata={
                     **dict(snapshot.metadata),
                     "quota_source_surface": "AGENT",
@@ -3236,6 +3237,18 @@ class AgentRuntime:
                     else:
                         inference_messages.insert(0, InferenceMessage(role="system", content=instruction))
                     inference_tools = []
+                # Legacy context builders predate the optional per-attempt Skill check.
+                context_guard = getattr(snapshot, "context_pre_attempt_guard", None)
+                attempt_guard = provider_guard if provider_guard is not None else context_guard
+                if provider_guard is not None and context_guard is not None:
+                    async def require_context_authority(
+                        lease_guard=provider_guard,
+                        skill_guard=context_guard,
+                    ) -> None:
+                        await lease_guard()
+                        await skill_guard()
+
+                    attempt_guard = require_context_authority
                 timeout_operation = "inference"
                 response = await self._inference.complete(
                     InferenceRequest(
@@ -3258,7 +3271,7 @@ class AgentRuntime:
                         ),
                         budget_identity=context.identity,
                         cancellation_event=context.cancellation_event,
-                        context_pre_attempt_guard=provider_guard,
+                        context_pre_attempt_guard=attempt_guard,
                         recovery_pre_attempt_guard=memory_guard,
                         metadata={
                             **dict(snapshot.metadata),

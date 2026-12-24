@@ -108,6 +108,11 @@ class AgentRecoveryExecutionService:
         plan: RecoveryPlan,
         activation: RecoveryActivationResult,
     ) -> None:
+        if "_server_memory_binding" in context.input:
+            raise RecoveryExecutionError(
+                "RECOVERY_MEMORY_SELECTION_UNSUPPORTED",
+                "Selected Memory recovery has not been admitted.",
+            )
         if (
             context.execution_id != plan.execution_id
             or context.agent_id != plan.agent_id

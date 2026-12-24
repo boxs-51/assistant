@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from .contracts.context_assembly import AgentContextAssembly, AgentSystemPrompt
+from ...provider.exceptions import ProviderRecoveryAuthorityLostError
+from .contracts.context_assembly import AgentContextAssembly, AgentSkillView, AgentSystemPrompt
 from .contracts.inference import InferenceMessage, InferenceToolDefinition
 from .contracts.selection import (
     CapabilitySelectionCandidate,
@@ -217,13 +218,14 @@ class DefaultAgentContextAssembler:
                 version=system_prompt.version,
             )
 
+        available = ()
         if self._skill_resolver is not None and any(
             item.capability_id == "skill.load"
             for item in selected_capabilities
         ):
-            available = await self._skill_resolver.list_available(
+            available = tuple(await self._skill_resolver.list_available(
                 identity=context.identity,
-            )
+            ))
             if available:
                 summaries = "\n".join(
                     f"- {skill.skill_id}: {skill.description}"
@@ -241,6 +243,53 @@ class DefaultAgentContextAssembler:
                     source=f"{system_prompt.source}+skill_catalog",
                     version=system_prompt.version,
                 )
+
+        loaded_skill_messages = tuple(
+            message for message in conversation
+            if message.role == "tool" and message.name == "skill.load"
+            and (
+                message.metadata.get("success") is True
+                or message.metadata.get("is_error") is False
+                or (isinstance(message.content, Mapping) and "instruction" in message.content)
+            )
+        )
+
+        async def require_live_skill_context() -> None:
+            try:
+                if skills:
+                    current = {
+                        item.skill_id: item
+                        for item in await self._skill_resolver.resolve(
+                            agent_id=context.agent_id, identity=context.identity,
+                        )
+                    }
+                    if any(current.get(item.skill_id) != item for item in skills):
+                        raise ValueError("Assigned Skill context changed.")
+                if available or loaded_skill_messages:
+                    current = {
+                        item.skill_id: item
+                        for item in await self._skill_resolver.list_available(
+                            identity=context.identity,
+                        )
+                    }
+                    if any(current.get(item.skill_id) != item for item in available):
+                        raise ValueError("Available Skill context changed.")
+                    # Historical results confer no authorization. Recheck their
+                    # descriptors even when skill.load is no longer selected.
+                    for message in loaded_skill_messages:
+                        view = AgentSkillView.model_validate(message.content)
+                        descriptor = view.model_copy(update={"instruction": ""})
+                        if current.get(view.skill_id) != descriptor:
+                            raise ValueError("Loaded Skill context changed.")
+                        if await self._skill_resolver.resolve_loaded(
+                            skill_id=view.skill_id, identity=context.identity,
+                        ) != view:
+                            raise ValueError("Loaded Skill instruction changed.")
+            except Exception:
+                raise ProviderRecoveryAuthorityLostError(
+                    "Skill context changed before the model request.",
+                    reason_code="AGENT_SKILL_CONTEXT_CHANGED",
+                ) from None
 
         messages = (
             InferenceMessage(role="system", content=system_prompt.content),
@@ -263,6 +312,10 @@ class DefaultAgentContextAssembler:
             tools=tools,
             working_set=working_set,
             active_skill_set=active_skill_set,
+            context_pre_attempt_guard=(
+                require_live_skill_context
+                if skills or available or loaded_skill_messages else None
+            ),
         )
 
 

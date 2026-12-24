@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Dict, Protocol, Sequence
+from typing import Any, Awaitable, Callable, Dict, Protocol, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
@@ -44,6 +44,9 @@ class AgentContextSnapshot(BaseModel):
     tools: tuple[InferenceToolDefinition, ...] = ()
     token_estimate: int = 0
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    context_pre_attempt_guard: Callable[[], Awaitable[None]] | None = Field(
+        default=None, exclude=True, repr=False,
+    )
 
     @field_validator("metadata", mode="after")
     @classmethod

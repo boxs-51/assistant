@@ -86,10 +86,13 @@ class RegistryAgentCapabilityResolver:
 class RegistryAgentSkillResolver:
     """Resolve only the skills assigned to an agent when its context is built."""
 
-    def __init__(self, *, agent_registry, capability_catalog, authorization=None) -> None:
+    def __init__(
+        self, *, agent_registry, capability_catalog, authorization=None, skill_loader=None,
+    ) -> None:
         self._agents = agent_registry
         self._catalog = capability_catalog
         self._authorization = authorization or AuthorizationService()
+        self._skill_loader = skill_loader
 
     async def list_descriptors(self, *, identity) -> tuple[SkillDescriptor, ...]:
         """Expose authorized trusted V2 descriptors without reading Skill bodies."""
@@ -122,6 +125,33 @@ class RegistryAgentSkillResolver:
                 version=descriptor.version,
             )
             for descriptor in descriptors
+        )
+
+    async def resolve_loaded(self, *, skill_id: str, identity) -> AgentSkillView | None:
+        """Reprove a historical load against the authorized private Skill source."""
+        if self._skill_loader is None:
+            return None
+        descriptor = next(
+            (
+                item for item in await self.list_descriptors(identity=identity)
+                if item.skill_id == skill_id
+            ),
+            None,
+        )
+        if descriptor is None:
+            return None
+        loaded = self._skill_loader(skill_id)
+        if SkillDescriptor.from_definition(loaded) != descriptor:
+            return None
+        instruction = loaded.metadata.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip():
+            return None
+        return AgentSkillView(
+            skill_id=descriptor.skill_id,
+            name=descriptor.name,
+            description=descriptor.description,
+            version=descriptor.version,
+            instruction=instruction,
         )
 
     async def resolve(self, *, agent_id: str, identity) -> tuple[AgentSkillView, ...]:
