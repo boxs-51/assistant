@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
+import threading
+
 import pytest
 import requests
 from cl.src.core.auth_session import AuthSessionStore
@@ -26,6 +29,50 @@ def test_first_boot_requires_owner_without_guest_network_call(tmp_path):
     assert store.load() is None
     assert calls == []
     runtime.stop()
+
+
+def test_sidebar_start_waits_for_owner_login_before_connecting(tmp_path):
+    runtime, _, calls = setup_client(tmp_path)
+    runtime.start()
+    token_set = threading.Event()
+    finish_login = threading.Event()
+    sidebar_started = threading.Event()
+    connected = threading.Event()
+
+    def login(payload):
+        runtime.gateway.set_access_token("qa-access")
+        token_set.set()
+        assert finish_login.wait(5)
+        return {"access_token": "qa-access"}
+
+    def connect():
+        calls.append("ws")
+        connected.set()
+
+    def start_sidebar():
+        sidebar_started.set()
+        runtime.start()
+
+    runtime.gateway.login = login
+    runtime.gateway.current_session = lambda: {"user_id": "qa-owner"}
+    runtime.realtime.connect = connect
+    runtime._build_realtime = lambda *_: runtime.realtime
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            signing_in = workers.submit(runtime.login, {})
+            try:
+                assert token_set.wait(5)
+                sidebar = workers.submit(start_sidebar)
+                assert sidebar_started.wait(5)
+                assert not connected.wait(0.25)
+            finally:
+                finish_login.set()
+            assert signing_in.result(timeout=5)["user"]["user_id"] == "qa-owner"
+            sidebar.result(timeout=5)
+        assert runtime.ready
+        assert calls == ["ws"]
+    finally:
+        runtime.stop()
 
 def test_owner_login_after_auth_required_uses_existing_gateway_and_ws(tmp_path):
     runtime, store, calls = setup_client(tmp_path)
