@@ -1,13 +1,273 @@
 # CHECK_POINT_ACTION — assistant Project Work Ledger
+### 2026-12-24 — dependency graph 82-file worktree, S1/S2 commits, S3/S4 test blocker
+
+Current development branch: development/personal-20261210. Starting point for this audit: 09bd5fa9; after two isolated local commits HEAD is cc2ce668. The initial 82 dirty paths were classified into 15 behavior-root source files, 10 wiring/contract files, 34 regression/test files and 23 documentation/checkpoint files. Shared dependency roots are se/src/runtimes/agent/runtime.py, se/src/runtimes/agent/persistence.py, se/src/infrastructure/storage/repositories/agent.py and se/src/transport/gateway/api/v1/events_router.py; do not split their dependent hunks across commits without a reviewed staged-diff boundary.
+
+Local commits:
+- 65121386 — fix(client): fence terminal replay and lifecycle; 4 files, 23/23 focused tests PASS.
+- cc2ce668 — fix(policy): scope tool risk prompt to user turn; 3 files, 15/15 focused tests PASS.
+
+MP-05 combined focused run: 68 PASS, 30 setup ERROR. UAR child delegation focused run: 29 setup ERROR. The errors are pytest fixture/temp cleanup WinError 32 on SQLite files, not established behavioral RED. Both invocations left pytest Python processes alive after the terminal command returned; process inspection later confirmed those exact PIDs had exited naturally. No process was killed; no temp artifact, ACL, TEMP/TMP or source cleanup was performed. MP-05 and UAR/B5 remain unaccepted pending serial isolated reproof and handle-lifecycle resolution. PostgreSQL B5 parity and the broader composed regression remain NOT_RUN.
+
+The A5CDF9A1 and 094C3353 checkpoint receipts refer to separate historical candidate SHAs/worktrees and are not current-HEAD proof. Keep the AGENT Memory public gate CLOSED, B4 HOLD, RELEASE HOLD and ENFORCED OFF. No push, merge, deploy or live migration.
 
 Current track: Personal AI Server / PS-COMPLETE-V1 / AOS-2 UAR.
-Updated: 2026-12-10 (+07).
-Source custody: 300ce84f875976ffa8c1528858efe01e08159f06.
-Branch: feature/mod01-s2-server-default-red-first.
+Updated: 2026-12-24 (+07).
+Current parent: cc2ce668e4d1856039a1f45f89043973a0ec64f4 (S1/S2 committed; remaining mixed worktree preserved).
+Branch: development/personal-20261210.
+Historical source custody: 300ce84f875976ffa8c1528858efe01e08159f06 on feature/mod01-s2-server-default-red-first.
 Verified historical baseline: 1fda1e6f (189/189 full enumerated B3 regression PASS). Frozen regression source: 6d88ea44 (191/191 PASS). Prior source: 8a3f88b8 (post-commit result grant, 3 new + 6 baseline PASS). Frozen ba1c0f27: SQLite 194/194 PASS at checkpoint 24bc61da. Prior f0877d2c: SQLite 13/194 PASS. Prior 3da9674a: SQLite 23/194 PASS. Historical frozen source: 24128acf (lineage/ResumeClaim epoch and owned capacity recovery; SQLite 194/194 PASS, final receipt). Current frozen source: 0167ddc2 (grant organization continuity; PG 24/73 scoped PASS, full PG attempt timeout; transport 63/63, SQLite 191/194 PASS).
 Status: DEVELOPMENT / SINGLE DEVELOPER; PS-00 complete; PS-01 R03 PARTIAL; PS-02 R02 PARTIAL (offline provider and dispatcher scoped PASS); PS-03 R06 PARTIAL (Client selection and signed HTTP scoped PASS); PS-04 R04 partial (shared convergence); UAR-00 DOC VERIFIED; ADR-004 DOC VERIFIED; UAR-01 PARTIAL / 01A scoped PASS / 01B1 scoped PASS / 01B2 scoped PASS / 01B3 PARTIAL; RELEASE HOLD; ENFORCED OFF constraint.
 
 ## Current action — read this first
+
+### 2026-12-22 — MP-05 venv runner recovery and focused reproof
+
+Parent/HEAD `09bd5fa9dca4202def9812800a2b07a592d1c839`, branch `development/personal-20261210`. Restored the supported test invocation through the registered Host Python runner to the project interpreter `venv\Scripts\python.exe` (Python 3.12.10); verified `pytest`, `structlog` and `sqlalchemy` imports.
+
+Focused same-worktree evidence: `test_ps_agent_memory_fresh_red.py` 14/14 PASS; `test_ps_agent_memory_sql.py` 1/1 PASS; the six `test_agent_memory_revision_at_provider_send` retry/fallback selectors in `test_ps_agent_context_retry.py` 6/6 PASS across isolated invocations; `test_r12_f2_recovery_activation.py -k durable_memory_binding` 2/2 PASS; `test_ps_memory_selection_red.py` 3/3 PASS. Total 26 focused PASS; this is not a full regression verdict.
+
+A combined run and the full `test_ps_agent_context_retry.py` run hit pytest setup/temporary-directory cleanup `WinError 32` on `agent-retry.sqlite`; 21 cases in that full-file attempt errored before test bodies. The memory revision selectors were rerun separately and passed. Treat remaining setup errors as unresolved test-harness/SQLite lifecycle evidence, not behavioral RED. No ACL, TEMP/TMP, or permission changes were made.
+
+`git diff --check` PASS (existing LF/CRLF warnings only). HEAD and branch unchanged; existing dirty diff preserved. No application source changes and no commit. MP-05 remains IN PROGRESS pending diagnosis of the SQLite temp cleanup lifecycle and the remaining relevant regression selectors. AGENT Memory public gate CLOSED; B4/PG01/release HOLD; ENFORCED OFF.
+
+#### WinError 32 trace — 2026-12-22
+
+The failing stack is in pytest fixture setup, before `test_agent_memory_revision_at_provider_send` enters its body: `pytest_asyncio` setup -> function-scoped `tmp_path` -> `tmp_path_factory` base-directory cleanup -> `shutil.rmtree` -> `os.unlink(agent-retry.sqlite)` -> `PermissionError [WinError 32]`. The affected base directory already contained numbered `test_agent_memory_revision_at_0..5`; `_5` contained `agent-retry.sqlite` and `agent-retry.sqlite-journal`. Therefore this particular failure is not raised by the current test's `_database()` call or its `engine.dispose()` finally block: the test body has not started.
+
+The same-time process inventory showed the nested Python/pytest command for that `--basetemp` still alive after the error output; a later poll no longer found the pytest command. This supports a stale-temp-root / overlapping-or-not-yet-exited test-process cleanup race, but no Windows handle-level owner was captured, so the exact holder is not proven.
+
+SQL path traced: the test helper `_database()` creates a file-backed `sqlite+aiosqlite` AsyncEngine with the default pool and an `async_sessionmaker`; AgentRuntime receives `_Uow(sessions)`; `_Uow.__aexit__` delegates to `AsyncSession.__aexit__` (session close); `PersonalMemorySelection.resolve()` executes explicit SQL `BEGIN` inside that UoW and returns through the context manager; test cleanup finally awaits `engine.dispose()`. No source-level missing close was established. Pool checkout/checkin instrumentation has not yet been obtained, so do not label this an SQLAlchemy pool leak.
+
+The two unchanged retry/fallback selectors pass together on a fresh temp root (2/2), and all six revision selectors passed when run in isolated invocations. The six-selector batch fails during temp-root cleanup before the first selected test body. Current RCA: pytest temp-root cleanup collides with a still-open SQLite file from a prior/concurrent test process; SQLAlchemy connection ownership remains an unverified sub-cause. No ACL/TEMP changes, process termination, or source edits.
+
+
+
+### 2026-12-16 — Personal Server sau rà soát trên a5cdf9a1
+
+[Ứng viên và phạm vi rà soát](docs/checkpoints/current/PS_PERSONAL_A5CDF9A1_20261216.md) · [Nghiệm thu](docs/personal_server/ACCEPTANCE.md)
+
+Checkout riêng `.test-runtime/ps16-wake`, SHA `a5cdf9a13281051b8d2613020eb8643794e59084`. Đối soát Tool khi Agent con chờ nhiều phụ thuộc, đăng ký sớm và backlog nhiều trang. Kiểm lại biên nhận quota ở từng cấp. Các ca WebSocket và Gateway sau sửa đạt 23/23. Kết quả CapabilityInvocation không tự chuyển thành quyền tiếp tục execution. M2–M5 mở. RELEASE HOLD, ENFORCED OFF, Multi-Channel đóng.
+
+### 2026-12-16 — Personal Server trên 094c3353
+
+[Ứng viên và biên bản](docs/checkpoints/current/PS_PERSONAL_094C3353_20261216.md) · [Nghiệm thu](docs/personal_server/ACCEPTANCE.md) · [Triển khai](docs/personal_server/IMPLEMENTATION.md)
+
+SHA `094c3353f880f214a032e6b4de08a8a5a71d5595` trong checkout riêng `.test-runtime/ps16-rc`. Chín tệp thay đổi so với 83c10468. Đã xác minh bundle và 58 tệp se/cl so với nền. Khi Agent con mất phản hồi Desktop, cha chờ AGENT và không suy luận thêm. Đối soát sau ACK giữ nguyên quota, một attempt và số tác động đúng qua sáu PID. AgentToolResult còn PROVISIONAL. M2 còn tiếp tục chuỗi Agent, Skill thực thi, đối soát khi chưa biết tác động và activation. M3–M5 và quyết định Owner còn mở. RELEASE HOLD, ENFORCED OFF, Multi-Channel đóng.
+
+[19 biên nhận, PID và hash tệp](docs/checkpoints/current/PS_PERSONAL_094C3353_RECEIPTS_20261216.json). Desktop 476/476, phạm vi cảnh báo 20/20. Server 4.884/4.917 sau ghép PostgreSQL, còn 23 FAIL lịch sử và 10 SKIP. Rà soát riêng REVISE. Sáu ca bổ sung ngoài tổng đã tái hiện lỗi ở lô hỗn hợp, đăng ký sớm, danh sách dài và thay đổi biên nhận TOOL_CALL.
+
+### 2026-12-14 — Personal Server trên 83c10468
+
+[Ứng viên và R01–R08](docs/checkpoints/current/PS_PERSONAL_83C10468_20261214.md) · [19 biên nhận](docs/checkpoints/current/PS_PERSONAL_83C10468_RECEIPTS_20261214.json) · [Nghiệm thu](docs/personal_server/ACCEPTANCE.md)
+
+SHA `83c1046868993155188682b059ca4ccfb7a3dfad` ở checkout riêng. Agent con kiểm lại quyền của cha và Owner. Có kiểm thử cảnh báo trước driver ở nhiều cấp, MCP qua HITL, WebView2, Gemini, Memory và SQL/CAS. Phép thử SQLite riêng xác nhận thu hồi suất của cha và con sau khi lease hết hạn qua bốn PID. Desktop đạt 476/476. Server đạt 4.870/4.903 sau kiểm lại E2E và ghép PostgreSQL. Lần đầu có một timeout Gateway. Còn 18 FAIL HMAC V2, 5 FAIL mixed writer và 10 SKIP. M1 đạt trên dữ liệu thử. Còn WAITING và reconnect nhiều cấp, Skill thực thi, tác động chưa rõ và activation trước khi đóng M2. M3–M5, review độc lập và quyết định Owner còn mở. RELEASE HOLD, ENFORCED OFF, Multi-Channel đóng.
+
+### 2026-12-14 — Personal Server trên a4ba3459
+
+[Ứng viên và R01–R08](docs/checkpoints/current/PS_PERSONAL_A4BA3459_20261213.md) · [19 biên nhận](docs/checkpoints/current/PS_PERSONAL_A4BA3459_RECEIPTS_20261213.json) · [Nghiệm thu](docs/personal_server/ACCEPTANCE.md)
+
+SHA `a4ba345914f887d736ab36572fb93775ce862192` ở checkout riêng. Tool chạy dài kiểm lại quyền tại dispatch. Skill cục bộ đổi nguồn bị chặn trước lần gửi tiếp theo. WebView2, Gemini, MCP ba nguồn, SQL/CAS và recovery có bằng chứng thử. Hủy Task sau khi execution hết lease đóng budget và giữ nguyên nhánh OPEN. Desktop 476/476. Server 4.841/4.874 sau kiểm lại và ghép PG. Còn 18 FAIL HMAC V2, 5 FAIL mixed writer và 10 SKIP. M1 đạt trên dữ liệu thử. M2 còn parity và activation, M3–M5 chưa đạt. Chờ review độc lập và quyết định Owner. RELEASE HOLD, ENFORCED OFF, Multi-Channel đóng.
+
+### 2026-12-13 — Personal Server trên cb45fa43
+
+[Biên bản cb45fa43](docs/checkpoints/current/PS_PERSONAL_CB45FA43_20261213.md) ghi sửa kiểm quyền sau HITL khi tiếp tục Tool qua R7 hoặc R12 và phát lại kết quả Desktop. [Sổ bằng chứng](docs/checkpoints/current/PS_PERSONAL_CB45FA43_RECEIPTS_20261213.json) đối chiếu 18 lượt thử chính, Desktop đạt 476/476, Server đạt 4.805/4.838 sau ghép PG theo ID. Còn 23 lỗi và 10 ca bỏ qua. M1 đạt trên dữ liệu thử. M2–M5, review độc lập và Owner còn mở. Kết quả trên be4aab42 giữ riêng. Giữ HOLD, ENFORCED OFF và Multi-Channel đóng.
+
+### 2026-12-13 — Personal Server trên be4aab42
+
+[Ứng viên và biên nhận](docs/checkpoints/current/PS_PERSONAL_BE4AAB42_20261213.md) có WebView2, Gemini, MCP ba nguồn, restart và restore SQL/CAS. Desktop 470/470. Server sau chạy lại E2E đạt 4.634/4.804, 23 lỗi lịch sử, 147 bỏ qua. PG chạy lại đạt 162/162, bao phủ 137 ca bỏ qua. [Đối chiếu UAR-01](docs/checkpoints/current/PS_PERSONAL_BE4AAB42_UAR01_20261213.json) xác nhận 194/194 ID B3 lịch sử. [Bổ sung kiểm thử tới 25a7bb5f](docs/checkpoints/current/PS_PERSONAL_BE4AAB42_B4_20261213.json) có 100/100 ID đạt qua hai backend, gồm kiểm quyền trên Tool chờ, Skill, Memory và recovery của fork qua TCP/PG. Giữ HOLD, ENFORCED OFF và Multi-Channel đóng. Các lượt dưới đây là kết quả riêng theo SHA.
+
+### 2026-12-12 — Personal Server trên e8966d2d
+
+[Biên bản R01–R08 và UAR](docs/checkpoints/current/PS_PERSONAL_E8966D2D_20261212.md) thay cho mốc ef446b34 bên dưới. Desktop 470/470, PostgreSQL tách biệt 157/157, Server 4.633 đạt, 24 thất bại, 142 bỏ qua trên 4.799 định danh. 132 ca bỏ qua đã chạy đạt trên PostgreSQL. Có WebView2, Gemini, xác nhận MCP với ba nguồn trước dispatch, restore SQL/CAS và kiểm tra lại trên Client. B5 có kiểm grant trong F2/F3, chưa mở quyền cho orphan R6 gắn grant. R07 và UAR còn mở. Giữ ENFORCED OFF, RELEASE HOLD, Multi-Channel đóng.
+
+### 2026-12-12 — Personal Server trên ef446b34
+
+[Biên bản R01–R08, U01–U15 và GA01–GA14](docs/checkpoints/current/PS_PERSONAL_EF446B34_20261212.md) ghi nguồn cô lập, Git bundle và bằng chứng từng lượt. Checkout chính vẫn ở `09bd5fa9` với các thay đổi chưa commit. Desktop 470/470 và PostgreSQL riêng 86/86 đạt. WebView2, Gemini, restart, Task/MCP/HITL và restore dùng cùng mã nguồn với dữ liệu tổng hợp. R07 còn mở. Giữ ENFORCED OFF, RELEASE HOLD và đóng Multi-Channel.
+
+### 2026-12-11 - R07 F7-T leased SQL boundary oracle
+
+Parent `09bd5fa9dca4202def9812800a2b07a592d1c839`, uncommitted candidate. Reused the existing B4 file-backed SQL graph and owned Task resume tests in `se/tests/integration/test_uar01b4_resume_committed_tools.py`. Added assertions that the shared publication hook receives the exact durable result IDs once per observed slot before ACK, in both all-committed and mixed continuation batches, and receives no call when the saved quota receipt is missing. Successful cases also check that every submitted coroutine is awaited; cleanup quiesces the sidecar. The canonicalizer and continuation transport remain fixtures. This is a test-only evidence extension, with no runtime change or independent review verdict.
+
+Current regression (chunk `385a7d`): 31 collected, 27 PASS, 1 FAIL, 3 setup ERROR, zero skips, 6.99s. The existing A1 exact-two-seam architecture oracle still fails (three call sites); all three strengthened SQL cases fail before their bodies at `tmp_path` with `PermissionError: [WinError 5] Access is denied: E:\DevCache\Temp\pytest-of-ADMIN`. The new SQL assertions are therefore NOT_RUN. No change to temp configuration, ACL, enrollment or the A1 oracle. Source inspection confirms that the third seam schedules only durable row IDs after checkpoint and runner/plan checks, but does not substitute for independent shared-hook coverage and actual canonicalizer deduplication proof.
+
+JUnit `.test-runtime/r07-f7t-sql-boundary-09bd5fa9.xml` SHA-256 `f271ee009e367eebfe96bc669f009bafa9bc77d8f9da0704f48e5843574c1c53`; test SHA-256 `79b0781ba070b07e0c553238cdc9a09afdf6c304bd8b4d8d5d6bf31a93d4cc88`; runtime SHA-256 `f904a53c67f1cd71ba28e63969012c289206d5055a3164dacf9f535c217db1a8` (chunk `36c398`). `git diff --check` passed with pre-existing line-ending warnings (chunk `2fe9b4`). R07 PARTIAL; B4 parity, A1 independent reproof or fresh PRE-CLAIM, and composed R01–R08/UAR acceptance remain open. No commit from the mixed working tree; RELEASE HOLD; ENFORCED OFF.
+
+### 2026-12-11 - R04 pending HITL cancellation and late terminal
+
+Parent `09bd5fa9dca4202def9812800a2b07a592d1c839`, uncommitted candidate. Extended the existing real TCP/WebSocket warning test with a third decision, cancellation while the Client's synthetic read awaits approval. After the Server execution is cancelled, the Client receives and handles the cancellation envelope before the fixture returns a positive decision. The original inbound handler processes the resulting late `capability.cancelled` envelope and returns false because the pending invocation has already been removed. Fresh SQL reads verify one cancelled attempt, a CANCELLED invocation with conservative OUTCOME_UNKNOWN, all three retained warning sources, and zero fixture effects. The pending Server multiplexer is empty. Existing approve/deny cases also check the empty multiplexer. Test-only change; no runtime defect reproduced or runtime behavior changed.
+
+Initial focused three-decision run: 3/3 PASS in 7.45s (chunk `e468e2`), before strengthening the late-envelope oracle from client send observation to actual Server inbound handling. Final expanded regression including Client cancellation, invocation lifecycle, architecture HITL, Phase 6.10 and missing approval callback: 36/36 PASS in 7.33s (chunk `2f43fa`). JUnit has zero failures, errors and skips. Receipt `.test-runtime/r04-real-ws-cancel-regression-09bd5fa9.xml` SHA-256 `a4d468b014c8aec05d759e4bbb3a3e5cbd707a3ba0992895d9a1178a15fa95fe`; test source SHA-256 `8b38b04c94227e2e59ff62faa08fae612bac7486219dbfd583661484b1032a3e`. `git diff --check` passed with existing line-ending warnings (chunk `0be434`).
+
+Scoped GA13/GA14 cancellation evidence only. Identity is overridden and SQL is in-memory; approval is a bounded legacy callback fixture. Disconnect/reconnect, signed JWT, durable restart, real MCP process, HITL V2 and Owner reconciliation remain unverified on the current candidate. Prior filesystem test setup and other UAR prerequisites remain open. R04 PARTIAL; RELEASE HOLD; ENFORCED OFF. Existing mixed working tree preserved; no commit.
+
+### 2026-12-11 - R04 warning before real WebSocket HITL
+
+Parent `09bd5fa9dca4202def9812800a2b07a592d1c839`, uncommitted candidate. Added two approve/deny cases to `se/tests/transport/test_personal_tool_risk.py`, reusing the existing owned MCP Task seed, SQL UoW and Phase 6.10 loopback gateway helpers. The tests use real TCP/WebSocket capability registration, routing and Client dispatcher, with a harmless synthetic read and a bounded fixture approval callback. A fresh SQL read verifies all three warning sources (Project, Session, persisted Task prompt) at the server dispatch guard and while the Client callback is awaiting a decision. Exactly one invoke envelope, one approval callback, one server attempt and zero effects while approval is pending are required. The approved case executes the fixture once and commits COMPLETED; denial returns HITL_DENIED with no retry and zero effects, commits FAILED, and retains the warning. The final SQL read checks the attempt and invocation terminal states. Cleanup releases the callback, drains the execution and closes the Client and gateway even on assertion failure.
+
+Focused 2/2 PASS in 3.09s (chunk `94b512`); expanded 28/28 PASS in 8.62s (chunk `58a10a`), covering the risk suite, lifecycle, architecture HITL, four Phase 6.10 cases and missing callback guard. Counts overlap. JUnit confirms zero failures, errors and skips. `git diff --check` passed with line-ending warnings (chunk `3dc965`).
+
+| Receipt under `.test-runtime/` (XML) | SHA-256 |
+|---|---|
+| r04-real-ws-warning-first-09bd5fa9 | 89c1aeca55840af3ca5cc40a16bde27625b6f0f55d58208bf0a1274d65d8e462 |
+| r04-real-ws-warning-regression-09bd5fa9 | 22638463808510d2470ea6c1987c83f3cd17c3963c4e27d146bad2c35f8ea8c1 |
+
+Test source SHA-256 `c195b177a72947dbfc357b5c641e22e1a57c4dd060dbbc2c418bda67de88fda3`. Test-only evidence extension, no runtime change or reproduced defect in this slice. The SQL database is in-memory, identity is dependency-overridden, Task is seeded, and MCP read and human approval are fixtures. No proof of signed JWT, real MCP process, independent process restart, durable file-backed persistence, HITL V2 fingerprint consent or Owner reconciliation from these tests. The prior standard tmp_path blocker was not re-tested or bypassed. R04 remains PARTIAL; retain all pending R01–R08/UAR work, RELEASE HOLD and ENFORCED OFF. No commit made from mixed working tree.
+
+### 2026-12-11 - R04 warning persistence across connection failure
+
+Parent `09bd5fa9dca4202def9812800a2b07a592d1c839`, uncommitted candidate. Added two synthetic read cases using the existing SQL risk fixture, shared owned MCP Task seed, actual capability catalog/routing, SQL invocation lifecycle and remote driver. Both cases use a conservative NON_IDEMPOTENT replay contract. A fresh SQL session observes the Project, Session and persisted Task prompt warning before each dispatch boundary. Pre-send connection rejection permits attempt 2 on the server, with one failed attempt, one completed attempt, one fixture effect and a separate committed warning per attempt. Post-send connection loss retains OUTCOME_UNKNOWN and WAITING, one failed attempt, one simulated remote effect, no automatic fallback and one retained warning. The fallback guard also observes the persisted warning before its effect. Existing allow/deny cases reuse the extracted Task seed. This is a test-only evidence extension, not a runtime fix or RED reproduction.
+
+Focused risk suite 12/12 PASS in 3.44s (chunk `baa5ce`). Expanded lifecycle, risk, architecture HITL, four Phase 6.10 real TCP/WebSocket cases and missing HITL callback test: 26/26 PASS in 4.87s (chunk `fd3492`). Phase 6.9 and file-backed signed HTTP/HITL suites remain outside this run because the prior standard tmp_path setup blocker is unresolved. Counts overlap. `git diff --check` PASS with line-ending warnings (chunk `b8c4f8`).
+
+| Receipt under `.test-runtime/` (XML) | SHA-256 |
+|---|---|
+| r04-warning-retry-first-09bd5fa9 | 8200699a203a6e3bbfe5ff5c0d9e17029f10abea9078217d59405e8c8e2ca792 |
+| r04-warning-retry-regression-09bd5fa9 | 2d61791d4599722ca371d5acfbA7fd67fa82d4a694b35395d4082c166068c821 |
+
+Test source `se/tests/transport/test_personal_tool_risk.py` SHA-256 `a7a1949f5153da783ff7cd119164a7042479077fad20c2f908493b9a9dc940a0`. GA05/GA09/GA14 have additional scoped evidence for automatic retry warning persistence and conservative handling of uncertain outcome. No proof of real MCP reconnect, durable process restart, Owner reconciliation, HITL V2 fingerprint-bound approval, or composed Personal acceptance. R04 remains PARTIAL, release HOLD, ENFORCED OFF. Preserve the existing mixed candidate and pending acceptance work.
+
+### 2026-12-11 - R04 Phase 6.9 client fixture isolation
+
+Parent `09bd5fa9dca4202def9812800a2b07a592d1c839`, uncommitted candidate. Traced the earlier Phase 6.9 initialization failure to the default `ClientInvocationLedger` path selection in `ClientRuntime`. The precise cause of the original SQLite error remains unverified. The test now injects its own file-backed `ClientInvocationLedger` and `AuthSessionStore` using the standard `tmp_path` fixture, consistent with the explicit test ledger convention in R7-J. Ledger initialization precedes gateway startup. The client constructor is inside the cleanup scope and gateway shutdown runs even if client construction or stop raises. Existing real TCP/WebSocket assertions are preserved. Test-only change, no Desktop runtime change.
+
+Focused attempt (chunk `d556cd`): 1 setup ERROR in 2.19s. Expanded six-selector regression (chunk `7578ba`): 24 PASS, 0 FAIL, 1 setup ERROR in 4.82s. Both Phase 6.9 attempts stop before the test body with `PermissionError: [WinError 5] Access is denied: E:\DevCache\Temp\pytest-of-ADMIN`. Therefore the fixture fix is unverified at runtime. The prior temp-directory blocker remains, and neither permissions nor pytest base temp were changed. `git diff --check` passed with existing line-ending warnings (chunk `f47fed`).
+
+| Receipt under `.test-runtime/` (XML) | SHA-256 |
+|---|---|
+| r04-phase69-fixture-09bd5fa9 | 8bd07498b42d717ad3f8236dff5e6a34829b836f28fb7db2d7606f3b11af58a8 |
+| r04-phase69-fixture-regression-09bd5fa9 | 663419a68e296cc78aa134c1ef8329bf82e9f67604d6b605326f985f91441660 |
+
+Test source `se/tests/e2e/test_phase6_9_real_tcp_websocket.py` SHA-256 `404b8a3d242658ea7882ad19faabfeab8c258090b55b4d76a3206f7b30721575`. R04 remains PARTIAL. Phase 6.9 requires a working standard test environment and a fresh successful run. Continue independent R04 acceptance evidence and other applicable UAR/R01–R08 work. Release HOLD; ENFORCED OFF.
+
+### 2026-12-11 - R04 remote MCP warning persistence evidence
+
+Parent `09bd5fa9dca4202def9812800a2b07a592d1c839`, uncommitted candidate. Reused the Personal risk SQLite fixture and actual `SqlCapabilityInvocationStore`, `AgentRepository`, `ToolRiskWarningService` and `RemoteClientDriver`. Added two cases for a harmless synthetic MCP read with persisted Project, Session and owned Task prompt rules. The simulated transport reads a fresh SQL attempt before the transport guard; the guard reads the owned Task warning through a separate UoW. Both allow/deny cases observe the three warning sources before the simulated effect, with effect counts 1/0 respectively, one terminal attempt, and the same warning after completion/failure. Denial is a dispatch authority guard denial, not an Owner HITL decision. No runtime source change in this slice.
+
+Focused suite: 10/10 PASS in 3.19s (chunk `af2cb3`). Expanded lifecycle, risk, architecture HITL, TCP/WebSocket and missing HITL callback regression: 24 PASS / 1 FAIL in 5.92s (chunk `322b1f`). The four Phase 6.10 WebSocket tests passed; Phase 6.9 failed during `ClientRuntime` construction because `ClientInvocationLedger._initialize` could not open the SQLite database at `PRAGMA journal_mode = WAL`, before its fixture tool loop. The test uses the default ledger selection rather than an explicitly injected QA ledger; the precise filesystem cause is unverified. No changes to permissions or Desktop ledger configuration.
+
+| Receipt under `.test-runtime/` (XML) | SHA-256 |
+|---|---|
+| r04-remote-mcp-warning-09bd5fa9 | ed90e9bc2ca9cd5172a4154bf722d23805443fb31ae9850eb1ffbc8f9e41bb4b |
+| r04-remote-mcp-regression-09bd5fa9 | 73cf506a275ca54225b19f53667048f0f81c3d1d550ea90a0d5b984a74439e57 |
+
+Test source `se/tests/transport/test_personal_tool_risk.py` SHA-256 `5211d52c6d2542791c96f066e94327778fb39b6fef967a0f46861a7077088ecb`. SQL is in-memory with fresh sessions, remote transport is simulated in the new cases. This does not establish signed HTTP/WS warning persistence across process restart or the composed Personal profile's real Owner approval/rejection, replay and uncertain-outcome reconciliation. R04 PARTIAL. Preserve dirty candidate and prior pending findings. Release HOLD; ENFORCED OFF.
+
+### 2026-12-11 - U07 historical Skill instruction reproof
+
+Parent `09bd5fa9dca4202def9812800a2b07a592d1c839`, uncommitted candidate. The prior descriptor guard did not compare the instruction body of historical `skill.load` results with the server-owned materialization. RED adds a synthetic changed body to the real loader result: 6 PASS / 2 expected FAIL (`DID NOT RAISE`, authorized cases with and without tool advertisement, chunks `bb8e39`, `ea4569`). `RegistryAgentSkillResolver.resolve_loaded` now requires a currently authorized trusted descriptor, reuses `LocalSupportLoader.load_skill`, verifies descriptor continuity and returns the full view for equality comparison before the provider attempt. Main wiring resolves the existing support loader lazily because builtin discovery follows Agent runtime composition. The private Agent Skill source remains distinct from DIRECT_CONTEXT publication. Missing loader/source and changed body fail closed through the existing typed guard.
+
+The first expanded run (chunks `81789d`, `787eec`) produced 52 PASS, 2 FAIL (existing MP04-F2 created/consumed durable memory binding denials), 8 ERROR (tmp_path `WinError 5` at `E:/DevCache/Temp/pytest-of-ADMIN`). The final reproof (chunks `a6efea`, `73e8b5`, `0a72e8`) expands history coverage to warm/cold independent in-process runtime/catalog/loader instances x authorized/revoked x advertised/unadvertised x original/changed body. All 16 cases PASS; cold revoked requests leave the body unloaded and unrelated Skill stays lazy. The previous nine-suite regression scope is 104/104 PASS. Across twelve suites: 161 PASS, 0 FAIL, 1 setup ERROR, 0 SKIP, 24.698s. The error is `test_v2_discovery_reads_manifest_only_and_hint_creates_no_tool_authority` (`tmp_path` WinError 5). No temp permission or prior blocked persistence patch workaround.
+
+| Receipt under `.test-runtime/` (XML) | SHA-256 |
+|---|---|
+| uar07-skill-body-red-09bd5fa9 | e3aa0b135d825bb0de8abd867b100eed4113b0d5710df82836cff629f3dc829b |
+| uar07-skill-body-green-09bd5fa9 | 025162fb79518fe04958e358100a4e8ccecbafe01ff7ae0249d7b23e81b30f72 |
+| uar07-skill-body-reproof-09bd5fa9 | c1d25a62badfa97e977fc46a84924da88e6cab0d44d8a294fa00b94f5ae9e236 |
+
+Final source SHA-256: `main.py` `9a8bdd8740afa6e3c70a2b3cb4573bd57afb7838a9e71c60ce21eb96de882bd5`; `capabilities.py` `3ef2f63170a247b94f01b06cdfaf9f285bd9907167721b4d6af4c58f53b0bb35`; `assembly.py` `aab802ceb1848a3ad38e82ab180b92ebada5684b3ca31361f421fad23eee7954`; `test_t9_e_projection_cleanup.py` `ea75c61cf68ee5b5b10debfe940a914e6f9cb36fccaeee2764fe4ced5b4d4b30`. Diff check PASS (CRLF warnings only). This proves local body equality against the trusted loader materialization, including a fresh in-process loader. It does not establish on-disk hot reload, durable transcript/event provenance, independent process/SQL authority, atomic physical send or composed Personal startup acceptance. U07 PARTIAL. No commit of the mixed dirty candidate; preserve other changes. Release HOLD; ENFORCED OFF. R01-R08 and UAR acceptance remain open.
+
+### 2026-12-11 - U07 Agent Skill context and historical load guard
+
+Parent `09bd5fa9dca4202def9812800a2b07a592d1c839`, uncommitted candidate. Prior assigned-Skill RED/GREEN and provider recovery regression receipts rechecked, followed by descriptor regression 4/4 PASS (chunk `bf9d2b`). The Agent assembler captures model-visible assigned Skill views and advertised descriptors, revalidates them before provider attempts, and propagates the nonserialized callback through the context adapter. Fresh execution composes it with the lease guard; recovered next iteration retains the separate recovery guard.
+
+The new local synthetic history regression uses the real server-managed `skill.load` driver and a previously authorized result. RED: authorized control PASS, revoked case FAIL because the expected typed denial was absent (chunk `138517`, 4.30s). The assembler now rechecks historical successful load descriptors against current authorized descriptors at the same pre-attempt boundary, including when `skill.load` is no longer advertised. History supplies no permission grant. GREEN: 74/74 PASS (chunk `4a0344`); expanded final reproof covers both advertised and unadvertised cases, 92/92 PASS, zero failures/errors/skips, 11.458s (chunks `7d2847`, `31fc7e`). The receipt counts overlap; do not sum them as unique tests.
+
+| Receipt under `.test-runtime/` (XML) | SHA-256 |
+|---|---|
+| uar07-assigned-skill-red-09bd5fa9 | 78a6837dd662e7ce2c15b037e8349de3e0a6d1519e1cd7f9a7a734a4ab584ee3 |
+| uar07-assigned-skill-green-09bd5fa9 | 00b33a23cc5bf186e66fef4d38e451ade2b81283f7e22ad20074a09898e70bff |
+| uar07-provider-recovery-regression-09bd5fa9 | 717148fb4f03012d77cb317d83adca57d4fa894499e1d62ef48bcb5813d72fd6 |
+| uar07-descriptor-regression-09bd5fa9 | 2973658af58bec9983938238cfc85d603621103cef7cd194e67c5531712436f5 |
+| uar07-skill-history-red-09bd5fa9 | 9c8c68ca54410069f97d043f214e9eb88a3e485a148b3bbe1a074b8055034ae1 |
+| uar07-skill-history-green-09bd5fa9 | e579d0e2d154db2fd1a746407cbedb95e12e794da42f714722bd6d4056ca3e78 |
+| uar07-skill-history-reproof-09bd5fa9 | 1be87560c8b95c5c0e6dd837c5c94998e7c75e8a1b7d061cc82c47a57c1ad2fd |
+
+Final `assembly.py` SHA-256 `3b004cfa428ba241a47938a02fe805a9b604c363b74ba6e3297553cb0c8e2c00`; `test_t9_e_projection_cleanup.py` SHA-256 `faf627f7dd5e0d349f2192d5a2be379b3c279f1b1f8c150433af7a37a3c75367`. Diff check PASS with existing LF/CRLF warning. Scope is local catalog authorization and descriptor continuity, synthetic attempt/recovery and event contracts. Historical body authenticity, durable transcript provenance, cross-worker publication authority and composed lease/Skill physical-send evidence remain open; the sequential checks do not prove atomic send. U07 PARTIAL. No new commit; preserve other dirty MP/R07 work and pending SQL/F2 gates. ENFORCED OFF, release HOLD, original R01-R08 and UAR acceptance scope intact.
+
+### 2026-12-11 - R08 evidence custody and SQL test environment recheck
+
+Current parent `09bd5fa9dca4202def9812800a2b07a592d1c839`, uncommitted worktree. Rechecked 11 current receipt files (chunk `8b47cc`): all present; the eight previously recorded SHA-256 values in the selected receipt set agree. This is a receipt custody audit, not a new test run. Counts below are per receipt, potentially overlapping, and must not be summed as unique tests. All paths are relative to `.test-runtime/` with `.xml` suffix.
+
+| Receipt | Tests | Fail | Error | Skip | SHA-256 |
+|---|---:|---:|---:|---:|---|
+| r01-lifecycle-worktree-09bd5fa9 | 30 | 0 | 0 | 0 | b900146bbd3123eb6cb6c61893e4a1fe97102f22e3e02f023787f4b1016015e3 |
+| r01-r04-worktree-09bd5fa9 | 21 | 0 | 0 | 0 | 593b0a86bbb31a050f0d8d882adebee7c28e9831eadd56ccc045ea04481cc8b6 |
+| r03-r04-recovery-boundaries-09bd5fa9 | 43 | 0 | 0 | 0 | 0f7425fe53089f3bf46e0bd05a3583859f47bda49067fea4bd4da1bea22e603f |
+| r02-r06-worktree-09bd5fa9 | 24 | 0 | 1 | 0 | 7d9657b6b67d6585410e90c3db2e14527ef658df5a25493450cda3451e5f5a88 |
+| r06-context-memory-v1-reproof-09bd5fa9 | 67 | 0 | 0 | 0 | 5a951979dabf6d8bde257df34b127183441ce29f813b460bde1718a420efeb72 |
+| r07-r11-contracts-09bd5fa9 | 18 | 0 | 0 | 0 | c4d3ffd31c53d262e3148149f8286cd7703e3ffee826d2423f79b918cd1ba67d |
+| r07-f7t-batch-candidate-09bd5fa9 | 28 | 1 | 0 | 0 | 109ef1bcb9f92b80fd49b5f17b469f05406c1fc94d099aadbc1139df0984f5e6 |
+| r07-desktop-worktree-09bd5fa9 | 469 | 24 | 99 | 0 | 69195449e5ccf28b74840221b0c0f2785e189529e7a9cac377a46202c3d07e36 |
+| mp04-f2-memory-red-behavior-09bd5fa9 | 2 | 2 | 0 | 0 | dfc937f89ce283a46f9481d46f0da7ae76789de15f466c745d5b14447b314c0a |
+| mp04-f1-f3-memory-green-09bd5fa9 | 71 | 0 | 0 | 0 | 88a2b1d820d77fba98d09b8cb861810d67013fb9fcf073e6ebc021a13ea92fad |
+| r07-tv1-synthetic-09bd5fa9 | 1 | 0 | 1 | 0 | fbcbfa587b4e6d1880da8ee83c91becc78761fb4d835aba2d5d6d5e0d382c108 |
+
+Compared with historical frozen acceptance tree `8a29a13e69da4e3be4497ad0b1643283dcbc83c0`, five production files under `se/src` or `cl/src` differ (179 insertions, 53 deletions, chunk `463cab`). Current byte hashes: `agent/recovery_execution.py` `4a32a2088af2cc2c2de903d103a78c70c89f56c7777af60c950a934e7e7d945f`; `agent/recovery_planning.py` `3f181d21f5a9d4c90e3415cc4ff50478fd26a429cc7dd35c25f6dcbd0c50e30c`; `agent/runtime.py` `ddd7b7c21a3bc94008027d1fa2f15e14b5aa5031cbf35c56c6069e2291d324a0`; `chat/direct.py` `262f7edae3be3d701936e9539cd1f4211693c8bbf0c0cbf03311a686dadceed5`; `context/memory_projection.py` `a8c52f45c9194ee222e251a4ef1e13e7b5d2ba13925638afb72c7c1b8f832737` (all under `se/src/runtimes/`). These hashes describe the worktree at inspection time; they do not establish a retrospective exact snapshot for each historical test run. Historical 18/18 frozen acceptance remains tied to its original tree. No new source commit or independent review.
+
+Current TEMP/TMP still resolve to `E:/DevCache/Temp` (chunk `bb3bd0`). `Get-Acl` on `E:/DevCache/Temp/pytest-of-ADMIN` failed with `UnauthorizedAccessException: Attempted to perform an unauthorized operation` (chunk `7152a7`). This confirms the ACL could not be inspected in this session, not the root cause of every historical SQLite error. No permission changes, temp redirection, or repeated denied escalation. R05 backup/restore and B4/B5 file-backed fixtures still need a usable authorized test environment; no fresh execution of these fixtures. R08 PARTIAL; exact final candidate, composed acceptance, full regression, independent review and Owner verdict outstanding. ENFORCED OFF constraint; release HOLD.
+
+### 2026-12-11 - R03/R04 recovery and HITL boundary regression
+
+Parent `09bd5fa9`, current uncommitted worktree (chunk `1e7370`). Seven existing suites/selectors: 43/43 PASS, zero failures/errors/skips, 14.178s (chunk `480e5f`). JUnit `.test-runtime/r03-r04-recovery-boundaries-09bd5fa9.xml`, SHA-256 `0f7425fe53089f3bf46e0bd05a3583859f47bda49067fea4bd4da1bea22e603f`, counts and suite membership verified (chunk `b0cd1b`). Covers 6 R12-A, 26 R12-F0, 5 R12-G0 and 3 R14-C architecture contracts, 1 runtime-kernel recovery lifecycle test, 1 B5 simulated replaced-socket reconciliation rejection, and 1 local synthetic high-risk tool denial without HITL callback. The architecture contracts do not prove durable execution or actual dispatch. File-backed B4/B5 and Owner approve/deny persistence scenarios still require usable temporary-path infrastructure; no new run of those scenarios in this slice. No production code changes. R03/R04 PARTIAL, ENFORCED OFF, release HOLD.
+
+### 2026-12-11 - R01 simulated lifecycle regression
+
+Parent `09bd5fa9`, branch `development/personal-20261210`, uncommitted worktree verified (chunk `0c9792`). Five existing STAB03 suites covering lifespan failure matrix, partial container handoff, partial runtime initialization, partial kernel startup and eventing ownership: 30/30 PASS, zero failures/errors/skips, 73.014s (chunk `264b43`). JUnit `.test-runtime/r01-lifecycle-worktree-09bd5fa9.xml`, SHA-256 `b900146bbd3123eb6cb6c61893e4a1fe97102f22e3e02f023787f4b1016015e3`, counters verified (chunk `83fc21`). The selected cases exercise simulated acquisition, cancellation, cleanup ordering, partial ownership and proxy configuration. The eight STAB03 startup tests depend on `tmp_path` and were omitted due to the previously documented temporary-path failures. No production source edits or real Owner database, WebView2, or live Provider exercise in this slice. R01 PARTIAL; ENFORCED OFF; release HOLD.
+
+### 2026-12-11 - R06 Context/Memory regression and V1 fixture reconciliation
+
+Parent `09bd5fa9`, current uncommitted worktree. Initial eight-suite run: 32 PASS, 1 FAIL, zero errors/skips (chunk `382fd9`, 10.07s). Receipt `.test-runtime/r06-context-memory-worktree-09bd5fa9.xml`, SHA-256 `f8105b3a8c8d89883574e0b3c91f6a81a72de50f2a76e2197d278bc8041e8732`. The failing cached-summary regeneration test expected a bare `CONFIRMED_DB=SQLite` marker to be accepted as a V1 summary. The Owner-approved 2026-11-23 V1 semantic guard explicitly rejects this shape absent canonical first-person Owner decision evidence (see PS_CTX_V1_SEMANTIC_GUARD_RED_GREEN_20261123.md and its existing positive/negative database-decision tests). No runtime regression established.
+
+Test-only reconciliation in `se/tests/transport/test_ps_summary_fact_source_red.py`: preserve generic structured-fact cache regeneration using a supported non-database fact, assert stale cached content is excluded from the inference prompt and replacement is committed, and retain the original database fixture as a separate denial test requiring no commit and UNVERIFIED readback. Existing V1 positive database-decision and poisoned-cache tests were included unchanged. Nine-suite reproof: 67/67 PASS, zero failures/errors/skips (chunk `646efd`, 2.34s). Receipt `.test-runtime/r06-context-memory-v1-reproof-09bd5fa9.xml` SHA-256 `5a951979dabf6d8bde257df34b127183441ce29f813b460bde1718a420efeb72`; edited test SHA-256 `d39aa05d075871eadc4453720bcb3dbb267b6d7468c7b517ede98108b0ecf2d4`. XML and diff checked (chunk `4beec9`). Covers simulated Memory projection/admission, Context compaction, summary provenance/fact checking, selected-model context limits, legacy path and V1 guard. No Context runtime edits, no external inference, no file-backed or WebView evidence; R06 PARTIAL, AGENT Memory public gate CLOSED, ENFORCED OFF, release HOLD. Existing unrelated source changes preserved; no commit yet.
+
+### 2026-12-11 - R07 R11 contract reproof and remaining historical selectors
+
+Parent `09bd5fa9`, current uncommitted source. Reconciled historical c2e9da61 failure IDs against the two current R07 receipts and the earlier five reproofs. Six additional historical cases remain without a successful re-run: four R11 persistence/workload cases require temporary-path infrastructure, and two TV1 cases require Pillow (one also requires a temporary path). Current historical duplicate-invocation selector was explicitly re-run on this worktree together with the full R11 F1c and G0 architecture contracts: 18/18 PASS, zero failures/errors/skips, one fresh-process workload deselected (chunk `14e2a5`, 7.50s). Receipt `.test-runtime/r07-r11-contracts-09bd5fa9.xml`, SHA-256 `c4d3ffd31c53d262e3148149f8286cd7703e3ffee826d2423f79b918cd1ba67d`. This is scoped architecture evidence, not workload or concurrency performance certification.
+
+TV1 synthetic approval/producer reproof could not collect: project venv lacks `PIL` (`ModuleNotFoundError`, chunk `30db33`). Receipt `.test-runtime/r07-tv1-synthetic-09bd5fa9.xml`, SHA-256 `fbcbfa587b4e6d1880da8ee83c91becc78761fb4d835aba2d5d6d5e0d382c108`. Both historical TV1 behavioral verdicts remain NOT_RUN. The historical mock approval signature now accepts `cancellation_event` and the test asserts event identity, but source inspection is not execution evidence. No dependency installation or denied temporary-path escalation. The two R11 persistence baseline tests, large pending-batch test and fresh-process workload remain NOT_RUN on this candidate. F7-T third-seam independent coverage remains open. No production edits in this slice; R07 PARTIAL, release HOLD, ENFORCED OFF.
+
+### 2026-12-11 - R07 F7-T leased mixed-batch publication candidate
+
+Parent `09bd5fa9`; existing uncommitted MP-03/04 changes preserved. RED at actual pre-ACK preparation entrypoint with a synthetic store: checkpoint-success mixed batch returned all three committed results but scheduled only the two continued durable IDs. Rollback and changed-runner-seed cases passed. RED receipt `.test-runtime/r07-f7t-checkpoint-red-09bd5fa9.xml` (5 PASS, 1 FAIL, chunk `467768`), SHA-256 `a26d3a5ee7e1228ffc9bcc12d2d12901afb425f20289c75ea1b3b84b850c8ca`.
+
+Candidate changes `AgentRuntime._execute_resume_plan_actions` to return the ordered model results and snapshot of saved durable source IDs. `_prepare_claimed_resume_activation` uses the existing post-checkpoint publication seam for both mixed and fully committed batches, after the existing runner-seed and plan-fingerprint checks. Independently committed continuation results still use the normal committed-read seam. SQL admission, lease and receipt guards, producer enrollment, canonicalizer and shutdown behavior remain unchanged. Both production callers of the private method were updated. Runtime SHA-256 `ddd7b7c21a3bc94008027d1fa2f15e14b5aa5031cbf35c56c6069e2291d324a0`; test SHA-256 `8edd413acdccbbfe1ebeff689c7de7dc3428bb9ea600627b02dffe0923b90520`.
+
+Final candidate receipt `.test-runtime/r07-f7t-batch-candidate-09bd5fa9.xml` SHA-256 `109ef1bcb9f92b80fd49b5f17b469f05406c1fc94d099aadbc1139df0984f5e6` (chunk `aff559`, 28 collected, 27 PASS, 1 FAIL, zero errors/skips). F7-T live activation 11/11 (including both batch types and success/rollback/seed/plan fault injection); legacy R7-F4 5/5; F7-T architecture 11/12. Saved IDs are never scheduled before checkpoint completion or after its injected failure or seed/plan conflict. Ordered transcript, same durable IDs, unchanged tool-call counter and no ordinary execution verified. The mocked activation, store and continuation transport do not prove actual SQL lease admission, physical dispatch or CAS ingest deduplication. The exact-two-seams A1 architecture assertion remains deliberately unmodified and FAILS (three seams, third predates this candidate). Independent coverage reproof or fresh PRE-CLAIM per A1 remains necessary before adjusting that assertion. Prior tmp-path permission restriction still limits actual SQL tests; no retry of denied escalation. `git diff --check` PASS. R07 PARTIAL, no commit or release approval, ENFORCED OFF, release HOLD.
+
+### 2026-12-11 - R07 historical contract reproof on current worktree
+
+Parent `09bd5fa9`, uncommitted MP-03/04 candidate. Reconciled 15 exact historical failure selectors from the c2e9da61 JUnit. Current project venv: 10/10 PASS (migration lineage and default-off contracts, durable terminal ordering, committed result projection and R12 recovery contracts; chunk `611c65`, 5.050s), followed by 4/5 PASS (Provider timeout inventory/boundaries and PostgreSQL deployment gate; chunk `7ff278`, 0.772s). Both JUnit files inspected, zero errors/skips: `.test-runtime/r07-historical-contracts-worktree-09bd5fa9.xml` SHA-256 `219157ae67327ec4be3ddd81d6996caedda0cbae581776971a6431e2c5951f99`; `.test-runtime/r07-historical-boundaries-worktree-09bd5fa9.xml` SHA-256 `2b2a5029fc40c3edf24329e89e99ad18609022fbf4529cc1d827d3241d4a8300`. Pytest cache writes reported WinError 5; test results and XML were available.
+
+Current FAIL: `test_cas_f7_t_activation_enrollment_boundary.py::test_a1_wires_exact_two_post_committed_seams_and_supervised_drain` expects exactly two publication call sites; runtime has three. Historical failure was `ValueError: substring not found`, so the current failure has a different cause. `git blame` traces the third call to `add4e6813`, leased committed-batch resume, after durable checkpoint and runner/plan checks (runtime.py:1276–1313, chunk `9d954d`). F7-T A1 contract explicitly prohibits an unreviewed third seam. Existing leased resume test checks transcript/ACK ordering, no dispatch and quota stability, but does not directly assert publication identity or duplicate ingestion. Reconcile A1 with the leased batch path and prove committed-source identity, stale/rollback denial and duplicate publication behavior before altering the count oracle or removing the call. Existing SQL graph fixture requires `tmp_path`; no fresh behavioral verdict for the third seam in this slice. No production edits. Remaining historical selectors and full current R07 regression are open; R07 PARTIAL, ENFORCED OFF, release HOLD.
+
+### 2026-12-11 - UAR-02A detailed Goal contract candidate
+
+Parent `09bd5fa9`, current uncommitted worktree. Previous GoalService discovery was interrupted before a deliverable. Added [Goal contract candidate](docs/checkpoints/current/AOS2_UAR02A_GOAL_CONTRACT_20261211.md), mapping G01–G08 and GA01–GA04 to existing Session/UoW, durable turn, invocation, execution, Asset and ContextBuilder boundaries. Source inspection chunks `8f7271`, `c4d692`, `529b5f`, `fb6c2d`, `598baa`, `c92498` identified physical Session deletion with Asset retention guard, Project/Organization FK cascade and guest Session claim ownership changes. Goal audit retention and ownership disposition require reconciliation before integrated migration. Contract proposes lifecycle, revision/idempotency, verified evidence versus semantic claim/Owner attestation, bounded context, and five RED-first slices. Limits, retention disposition and field-level authority are proposed design decisions; no runtime implementation, migration or acceptance test executed in this slice. UAR-01 and base UAR-02 prerequisites remain open; MP-03/04 and current regression blockers remain outstanding. GA01–GA04 UNVERIFIED, ENFORCED OFF, release HOLD.
+
+### 2026-12-11 - R02 Provider adapter regression
+
+Parent `09bd5fa9`, current uncommitted MP-03/04 candidate. Windows project venv: 70/70 PASS, zero failures/errors/skips (2.053s, exit 0, chunk `10f7a9`). JUnit `.test-runtime/r02-provider-worktree-09bd5fa9.xml`, SHA-256 `c7a7ca67c28b17ff472c26ad5a9899b128fba3c969e93005d17025f0657b7831`, independently inspected. OpenAI/Ollama streaming 17/17, Gemini terminal 9/9, Gemini stream integrity 21/21, Gemini response errors 10/10, deadline clock 2/2, public error handling 11/11. Offline simulated provider responses, including HTTP mock transport, incomplete/malformed streams, terminal preservation and deterministic timeout. No real provider request, no U15 performance acceptance, and no production source changes in this slice. `git diff --check` PASS. R02 remains PARTIAL pending actual provider and composed candidate proof. Prior goal turn produced scoped evidence; this turn adds independent adapter-level coverage. ENFORCED OFF, release HOLD.
+
+### 2026-12-11 - R01/R04 readiness and warning regression
+
+Parent `09bd5fa9`, current uncommitted MP-03/04 candidate. Project venv on Windows: 21/21 PASS, zero failures/errors/skips (9.802s; exit 0, chunks `8a403e` and `3fc934`). JUnit `.test-runtime/r01-r04-worktree-09bd5fa9.xml`, SHA-256 `593b0a86bbb31a050f0d8d882adebee7c28e9831eadd56ccc045ea04481cc8b6`, inspected. Scope: 8 readiness tests using simulated dependencies, 8 Tool-risk tests (in-memory SQLite Project/Session/persisted user prompt, pre-dispatch warning ordering, interrupted lookup and SSE owner/turn scope), 4 selected auth guard contracts, 1 Owner CLI argument contract. Selected tests avoid the known inaccessible temporary-directory fixture. Actual Owner login/refresh, physical Desktop/MCP, invocation-bound HITL V2 and composed acceptance remain unverified on this candidate. No production source changes in this slice. R01/R04 remain PARTIAL; ENFORCED OFF, release HOLD.
+
+### 2026-12-11 - R02/R06 streaming and Memory regression
+
+Parent `09bd5fa9`, current uncommitted MP-03/04 candidate. Windows project venv, pytest scoped to `test_streaming_p0_regressions.py`, `test_ubq5b_provider_timeout_boundaries.py`, `test_p0_02_sse_disconnect_barriers.py`, `test_p0_02_direct_chat_terminal.py`, `test_p0_02_direct_commit_emission.py` and `test_ps_memory_selection_red.py`. Receipt `.test-runtime/r02-r06-worktree-09bd5fa9.xml` re-read: 24 total, 23 PASS, zero behavioral failures, 1 setup ERROR, zero skipped (10.634s; exit 1, original chunk `3984a7`). Streaming 5/5, provider timeout boundaries 3/3, SSE disconnect 3/3, DIRECT terminal 5/5, commit emission 5/5, Memory selection 2/3. `test_direct_memory_selection_current_revision_and_guard` did not execute because pytest setup encountered WinError 5 at `E:/DevCache/Temp/pytest-of-ADMIN`. Evidence covers architecture and simulated transport behavior; actual provider, file-backed Memory and composed restart remain unverified on this candidate. Prior checkpoint update was interrupted by compaction before execution. R02/R06 remain PARTIAL, ENFORCED OFF, release HOLD.
+
+### 2026-12-11 - R07 Desktop regression on current worktree
+
+Branch `development/personal-20261210`, parent `09bd5fa9` with uncommitted MP-03/04 changes listed by `git status --short`. Project venv, Windows, `python -m pytest -q cl/tests --junitxml=.test-runtime/r07-desktop-worktree-09bd5fa9.xml -p no:cacheprovider`: 469 collected, 346 PASS, 24 FAIL, 99 ERROR, zero skipped (21.77s; exit 1, chunk `59f565`). JUnit inspected: all 99 setup errors are WinError 5 on `E:/DevCache/Temp/pytest-of-ADMIN`; 21 failures report SQLite unable to open database file (2 auth and 19 pending-resume cases); 3 failures are real MCP fixture registration. Independent diagnostic of MCP cp1252 startup with live INFO log: 1 FAIL (1.12s), chunk `97f89d`, `.test-runtime/r07-mcp-diagnostic-09bd5fa9.xml`; both synthetic servers report `PermissionError, phase=NEGOTIATING`. Exact failing OS operation is not established by that sanitized log. No application defect established from these environment-limited failures; full Desktop regression remains FAIL/incomplete, no assertions changed. `git diff --name-only 379b33fa -- cl` shows two Desktop runtime files changed since the historical 469/469 candidate; old receipt cannot certify current candidate. `git diff --check` PASS. Next obtain an authorized test environment with working SQLite/temp and subprocess permissions for full regression; retain MP-03 file-backed and MP-04 F2 gates, AGENT Memory CLOSED, ENFORCED OFF, release HOLD.
+
+### 2026-12-11 - MP-03 SQLite diagnostic and MP-04 F2 outstanding
+
+Parent `09bd5fa9`, uncommitted candidate. MP-03 diagnostic: added a temporary in-memory variant while preserving the file-backed oracle. Actual run: 1 FAIL (3.40s), `.test-runtime/mp03-real-sql-memory-09bd5fa9.xml`, chunk `e684a9`. The accepted execution encountered `LEASE_RENEW_UNAVAILABLE`, caused by `MemoryAdmissionTransactionError` in the SQLite shared-connection ownership guard during heartbeat renewal. The reused UAR fixture renews every 0.01s and normally uses a file-backed database. This diagnostic does not establish file-backed behavior or a production defect. Removed the temporary variant and helper change; retained original file-backed test and transaction protection. File-backed proof remains NOT_RUN following the earlier temp-directory permission failure and rejected escalation. F2 synthetic durable-binding activation tests: created and consumed cases both behavioral RED (2 FAIL, 2.60s, `.test-runtime/mp04-f2-memory-red-behavior-09bd5fa9.xml`, prior chunk `f62f0b`). Prior attempted persistence.py patch was blocked by the platform with message `This tool call was blocked by OpenAI because we couldn't determine the safety status of the request.` No F2 production fix or GREEN established. These are synthetic inconsistent-state fixtures, not public ingress proof. Preserve AGENT Memory gate CLOSED; R01–R08 and applicable UAR acceptance incomplete; ENFORCED OFF, release HOLD.
+
+### 2026-12-11 - MP-04 recovery planning and active Tool batch admission
+
+Parent `09bd5fa9`, uncommitted candidate. F3-A validates selected Memory before consumed-handoff verification, budget start, Tool continuation or inference handoff. F1 checks the durable execution request before constructing a recovery plan; fresh F2 activation re-proves this plan. Synthetic RED selectors each failed because the expected typed rejection was absent. GREEN F3-A/F3-B and architecture: 50/50 PASS; combined F1/F3 regression: 71/71 PASS (2.08s, zero errors/skips), including both new cases. The 50 tests overlap the 71. JUnit receipts `.test-runtime/mp04-f3a-memory-red-09bd5fa9.xml`, `mp04-f3a-memory-green-09bd5fa9.xml`, `mp04-f1-memory-red-09bd5fa9.xml`, `mp04-f1-f3-memory-green-09bd5fa9.xml` inspected. Runtime SHA-256: recovery_execution.py `4a32a2088af2cc2c2de903d103a78c70c89f56c7777af60c950a934e7e7d945f`; recovery_planning.py `3f181d21f5a9d4c90e3415cc4ff50478fd26a429cc7dd35c25f6dcbd0c50e30c`. Public AGENT Memory remains closed. Scope is internal denial, not positive Memory recovery parity. F2 consumed replay skips fresh planning; atomic durable admission and missing-context-binding cases remain unverified. Real SQL integration test `test_ps_agent_memory_sql.py` remains unverified after prior temp-directory WinError 5 and escalation usage-limit rejection; SHA-256 `1c9f038429af7b0b40ccdfb396c89af1be2fb71ce71377cfaf0935df547c5f02`. No retry of denied escalation this turn. Next verify durable F2 and same-execution recovery binding, SQL behavior and public admission before expanding profile. R01–R08/UAR full candidate acceptance remains open, B4/PG01/release HOLD, ENFORCED OFF.
 
 ### 2026-12-11 - MP-03 fresh Agent Memory and MP-04 resume fencing
 
