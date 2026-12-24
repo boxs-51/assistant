@@ -1,4 +1,26 @@
 # CHECK_POINT_ACTION — assistant Project Work Ledger
+### 2026-12-24 — MP-05 isolated SQL regression and Skill source revalidation
+
+Verified on development/personal-20261210, HEAD 27f776c83566e6ddad0876cbb9811f59f4bb98f3 with the existing MP-05 dirty source diff; no production source was edited in this verification pass.
+
+Isolated test evidence (each pytest invocation used its own fresh --basetemp; all background jobs reached state=exited, exit_code=0, stdout complete, stderr empty):
+- test_ps_agent_memory_sql.py: 1/1 PASS.
+- test_ps_agent_context_retry.py: assigned Skill authority 6/6 PASS; Memory revision retry/fallback 6/6 PASS; owned loaded Skill source revalidation 15/15 PASS.
+- test_skill_context_integration.py: 4/4 PASS.
+- test_skill_contract_v2.py: 22/22 PASS.
+- test_t9_e_projection_cleanup.py: 20/20 PASS.
+- test_r12_f1_recovery_plan.py: 21/21 PASS.
+- test_r12_f2_recovery_activation.py: 10/10 PASS.
+- test_r12_f3a_recovery_execution.py: 15/15 PASS.
+Total scoped isolated evidence: 120/120 PASS.
+
+Skill adversarial cases cover current source, revoked visibility, changed instruction body, changed manifest/version, missing instruction file, retry/fallback and cold-worker historical Skill result revalidation. Memory cases cover stale revision denial, accepted current revision, correction/revoke during provider retry, durable checkpoint readback, and denial of Memory-bearing recovery at F1/F2/F3A boundaries.
+
+The earlier combined MP-05 run (68 PASS, 30 pytest setup ERROR/WinError 32) is not reclassified as a behavioral RED. The isolated matrix above did not reproduce WinError 32; this does not prove the concurrent/stale-handle race is fixed. No pytest process remained after the isolated jobs. No process was killed; no temp directory, ACL or TEMP/TMP configuration was changed.
+
+Commit boundary: no MP-05 source commit was created. runtime.py, persistence.py and recovery_execution.py contain mixed MP-05/UAR/B5 hunks; whole-file staging would incorrectly pull unaccepted workstreams into the MP-05 commit. The Git index is clean and all 74 pre-existing dirty paths are preserved. A selective-hunk commit requires a separately reviewed patch boundary. No source/test assertion was changed by this verification pass.
+
+MP-05 scoped SQL/Skill verification: PASS. Full MP-05/composed acceptance: IN_PROGRESS / NOT YET VERIFIED. AGENT Memory public gate CLOSED; B4 HOLD; RELEASE HOLD; ENFORCED OFF. No push, merge, deploy or live migration.
 ### 2026-12-24 — dependency graph 82-file worktree, S1/S2 commits, S3/S4 test blocker
 
 Current development branch: development/personal-20261210. Starting point for this audit: 09bd5fa9; after two isolated local commits HEAD is cc2ce668. The initial 82 dirty paths were classified into 15 behavior-root source files, 10 wiring/contract files, 34 regression/test files and 23 documentation/checkpoint files. Shared dependency roots are se/src/runtimes/agent/runtime.py, se/src/runtimes/agent/persistence.py, se/src/infrastructure/storage/repositories/agent.py and se/src/transport/gateway/api/v1/events_router.py; do not split their dependent hunks across commits without a reviewed staged-diff boundary.
