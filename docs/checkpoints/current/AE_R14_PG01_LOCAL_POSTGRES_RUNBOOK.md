@@ -75,3 +75,49 @@ This replaces the historical NOT_AVAILABLE status above, without erasing earlier
 - Full restart + Agent HITL + K1/K2 composition and complete CI matrix remain outside this PG-01 slice.
 
 [Detailed exact-backend receipt](AE_R14_PG01_REAL_PG_20261117.md).
+
+
+## 7. Windows profile A and deferred Linux WSL2 (2026-12-24)
+
+### Windows elevation boundary
+- Host terminal inherits the Host process token; Host status provides no elevation broker or alternate identity.
+- Rechecked identity: DESKTOP-D2TE8OM\ADMIN; Administrators SID is deny-only; integrity is Medium (S-1-16-8192); WindowsPrincipal.IsInRole(Administrator)=false. Current process is NOT elevated.
+- Administrator group membership alone is not elevation. Do not bypass UAC, manipulate tokens, change group membership or route privileged work through an unrelated process.
+- An authorized operator must open PowerShell through normal local UAC consent (Start menu > PowerShell > Run as administrator, or Start-Process powershell -Verb RunAs from an interactive desktop). Verify identity, group attributes, integrity and Administrator role from that exact session. Current Computer Bridge terminal cannot attach to or inherit that elevated window.
+- If a particular setup action requires elevation and no authorized elevated channel is available, hold only that action; continue offline checks and any valid standard-account path.
+
+### Windows profile A: Administrator provisions, restricted runtime
+- Prefer an existing approved standard local runtime account and owner-level provisioning. An Administrator may perform a specific account/ACL setup action only if that action cannot be done safely otherwise; this is not a prerequisite for all PG01 work. initdb and postgres.exe MUST execute as a dedicated restricted identity outside Administrators.
+- Runtime identity gets only Modify on its fresh PG01 data directory and read/execute on verified binaries. Provisioning principal retains minimum setup/cleanup rights.
+- Use a fresh Git-ignored .test-runtime directory; verify ACL inheritance and effective access. Never reuse an unverified cluster.
+- Use protected credential prompting; never put passwords or DSNs in arguments, scripts, history or logs. No Windows service, stored-credential Scheduled Task, firewall exception, remote listener or runas /savecred.
+- Bind 127.0.0.1 only; SCRAM-SHA-256; dedicated empty r14_pg01_* database; separate least-privilege test role; fsync, synchronous_commit and full_page_writes on; port 55000-55999.
+- Record binary version/hash, runtime SID, cluster path, PID, port, ACL and redacted preflight receipt. Never stop unrelated services/processes.
+- If policy prevents a restricted identity from running the bounded process, do not run PostgreSQL as Administrator; record blocker and remain HOLD.
+
+### Linux WSL2 design only
+- Target Ubuntu WSL2 as an independent future profile. Do not install WSL, enable optional features, create/download distro, install packages or run Linux PostgreSQL until separately authorized.
+- When authorized, use dedicated non-root Linux PostgreSQL identity, fresh Linux-native data directory, loopback, SCRAM, isolated DB/role and separate receipts. Never share data directories with Windows.
+- Require exact SHA/dependency/backend evidence and independent CR-02/R12 PASS, zero skips and cleanup proof on each OS. Cross-platform parity is not established by Windows-only tests.
+
+Decision: Windows profile A selected; profile B (PostgreSQL as Administrator) rejected. WSL2 selected for future design but installation/execution deferred. PG01 remains HOLD pending a verified restricted runtime identity and isolated environment; elevated-token proof is not a blanket prerequisite.
+
+## 8. Least-privilege continuation (2026-12-24)
+
+Section 7 records the earlier Bridge token state; it does not make elevation a prerequisite for all PG01 work. The requirement is a dedicated PostgreSQL runtime identity outside Administrators and narrowly scoped data-directory access. Any privileged setup action is separate and bounded.
+
+Current inventory at HEAD 59b5c3fe: asyncpg and PostgreSQL 18.7 binaries exist in .test-runtime/r14_pg01/pgsql/bin. Preflight uses shutil.which, so that directory must be added to the current process PATH for binary discovery; no machine-wide PATH change is needed. Mandatory-backend, opt-in and DSN are absent; no PG process, listener or fresh data directory exists. CodexSandboxOffline and CodexSandboxOnline are standard Users, but their ownership/logon suitability is unverified. The retained binary directory inherits BUILTIN\Users Write, so it is not trusted until a verified copy is staged with a narrow ACL.
+
+Least-privilege sequence: (1) verify an approved existing standard account's SID, group membership and effective token; (2) stage vendor-verified binaries where BUILTIN\Users cannot write; (3) create a fresh ignored data directory owned by runtime identity and grant Modify only there; (4) run initdb/postgres as that identity, loopback-only, SCRAM, dedicated DB/role, durability on, port 55000-55999; (5) inject DSN securely, set mandatory flags, run all PG01 selectors with zero skips and capture hash/SID/ACL/server/cleanup receipts.
+
+Do not send credentials in chat, create accounts or change ACLs without validating scope. If an existing standard identity cannot be launched through an authorized channel, stop at that boundary and request authority only for the exact missing operation. Never run PostgreSQL as Administrator or weaken ACLs.
+
+Offline evidence: PG01 integration 24 PASS / 6 explicit PG-gated SKIP; preflight architecture 5 PASS. These are not real PostgreSQL acceptance. Elevation is optional and operation-specific; real PG01 remains HOLD pending verified identity, protected binaries, fresh cluster and secure DSN.
+
+## 9. Historical Windows runtime-identity decision — approval withdrawn (2026-12-25)
+
+The 2026-12-24 note recording approval for CodexSandboxOffline is superseded. The Owner subsequently withdrew that approval and paused PG01. Do not use CodexSandboxOffline or CodexSandboxOnline as a PostgreSQL runtime identity unless the Owner gives a new, explicit approval.
+
+PG01Runtime was separately created as a standard local account (not a member of BUILTIN\\Administrators). Account creation is an observed fact only; it does not grant approval to use that account for PostgreSQL execution, provisioning, or ACL changes. Do not infer such authority.
+
+PG01 remains HOLD. No PostgreSQL process, cluster, database, DSN, ACL change, or account change is authorized by this historical note. Resume only after the Owner explicitly reauthorizes the exact runtime identity and execution boundary, and the required isolated OS sandbox is available. Never run PostgreSQL as Administrator or bypass UAC.
