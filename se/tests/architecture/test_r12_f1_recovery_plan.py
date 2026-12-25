@@ -21,6 +21,7 @@ from se.src.runtimes.agent.recovery_planning import (
     RecoveryPlanRejected,
 )
 from se.src.runtimes.agent.runtime import AgentRuntime
+from se.src.runtimes.context.memory_projection import AgentMemoryBinding
 from se.src.runtimes.agent.safe_point_reconstruction import (
     R7CSafePoint,
     SafePointReconstructionError,
@@ -392,6 +393,31 @@ async def test_r12_f1_empty_recovery_cut_is_read_only_and_deterministic():
     assert plan.target_connection_id is None
     assert plan.plan_fingerprint == recovery_plan_fingerprint(plan)
     assert uow.commit_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_r12_f1_selected_memory_rejects_before_recovery_plan():
+    execution = _execution()
+    execution.request = {"_server_memory_binding": AgentMemoryBinding(
+        owner_user_id="user-r12-f1",
+        session_id=execution.session_id,
+        execution_id=execution.id,
+        turn_id="qa-memory-turn",
+        refs=[{"memory_id": "a" * 64, "expected_revision": 1}],
+    ).model_dump(mode="json")}
+    service, uow, runtime = _service(
+        execution=execution,
+        checkpoint=_checkpoint(execution),
+        safe_point=_safe_point(),
+    )
+
+    with pytest.raises(RecoveryPlanRejected) as denied:
+        await service.build_recovery_plan(execution.id)
+
+    assert denied.value.code == "RECOVERY_MEMORY_SELECTION_UNSUPPORTED"
+    assert uow.commit_calls == 0
+    assert runtime.resolve_calls == []
+    assert runtime.reconcile_calls == []
 
 
 @pytest.mark.asyncio

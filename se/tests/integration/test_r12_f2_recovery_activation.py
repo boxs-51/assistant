@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+import se.src.infrastructure.storage.core.unit_of_work  # noqa: F401
 from se.src.infrastructure.storage.models.sql.agent import (
     AgentExecutionRecord,
     AgentSessionRecord,
@@ -37,6 +38,7 @@ from se.src.runtimes.agent.resume_claim import (
     ResumeClaimRejected,
 )
 from se.src.runtimes.agent.task_budget import TaskBudgetService
+from se.src.runtimes.context.memory_projection import AgentMemoryBinding
 
 
 class _Uow:
@@ -99,8 +101,13 @@ class _RejectConsumedClaimRepository(AgentRepository):
 
 
 async def _setup(tmp_path, name: str, *, repository_cls=AgentRepository):
+    database_url = (
+        "sqlite+aiosqlite:///:memory:"
+        if tmp_path is None
+        else f"sqlite+aiosqlite:///{(tmp_path / name).as_posix()}"
+    )
     engine = create_async_engine(
-        f"sqlite+aiosqlite:///{(tmp_path / name).as_posix()}",
+        database_url,
         connect_args={"timeout": 5},
     )
     async with engine.begin() as connection:
@@ -388,6 +395,93 @@ async def test_r12_f2_atomic_activation_and_consumed_replay_do_not_remint_lease(
             assert execution.lease_generation == first_generation
             assert execution.owner_instance_id == "worker-r12-f2"
             await uow.commit()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consumed", [False, True], ids=["created", "consumed"])
+async def test_r12_f2_durable_memory_binding_denies_activation(consumed):
+    engine, factory, store = await _setup(None, "")
+    takeover_at = datetime(2026, 10, 2, 7, 5, tzinfo=timezone.utc)
+    activation_now = takeover_at + timedelta(seconds=5)
+    execution_id = "exec-r12-f2-memory"
+    try:
+        await _seed_recovery_cut(
+            factory, store, execution_id=execution_id, takeover_at=takeover_at,
+        )
+        planner, plan, claim = await _plan_and_claim(
+            factory, store, execution_id=execution_id, now_utc=activation_now,
+            request_id="recover-r12-f2-memory",
+        )
+        spec = RecoveryActivationSpec(
+            plan=plan,
+            claim_id=claim.claim_id,
+            resume_request_id=claim.resume_request_id,
+            expected_claim_revision=claim.revision,
+            activation_owner_instance_id="worker-r12-f2-memory",
+            activation_now_utc=activation_now,
+            activation_lease_expires_at=activation_now + timedelta(seconds=30),
+        )
+        if consumed:
+            activated = await store.consume_recovery_claim(spec)
+            assert not activated.already_consumed
+
+        # Inject an inconsistent durable fixture after the plan was frozen.
+        # Public Agent Memory ingress is currently closed.
+        async with factory() as uow:
+            execution = await uow.agents.get_execution(execution_id)
+            persisted_claim = await uow.agents.get_resume_claim(claim.claim_id)
+            execution.request = {**execution.request, "_server_memory_binding": AgentMemoryBinding(
+                owner_user_id=plan.resolved_recovery_principal,
+                session_id=plan.session_id,
+                execution_id=execution_id,
+                turn_id="qa-memory-turn",
+                refs=[{"memory_id": "a" * 64, "expected_revision": 1}],
+            ).model_dump(mode="json")}
+            before = (
+                execution.state, execution.revision, execution.owner_instance_id,
+                execution.lease_generation, execution.lease_expires_at,
+                execution.current_checkpoint_id,
+            )
+            before_claim = persisted_claim.state
+            before_claim_revision = persisted_claim.revision
+            before_metadata = dict(persisted_claim.metadata_json or {})
+            await uow.commit()
+
+        with pytest.raises(ResumeClaimRejected) as denied:
+            if consumed:
+                # Consumed replay intentionally skips the fresh planner.
+                await AgentRecoveryActivationService(planner, store).activate(
+                    plan, claim_id=claim.claim_id,
+                    resume_request_id=claim.resume_request_id,
+                    expected_claim_revision=claim.revision,
+                    activation_owner_instance_id=spec.activation_owner_instance_id,
+                    activation_now_utc=activation_now + timedelta(seconds=1),
+                    activation_lease_expires_at=spec.activation_lease_expires_at,
+                )
+            else:
+                await store.consume_recovery_claim(spec)
+        assert denied.value.code == "RECOVERY_MEMORY_SELECTION_UNSUPPORTED"
+
+        async with factory() as uow:
+            execution = await uow.agents.get_execution(execution_id)
+            persisted_claim = await uow.agents.get_resume_claim(claim.claim_id)
+            assert (
+                execution.state, execution.revision, execution.owner_instance_id,
+                execution.lease_generation, execution.lease_expires_at,
+                execution.current_checkpoint_id,
+            ) == before
+            assert dict(persisted_claim.metadata_json or {}) == before_metadata
+            if consumed:
+                assert before_claim == ResumeClaimState.CONSUMED.value
+                assert persisted_claim.state == before_claim
+                assert persisted_claim.revision == before_claim_revision
+            else:
+                assert before_claim == ResumeClaimState.CREATED.value
+                assert persisted_claim.state == ResumeClaimState.REJECTED.value
+                assert persisted_claim.rejection_code == denied.value.code
+                assert persisted_claim.revision == before_claim_revision + 1
     finally:
         await engine.dispose()
 
