@@ -1017,6 +1017,13 @@ class AgentRuntime:
                 "Durable store cannot load committed tool results.",
             )
         record = await loader(context.execution_id, tool_call_id)
+        return self._committed_resume_slot(context, tool_call_id, record)
+
+    def _committed_resume_slot(
+        self, context: AgentExecutionContext, tool_call_id: str, record,
+        *, deferred_sources: list[str] | None = None,
+    ) -> ToolExecutionResult:
+        """Validate the same slot identity for individual and lease-fenced batch reads."""
         if (
             record is None
             or getattr(record, "commit_state", "PROVISIONAL") != "COMMITTED"
@@ -1029,22 +1036,15 @@ class AgentRuntime:
             )
         source_result_id = getattr(record, "id", None)
         if isinstance(source_result_id, str) and source_result_id:
-            self._schedule_f7t_publication_for_committed_result(
-                source_result_id=source_result_id,
-            )
-        return ToolExecutionResult(
-            execution_id=record.execution_id,
-            iteration=context.iteration,
-            invocation_id=record.invocation_id,
-            tool_call_id=record.tool_call_id,
-            capability_id=record.capability_id,
-            success=record.success,
-            output=record.output,
-            error_code=record.error_code,
-            error_message=record.error_message,
-            retryable=record.retryable,
-            metadata=dict(record.extra_metadata or {}),
-        )
+            if deferred_sources is None:
+                self._publish_resume_sources((source_result_id,))
+            else:
+                deferred_sources.append(source_result_id)
+        return self._committed_tool_result(record, context.iteration)
+
+    def _publish_resume_sources(self, source_ids: Sequence[str]) -> None:
+        for source_result_id in source_ids:
+            self._schedule_f7t_publication_for_committed_result(source_result_id=source_result_id)
 
     async def _execute_resume_plan_actions(
         self,
@@ -1052,8 +1052,8 @@ class AgentRuntime:
         plan: ResumePlan,
         *,
         fresh_lease=None,
-    ) -> tuple[ToolExecutionResult, ...]:
-        """Resolve every R7-D action without creating a new logical invocation."""
+    ) -> tuple[tuple[ToolExecutionResult, ...], tuple[str, ...]]:
+        """Resolve R7-D actions and return saved source IDs for post-checkpoint observation."""
 
         if self._durable_store is None:
             raise ResumeActivationError(
@@ -1082,17 +1082,27 @@ class AgentRuntime:
                 "Resume action ordering differs from canonical tool-call order.",
             )
 
-        saved_records = ()
+        by_tool_call: dict[str, ToolExecutionResult] = {}
+        deferred_sources: list[str] = []
         if fresh_lease is not None:
             saved_records = await self._durable_store.load_leased_resume_tool_results(
                 context, plan, fresh_lease, catalog=self.personal_agent_catalog,
-                allow_dispatch=True,
+                **({"allow_dispatch": True} if plan.has_tool_dispatch_actions else {}),
             )
-        by_tool_call: dict[str, ToolExecutionResult] = {
-            tool_call_id: self._committed_tool_result(record, context.iteration)
-            for tool_call_id, record in zip(ordered_ids, saved_records)
-            if record is not None
-        }
+            pending_ids = {
+                action.tool_call_id for action in actions
+                if action.action is not ResumeInvocationActionKind.REUSE_COMMITTED
+            }
+            if len(saved_records) != len(ordered_ids):
+                raise ResumeActivationError("STALE_RESUME_PLAN", "Incomplete leased Tool batch.")
+            for tool_call_id, record in zip(ordered_ids, saved_records):
+                if tool_call_id in pending_ids:
+                    if record is not None:
+                        raise ResumeActivationError("STALE_RESUME_PLAN", "Pending Tool already has a result.")
+                    continue
+                by_tool_call[tool_call_id] = self._committed_resume_slot(
+                    context, tool_call_id, record, deferred_sources=deferred_sources,
+                )
         action_ids = {item.tool_call_id for item in actions}
         for tool_call_id in ordered_ids:
             if tool_call_id in action_ids or tool_call_id in by_tool_call:
@@ -1240,9 +1250,9 @@ class AgentRuntime:
                 "R7_CONTINUATION_RESULT_CONFLICT",
                 "Resume action batch did not produce complete committed coverage.",
             )
-        return tuple(
-            by_tool_call[tool_call_id]
-            for tool_call_id in ordered_ids
+        return (
+            tuple(by_tool_call[tool_call_id] for tool_call_id in ordered_ids),
+            tuple(deferred_sources),
         )
 
     async def prepare_claimed_resume_activation(self, context, *, plan, consumed, fresh_lease=None):
@@ -1283,24 +1293,18 @@ class AgentRuntime:
 
         context.begin_iteration_budget()
         try:
-            records = ()
-            if fresh_lease is not None and plan.has_tool_dispatch_actions:
-                await self._durable_store.require_leased_resume_dispatch_receipts(
-                    context, plan, fresh_lease, catalog=self.personal_agent_catalog)
+            deferred_source_ids = ()
+            if fresh_lease is None:
+                resumed_results, deferred_source_ids = await self._execute_resume_plan_actions(context, plan)
+            elif plan.ordered_tool_call_ids or plan.invocation_actions:
+                if plan.has_tool_dispatch_actions:
+                    await self._durable_store.require_leased_resume_dispatch_receipts(
+                        context, plan, fresh_lease, catalog=self.personal_agent_catalog)
                 seed = self._runner_context_fingerprint(context)
-                resumed_results = await self._execute_resume_plan_actions(
+                resumed_results, deferred_source_ids = await self._execute_resume_plan_actions(
                     context, plan, fresh_lease=fresh_lease,
                 )
                 self._require_local_runner_seed(context, seed)
-            elif fresh_lease is None:
-                resumed_results = await self._execute_resume_plan_actions(context, plan)
-            elif plan.ordered_tool_call_ids or plan.invocation_actions:
-                seed = self._runner_context_fingerprint(context)
-                records = await self._durable_store.load_leased_resume_tool_results(
-                    context, plan, fresh_lease, catalog=self.personal_agent_catalog,
-                )
-                self._require_local_runner_seed(context, seed)
-                resumed_results = tuple(self._committed_tool_result(row, context.iteration) for row in records)
             else:
                 resumed_results = ()
             transcript = [
@@ -1322,8 +1326,7 @@ class AgentRuntime:
                 self._require_local_runner_seed(context, expected_seed)
                 if resume_plan_fingerprint(plan) != plan.plan_fingerprint:
                     raise LeaseAuthorityConflictError("RESUME_PLAN_CHANGED", "Resume plan changed during checkpoint.")
-            for record in records:
-                self._schedule_f7t_publication_for_committed_result(source_result_id=record.id)
+            self._publish_resume_sources(deferred_source_ids)
             return resumed_results
         finally:
             context.clear_iteration_budget()

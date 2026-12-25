@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -164,3 +165,134 @@ async def test_quiesce_cancels_owned_publication_and_rejects_new_scheduling():
     assert repeated is not None
     await asyncio.sleep(0)
     assert canonicalizer.calls == ["result-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch_kind", ["mixed", "committed"])
+@pytest.mark.parametrize("checkpoint_outcome", ["success", "rollback", "seed_changed", "plan_changed"])
+async def test_leased_resume_observes_saved_and_continued_durable_sources(batch_kind, checkpoint_outcome):
+    from dataclasses import replace
+    from se.src.domain.schemas.agent import AgentDefinition
+    from se.src.domain.schemas.renewable_task_lease import RenewableTaskLease
+    from se.src.runtimes.agent.contracts.resume import (
+        ResumeInvocationActionKind, resume_plan_fingerprint,
+    )
+    from se.src.runtimes.agent.persistence import LeaseAuthorityConflictError
+    from se.tests.architecture.test_r7_f4_claimed_resume_actions import (
+        _ContinuationExecutor, _Store, _action, _consumed,
+        _context as resume_context, _plan,
+    )
+
+    plan = _plan()
+    if batch_kind == "committed":
+        plan = replace(plan, invocation_actions=tuple(
+            _action(ordinal, ResumeInvocationActionKind.REUSE_COMMITTED)
+            for ordinal in range(len(plan.ordered_tool_call_ids))
+        ))
+        plan = replace(plan, plan_fingerprint=resume_plan_fingerprint(plan))
+    context = resume_context(plan)
+    context.agent = AgentDefinition(name=plan.agent_id, goal="resume", instruction="test")
+    context.restore_active_budget(plan.remaining_active_budget_seconds)
+    context.tool_calls_used = 3
+    store = _Store(plan)
+    saved = store.results[plan.ordered_tool_call_ids[0]]
+    saved.id = "durable-saved"
+    saved_records = [saved, None, None]
+    if batch_kind == "committed":
+        for action in plan.invocation_actions[1:]:
+            row = SimpleNamespace(**vars(saved))
+            row.id = f"durable-{action.tool_call_id}"
+            row.invocation_id = action.invocation_id
+            row.tool_call_id = action.tool_call_id
+            row.capability_id = action.capability_id
+            row.output = {"ordinal": action.ordinal}
+            saved_records[action.ordinal] = row
+            store.results[action.tool_call_id] = row
+    store.load_leased_resume_tool_results = AsyncMock(return_value=tuple(saved_records))
+    saved_ids = [row.id for row in saved_records if row is not None]
+    store.require_leased_resume_dispatch_receipts = AsyncMock()
+    executor = _ContinuationExecutor()
+
+    async def continue_batch(context, actions, **kwargs):
+        results = []
+        for action in actions:
+            result = await executor.continue_invocation(context, action)
+            store.results[action.tool_call_id] = SimpleNamespace(
+                **result.model_dump(exclude={"metadata"}),
+                extra_metadata=result.metadata,
+                id=f"durable-{action.tool_call_id}",
+                commit_state="COMMITTED",
+            )
+            results.append(result)
+        return tuple(results)
+
+    async def load_committed(execution_id, tool_call_id, **kwargs):
+        assert execution_id == context.execution_id
+        return store.results.get(tool_call_id)
+
+    store.load_committed_tool_result = AsyncMock(side_effect=load_committed)
+    canonicalizer = _BlockingCanonicalizer()
+    runtime = _runtime(canonicalizer)
+    runtime._durable_store = store
+    runtime._tool_execution = SimpleNamespace(
+        continue_invocations=AsyncMock(side_effect=continue_batch),
+    )
+    lease = RenewableTaskLease("fixture-owner", 1, "fixture-task", "fixture-branch", 1)
+    consumed = replace(_consumed(plan), renewable_lease=lease)
+    fresh_lease = lease.projection_fence(context.execution_id)
+    runtime._owned_resume_operations[asyncio.current_task()] = (
+        context, plan, consumed, fresh_lease, "prepare",
+    )
+    runtime._activate_claimed_resume_context = AsyncMock()
+
+    async def checkpoint(context, transcript, **kwargs):
+        assert kwargs["fresh_lease"] == fresh_lease
+        assert [item.tool_call_id for item in transcript if item.role == "tool"] == list(plan.ordered_tool_call_ids)
+        await asyncio.sleep(0)
+        assert not set(saved_ids).intersection(canonicalizer.calls)
+        if checkpoint_outcome == "rollback":
+            raise RuntimeError("synthetic checkpoint rollback")
+        if checkpoint_outcome == "seed_changed":
+            context.metadata["changed"] = True
+        if checkpoint_outcome == "plan_changed":
+            # Fault injection against the frozen plan; exercise the final recheck.
+            object.__setattr__(plan, "correlation_id", "changed-plan")
+
+    runtime._persist_execution_checkpoint = AsyncMock(side_effect=checkpoint)
+
+    try:
+        if checkpoint_outcome == "success":
+            results = await runtime._prepare_claimed_resume_activation(
+                context, plan=plan, consumed=consumed, fresh_lease=fresh_lease,
+            )
+            assert [result.tool_call_id for result in results] == list(plan.ordered_tool_call_ids)
+        else:
+            error = RuntimeError if checkpoint_outcome == "rollback" else LeaseAuthorityConflictError
+            message = {
+                "rollback": "synthetic checkpoint rollback",
+                "seed_changed": "Runtime seed changed",
+                "plan_changed": "Resume plan changed",
+            }[checkpoint_outcome]
+            with pytest.raises(error, match=message):
+                await runtime._prepare_claimed_resume_activation(
+                    context, plan=plan, consumed=consumed, fresh_lease=fresh_lease,
+                )
+        runtime._persist_execution_checkpoint.assert_awaited_once()
+        load_options = {"allow_dispatch": True} if batch_kind == "mixed" else {}
+        store.load_leased_resume_tool_results.assert_awaited_once_with(
+            context, plan, fresh_lease, catalog=runtime.personal_agent_catalog,
+            **load_options,
+        )
+        expected_continued = list(plan.ordered_tool_call_ids[1:]) if batch_kind == "mixed" else []
+        assert [action.tool_call_id for action in executor.continued] == expected_continued
+        assert executor.ordinary_execute_calls == 0
+        assert context.tool_calls_used == 3
+        assert not canonicalizer.release.is_set()
+        await asyncio.sleep(0)
+        expected = [f"durable-{call_id}" for call_id in expected_continued]
+        if checkpoint_outcome == "success":
+            expected.extend(saved_ids)
+        assert sorted(canonicalizer.calls) == sorted(expected)
+    finally:
+        runtime._owned_resume_operations.pop(asyncio.current_task(), None)
+        await runtime.quiesce_f7t_publication()
