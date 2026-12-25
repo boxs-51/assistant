@@ -546,6 +546,8 @@ class _CaptureCapabilityRuntime:
         self.kwargs = kwargs
         return SimpleNamespace(
             invocation_id=kwargs["invocation_id"],
+            capability_id=kwargs["capability_id"],
+            success=True,
             output={"ok": True},
             metadata={},
         )
@@ -554,6 +556,7 @@ class _CaptureCapabilityRuntime:
 class _AgentContext:
     def __init__(self, *, connection_id=None, client_id=None):
         self.execution_id = "agent-exec"
+        self.chat_turn_id = None
         self.agent_id = "agent-sbx2"
         self.connection_id = connection_id
         self.identity = Identity(user_id="user-sbx2", auth_type="jwt")
@@ -729,6 +732,8 @@ async def test_sbx2_agent_runtime_releases_execution_sandbox_on_every_exit(
     )
     context = SimpleNamespace(
         execution_id="exec-runtime",
+        input={},
+        task_id=None,
         identity=Identity(user_id="user-sbx2", auth_type="jwt"),
     )
 
