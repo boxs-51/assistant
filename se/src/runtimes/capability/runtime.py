@@ -74,6 +74,7 @@ from ...runtimes.connection.realtime import (
     RemoteDispatchAuthorityUnavailable,
 )
 from ...runtimes.connection.multiplexer import RemoteConnectionLost
+from ...runtimes.connection.protocol import CAPABILITY_AUTHORITY_V1
 from ...domain.schemas.identity import Identity
 from ...domain.schemas.event import BaseEvent
 from ...application.policy.authorization import AuthorizationService
@@ -551,6 +552,7 @@ class CapabilityRuntime(BaseRuntime):
         expected_request_fingerprint: str,
         cancellation_event: asyncio.Event | None = None,
         continuation_dispatch_guard: ContinuationDispatchGuard | None = None,
+        require_post_approval_authority: bool = False,
         chat_turn_id: str | None = None,
     ) -> CapabilityResult:
         """Continue one durable logical invocation by creating exactly one attempt.
@@ -647,6 +649,17 @@ class CapabilityRuntime(BaseRuntime):
             invocation,
             target_connection_id=target_connection_id,
         )
+        if require_post_approval_authority and (
+            continuation_dispatch_guard is None
+            or self.connection_registry.get(target_connection_id).metadata.get(CAPABILITY_AUTHORITY_V1) is not True
+        ):
+            # Fail before allocating a new attempt. An older Desktop cannot
+            # prove the runner is still authorized after a local approval.
+            raise CapabilityContinuationDispatchGuardError(
+                "CONTINUATION_AUTHORITY_UNAVAILABLE",
+                "Resuming this Tool requires a final authority check on Desktop.",
+                retryable=True,
+            )
 
         context = CapabilityExecutionContext.create(
             identity=None,
@@ -726,6 +739,7 @@ class CapabilityRuntime(BaseRuntime):
             driver,
             invocation,
             continuation_dispatch_guard=continuation_dispatch_guard,
+            require_post_approval_authority=require_post_approval_authority,
             selected_implementation_id=implementation.implementation_id,
             target_connection_id=target_connection_id,
             origin_connection_id=continuation_origin_connection_id,
@@ -2588,8 +2602,8 @@ class CapabilityRuntime(BaseRuntime):
                     wait_reason=CapabilityWaitReason.CONNECTION,
                     attempt_id=attempt.attempt_id,
                     error=error,
-                    # The guard proves this attempt did not send. Earlier
-                    # attempts retain their durable remote outcome.
+                    # The guard refused the frame or denied the final call
+                    # before the local effect. Preserve any prior uncertainty.
                     remote_outcome_state=previous_remote_outcome,
                 )
                 raise

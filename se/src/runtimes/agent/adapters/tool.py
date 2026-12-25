@@ -378,6 +378,8 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                 continuation_dispatch_guard=(
                     continuation_dispatch_guard
                 ),
+                **({"require_post_approval_authority": True}
+                   if continuation_dispatch_guard is not None else {}),
                 chat_turn_id=context.chat_turn_id,
             )
         except asyncio.CancelledError:
