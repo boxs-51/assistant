@@ -10,6 +10,7 @@ from se.src.agent.registry import AgentRegistry
 from se.src.application.policy.authorization import AuthorizationService
 from se.src.domain.schemas.agent_execution import AgentExecutionLimits
 from se.src.domain.schemas.identity import Identity
+from se.src.provider.exceptions import ProviderRecoveryAuthorityLostError
 from se.src.runtimes.agent.adapters.policy import RegistryAgentToolPolicy
 from se.src.runtimes.agent.assembly import DefaultAgentContextAssembler
 from se.src.runtimes.agent.capabilities import (
@@ -420,6 +421,110 @@ async def test_coordinator_context_has_direct_tools_and_skill_descriptions():
     assert not container.support_loader.is_loaded("skill-command-safety")
     assert not container.support_loader.is_loaded("skill-web-research")
     assert "Do not call another agent" in assembled.system_prompt.content
+
+    guard = assembled.context_pre_attempt_guard
+    assert guard is not None
+    assert "context_pre_attempt_guard" not in assembled.model_dump()
+    await guard()
+    protected = catalog.get_definition("skill-web-research").model_copy(
+        update={"required_scopes": ["skill:private"]}
+    )
+    catalog.register_definition(protected, allow_update=True)
+    with pytest.raises(ProviderRecoveryAuthorityLostError) as denied:
+        await guard()
+    assert denied.value.reason_code == "AGENT_SKILL_CONTEXT_CHANGED"
+    assert not container.support_loader.is_loaded("skill-web-research")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked", [False, True])
+@pytest.mark.parametrize("advertise", [False, True])
+@pytest.mark.parametrize("body_changed", [False, True])
+@pytest.mark.parametrize("cold_worker", [False, True])
+async def test_previous_skill_load_result_requires_current_visibility(
+    revoked, advertise, body_changed, cold_worker,
+):
+    runtime, catalog, _result, container = _runtime_and_container()
+    runtime.routing_policy = CapabilityRoutingPolicy()
+    container.agent_registry = AgentRegistry()
+    container.agent_runtime = SimpleNamespace()
+    register_builtin_support(container)
+    agent = container.agent_registry.get("agent-coordinator")
+    identity = _guest()
+    execution_id = "exec-skill-history"
+    result = await runtime.execute_capability(
+        capability_id="skill.load",
+        arguments={"skill_id": "skill-command-safety"},
+        identity=identity,
+        execution_id=execution_id,
+        caller_agent_execution_id=execution_id,
+    )
+    assert result.output["instruction"]
+    if cold_worker:
+        runtime, catalog, _result, container = _runtime_and_container()
+        runtime.routing_policy = CapabilityRoutingPolicy()
+        container.agent_registry = AgentRegistry()
+        container.agent_runtime = SimpleNamespace()
+        register_builtin_support(container)
+        agent = container.agent_registry.get("agent-coordinator")
+        assert not container.support_loader.is_loaded("skill-command-safety")
+    if not advertise:
+        agent = agent.model_copy(update={"tools": [tool for tool in agent.tools if tool != "skill.load"]})
+        container.agent_registry.register(agent)
+    if revoked:
+        protected = catalog.get_definition("skill-command-safety").model_copy(
+            update={"required_scopes": ["skill:private"]}
+        )
+        catalog.register_definition(protected, allow_update=True)
+    policy = RegistryAgentToolPolicy(
+        container.agent_registry, runtime.registry, runtime.authorization,
+        capability_catalog=catalog,
+    )
+    assembler = DefaultAgentContextAssembler(
+        DefaultAgentSystemPromptProvider(),
+        RegistryAgentCapabilityResolver(
+            agent_registry=container.agent_registry,
+            capability_registry=runtime.registry,
+            capability_catalog=catalog,
+            tool_policy=policy,
+        ),
+        RegistryAgentSkillResolver(
+            agent_registry=container.agent_registry,
+            capability_catalog=catalog,
+            authorization=runtime.authorization,
+            skill_loader=container.support_loader.load_skill,
+        ),
+    )
+    context = AgentExecutionContext.create(
+        execution_id=execution_id, agent_id=agent.name,
+        session_id="session-skill-history", correlation_id="corr-skill-history",
+        identity=identity, limits=AgentExecutionLimits(), agent=agent,
+    )
+    content = dict(result.output)
+    if body_changed:
+        content["instruction"] = "Synthetic noncanonical instruction."
+    history = [{
+        "role": "tool", "name": "skill.load", "tool_call_id": "call-skill-history",
+        "content": content, "metadata": {"success": True},
+    }]
+
+    async def prepare_attempt():
+        snapshot = await assembler.assemble(context=context, prior_messages=history)
+        assert ("skill.load" in [tool.name for tool in snapshot.tools]) is advertise
+        assert snapshot.context_pre_attempt_guard is not None
+        await snapshot.context_pre_attempt_guard()
+        return snapshot
+
+    if revoked or body_changed:
+        with pytest.raises(ProviderRecoveryAuthorityLostError) as denied:
+            await prepare_attempt()
+        assert denied.value.reason_code == "AGENT_SKILL_CONTEXT_CHANGED"
+    else:
+        snapshot = await prepare_attempt()
+        assert snapshot.messages[-1].content["instruction"] == result.output["instruction"]
+    if cold_worker:
+        assert container.support_loader.is_loaded("skill-command-safety") is not revoked
+    assert not container.support_loader.is_loaded("skill-web-research")
 
 
 @pytest.mark.asyncio
