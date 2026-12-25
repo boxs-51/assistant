@@ -1074,6 +1074,7 @@ async def test_r7_g_real_recovery_checkpoint_releases_task_budget_and_keeps_clai
         context = await store.prepare_resume_plan_context(
             plan,
             identity=identity,
+            agent=AgentDefinition(name=AGENT, goal="Read fixture", instruction="Read the synthetic record."),
         )
         claim = await store.get_or_create_resume_claim(
             _intent(plan, "rr-r7g-real-recovery")
