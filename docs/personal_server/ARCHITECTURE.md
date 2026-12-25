@@ -2,6 +2,18 @@
 
 PS-DOC-02 v1.0 · Kiến trúc đề xuất và đối chiếu mã ở `b0a7d21b` · [Phạm vi](README.md) · [Nghiệm thu](ACCEPTANCE.md)
 
+## Sau rà soát reconnect · 16/12/2026
+
+[Ứng viên a5cdf9a1](../checkpoints/current/PS_PERSONAL_A5CDF9A1_20261216.md) · RELEASE HOLD, ENFORCED OFF.
+
+Sau mỗi lần Desktop đăng ký, Gateway quét tối đa hai trang, mỗi trang tám kết quả theo Owner, Client và Session. Con trỏ luân phiên trong bộ nhớ của worker. Lúc Agent gốc ghi xong checkpoint chờ, Store đánh thức kết nối cùng phạm vi để đọc lại riêng Task từ đầu. Thông báo có thể gộp theo Task và tự hủy theo socket. SQL vẫn quyết định quyền ghi từng kết quả. Kiểm lại biên nhận quota của Tool tại mọi cấp. Phạm vi này dùng một worker trên loopback.
+
+## Đối soát Tool của Agent con · 16/12/2026
+
+[Ứng viên 094c3353](../checkpoints/current/PS_PERSONAL_094C3353_20261216.md) · Personal một Owner, loopback, ENFORCED OFF, release HOLD.
+
+Khi mất phản hồi của Tool ở Agent con, execution gọi Tool chờ CONNECTION và cha chờ AGENT. Capability ủy quyền chờ DEPENDENCY. Sau khi Desktop đăng ký, Gateway hỏi lại đúng invocation ngoài giao dịch SQL. Trong giao dịch mới, Store kiểm lại quyền và chuỗi ủy quyền trước khi ghi terminal ở CapabilityInvocation. Quyền tiếp tục execution cần được chứng minh riêng.
+
 ## 1. Kiến trúc quan sát được
 
 Desktop Client có Gateway client, WebView bridge và Capability/HITL cục bộ. Server FastAPI lắp Auth, Chat, Session, Agent, Capability và Provider trong một tiến trình qua ApplicationContainer và RuntimeKernel. Personal launcher ghim loopback, một worker, auth bật và guest tắt. Nhánh hiện tại vẫn khởi tạo cả hai đường DIRECT và AgentRuntime. [Client entrypoint](../../cl/src/main.py) · [ClientRuntime](../../cl/src/core/client_runtime.py) · [Gateway/Container wiring](../../se/src/main.py) · [Personal launcher](../../se/src/personal_server.py)
@@ -57,7 +69,11 @@ Một agent loop có thể tích hợp tool và dừng tại kết quả cuối.
 
 Lát cảnh báo rủi ro cho Personal đọc quy định Project và Session từ nguồn đã xác minh, đánh giá tại điểm gọi driver chung và gắn cảnh báo vào lượt chat. Tool chỉ đọc vẫn được đối chiếu với quy định tài nguyên. [Hợp đồng cảnh báo](TOOL_RISK.md)
 
-Trên tuyến Agent có lease đang thử nghiệm, Server lưu lô ToolCall vào iteration trước khi tính quota. Lần gửi đầu kiểm các bản ghi đã lưu, quyền runner và lease. Với Remote Tool, Server kiểm trước frame WebSocket và xác nhận lại đúng lần gửi khi Desktop đã qua HITL, ngay trước lúc Desktop kiểm đăng ký và gọi driver. Tiếp tục Tool đang chờ và vòng đời consent theo UAR-03 vẫn cần nghiệm thu riêng. [Kế hoạch và bằng chứng](IMPLEMENTATION.md#kiểm-quyền-server-ở-bước-cuối-sau-hitl)
+Trên tuyến Agent có lease đang thử nghiệm, Server lưu lô ToolCall vào iteration trước khi tính quota. Lần gửi đầu kiểm các bản ghi đã lưu, quyền runner và lease. Với Remote Tool, Server kiểm trước frame WebSocket và xác nhận lại đúng lần gửi khi Desktop đã qua HITL, ngay trước lúc Desktop kiểm đăng ký và gọi driver. Bước xác nhận này cũng áp dụng khi R7 tiếp tục Tool và khi R12-F3 khôi phục Tool có kiểm quyền. Nếu Desktop đã có kết quả terminal, nó chờ xác nhận cho lần gửi mới rồi mới trả lại kết quả, không gọi lại driver. Vòng đời consent theo UAR-03 còn mở. [Lần gửi đầu](IMPLEMENTATION.md#kiểm-quyền-server-ở-bước-cuối-sau-hitl) · [Tiếp tục và đọc lại](../checkpoints/current/PS_PERSONAL_CB45FA43_20261213.md)
+
+[Ứng viên 83c10468](../checkpoints/current/PS_PERSONAL_83C10468_20261214.md) cho Agent con dùng chung nhánh với cha trên runner thử nghiệm. Execution con có lease riêng và một suất song song. Cha giữ vị trí đầu nhánh. Trước khi giao việc, gửi suy luận, gọi Tool hoặc ghi kết quả, runtime xác minh chuỗi quyền của cha. Khi dừng đột ngột ở bước chuẩn bị suy luận của con, recovery đã trả suất của cả hai sau khi hết lease trong fixture SQLite. Chưa bật runner này làm tuyến mặc định.
+
+[Ứng viên a4ba3459](../checkpoints/current/PS_PERSONAL_A4BA3459_20261213.md) cho phép Tool chạy dài trên runner có lease trong deadline của execution và iteration. Trước lúc gọi, runtime kiểm lại đăng ký, driver và implementation đã duyệt. Khi đọc lại Skill cục bộ đã nạp để gửi Provider, kể cả retry và fallback, hệ thống xác minh manifest và nội dung instruction. Mất tệp hoặc thay đổi nội dung sẽ chặn gửi bản cũ. Kết quả đã ghi ở lượt trước được giữ nguyên.
 
 Với Task Personal lần chạy đầu, runtime lưu định danh profile SQLite và định danh lượt khởi động vào execution. Khi Owner hủy sau crash, TaskBudget chỉ kết thúc root execution còn ở revision đầu nếu bản ghi thuộc cùng profile và lượt khởi động trước. Task, execution và số suất đang dùng cập nhật cùng giao dịch. File khóa mang định danh profile riêng cho từng bộ dữ liệu. Lịch sử invocation được giữ để đối soát kết quả bên ngoài. [Personal lifespan](../../se/src/personal_server.py) · [TaskBudget](../../se/src/runtimes/agent/task_budget.py)
 

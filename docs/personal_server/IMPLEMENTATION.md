@@ -2,6 +2,20 @@
 
 Baseline b0a7d21b · 08/12/2026 · Local development
 
+## Sau rà soát reconnect · 16/12/2026
+
+[Ứng viên a5cdf9a1](../checkpoints/current/PS_PERSONAL_A5CDF9A1_20261216.md) · RELEASE HOLD, ENFORCED OFF.
+
+Giữ R13 và đường WAITING đã kiểm ở 094c3353. Sáu tệp mới thay đổi trong Gateway, Agent, Store, Repository và bộ kiểm thử. Với lô hỗn hợp, chọn Tool theo từng invocation. Sau khi Agent cha ghi xong checkpoint, kiểm riêng Task vừa sẵn sàng trên kết nối còn mở. Kiểm lại fingerprint của biên nhận TOOL_CALL ở từng cấp trước khi ghi kết quả. Giữ giới hạn 16 lần hỏi cho mỗi đăng ký và chuyển trang theo Owner, Desktop và Session. [Kiểm thử Gateway](../../se/tests/transport/test_b5_client_ready_reconciliation.py) · [WebSocket thật](../../se/tests/e2e/test_uar01b4_child_reconnect.py)
+
+## Các mốc triển khai trước đó
+
+Ứng viên [83c10468](../checkpoints/current/PS_PERSONAL_83C10468_20261214.md) ngày 14/12/2026 kiểm tra quyền trước khi cấp execution con trong Task có lease. Mỗi cấp kiểm lại chuỗi ủy quyền đến cha, quyền của Owner và ToolCall đã tính quota. Hồi quy gồm 29 ID mới, 25 ca PostgreSQL bổ sung và recovery qua bốn tiến trình SQLite. [Sổ bằng chứng](../checkpoints/current/PS_PERSONAL_83C10468_RECEIPTS_20261214.json) ghi 476/476 Desktop, 4.870/4.903 Server sau chạy lại E2E và ghép PG theo ID. Vẫn còn 23 FAIL, 10 SKIP và một lần Gateway khởi động trễ cần theo dõi. M1 đạt trên dữ liệu thử. M2–M5 và R07 còn mở. RELEASE HOLD, ENFORCED OFF, Multi-Channel đóng.
+
+Mốc trước [a4ba3459](../checkpoints/current/PS_PERSONAL_A4BA3459_20261213.md) ngày 14/12/2026 mở Tool chạy dài có kiểm lease, kiểm lại đăng ký và driver trước dispatch, xác minh nguồn Skill cục bộ trước mỗi lần gửi Provider. [Sổ theo SHA](../checkpoints/current/PS_PERSONAL_A4BA3459_RECEIPTS_20261213.json) ghi 476/476 Desktop và 4.841/4.874 Server sau ghép PG theo ID. Đã thử cả thao tác hủy Task sau khi execution hết lease qua hai lần restart. M1 đạt trong môi trường thử. R07, M2–M5 và release giữ HOLD. ENFORCED OFF. Multi-Channel đóng.
+
+Lượt [cb45fa43](../checkpoints/current/PS_PERSONAL_CB45FA43_20261213.md) kiểm quyền sau HITL khi tiếp tục Tool và khi Desktop trả lại kết quả đã lưu. [Lượt be4aab42](../checkpoints/current/PS_PERSONAL_BE4AAB42_20261213.md) kiểm tra recovery khi execution mất chủ. [Lượt e8966d2d](../checkpoints/current/PS_PERSONAL_E8966D2D_20261212.md) kiểm tra cảnh báo ba nguồn trước MCP, quyền B5 và chuỗi WebView2 đến restore. [Lượt ef446b34](../checkpoints/current/PS_PERSONAL_EF446B34_20261212.md) ghi thay đổi ban đầu ở resume và Client. Các kết quả bên dưới giữ nguyên phạm vi theo từng ứng viên.
+
 | Bước | Thay đổi và phụ thuộc | Điều kiện xác minh |
 | --- | --- | --- |
 | 1 · Tài liệu | Hoàn thiện kiến trúc Personal và hợp đồng cảnh báo theo Session/dự án. Giữ mốc nghiệm thu R01–R08, không đổi cờ UAR. | Truy vết PS-RW-01–04 tới mã và test. |
@@ -11,6 +25,16 @@ Baseline b0a7d21b · 08/12/2026 · Local development
 | 5 · Kiểm chứng Personal | Chạy test mới, hồi quy auth/chat/capability và smoke boot/readiness có thể tái lập. Ghi bằng chứng và khoảng trống môi trường. | Chỉ đánh dấu ổn định khi ứng viên đạt [R01–R08](ACCEPTANCE.md) và các gate UAR hiện hành. |
 
 Quay lui bằng cách tắt `tool_risk.enabled` hoặc hoàn nguyên lát mã/tài liệu. Lát cảnh báo dùng cấu hình và model SQL hiện hữu. Các mốc triển khai thực tế, provider thật, phục hồi trên dữ liệu Owner và thay đổi `ENFORCED` tuân theo gate đã ghi ở [runbook](RUNBOOK.md). Các điểm Personal và UAR đang chờ xác minh giữ nguyên trong [roadmap](../checkpoints/current/PS_COMPLETE_V1_ROADMAP_20261124.md).
+
+## Đối soát Tool của Agent con · 16/12/2026
+
+[Ứng viên 094c3353](../checkpoints/current/PS_PERSONAL_094C3353_20261216.md) · Personal một Owner, loopback, ENFORCED OFF, release HOLD.
+
+[Runner](../../se/src/runtimes/agent/runtime.py) phân biệt chờ Agent con với mất kết nối và giữ mã WAITING_FOR_CONNECTION cho R13. [Gateway](../../se/src/transport/gateway/api/v1/events_router.py) chuyển yêu cầu đối soát tới [Store](../../se/src/runtimes/agent/persistence.py) sau ACK. Đã có đường truy vấn lại kết quả mà không dispatch. Phần tiếp tục chuỗi Agent sau đó còn mở.
+
+## Lựa chọn Agent trên cb45fa43
+
+[Diễn tập U01–U04 và U15](../checkpoints/current/PS_PERSONAL_CB45FA43_20261213.md) dùng một Owner JWT và server_default_enabled trong cấu hình thử LEGACY. Từng lượt Agent có một inference, một SSE done, không tạo Task hoặc Branch. Agent vô hiệu vẫn bị từ chối sau restart. Trong 40 lượt xen kẽ cùng mock-chat, trung vị đến nội dung đầu là 190 ms cho DIRECT và 1.313 ms cho Agent. Giữ cấu hình vận hành hiện tại trong khi chờ parity và ngưỡng Owner.
 
 ## Bằng chứng triển khai cục bộ
 
@@ -298,3 +322,7 @@ Ca SQLite của fork đã resume dùng một slot commit từ trước và một
 Profile Personal hiện hành trên cùng SHA xác minh MCP đọc với Owner JWT, một lượt duyệt gọi đúng một lần, lượt từ chối gọi 0 lần và cả hai cảnh báo còn sau restart. Khi suite Desktop chạy cùng các lượt kiểm khác, 467/469 ca đạt. Hai ca MCP hết hạn lúc bắt tay stdio và dừng luồng quản lý MCP. Cả hai đạt khi chạy riêng, rồi toàn bộ Desktop đạt **469/469** ở lượt tách tải với cùng cấu hình thời hạn. [Biên nhận MCP/HITL](../../.test-runtime/goal-personal-process-proof-20261208/hitl-36a781e21920/receipt.json) · [JUnit Desktop song song](../../.test-runtime/goal-personal-timeout-validation-20261210/.test-runtime/candidate-add4e681-desktop-20261210.xml) · [JUnit hai ca chạy riêng](../../.test-runtime/goal-personal-timeout-validation-20261210/.test-runtime/candidate-add4e681-desktop-mcp-isolated-20261210.xml) · [JUnit Desktop tách tải](../../.test-runtime/goal-personal-timeout-validation-20261210/.test-runtime/candidate-add4e681-desktop-isolated-20261210.xml)
 
 Với hành động cần gửi tiếp, R7 cần kiểm đúng plan, invocation, attempt, đích và quyền runner trước dispatch và sau HITL. Dùng biên nhận quota của ToolCall cũ. Kết quả đi vào transcript từ trạng thái đã commit. Khi chưa xác định kết quả, giữ checkpoint cùng định danh invocation để đối soát và tránh lặp tác động. [Ma trận R03/R04](ACCEPTANCE.md)
+
+## Đối chiếu B4 và B5 trên ứng viên ngày 13/12/2026
+
+Trên mã ứng dụng `be4aab42`, đường R7 có lease dùng `require_leased_resume_dispatch_receipts` trước bước chuẩn bị và `require_fresh_tool_dispatch` tại ranh giới gửi. B5 kiểm nguồn và grant trước thăm dò rồi khóa và kiểm lại trong giao dịch mới khi ghi terminal. [Biên bản và giới hạn](../checkpoints/current/PS_PERSONAL_BE4AAB42_20261213.md) đối chiếu kết quả với SQL và sổ Desktop, gồm các ca cấp lại quyền. Bốn tệp kiểm thử bổ sung trên `25a7bb5f` giữ nguyên mã ứng dụng. Chưa kích hoạt runner có lease trên toàn bộ đường Task. [AgentRuntime](../../se/src/runtimes/agent/runtime.py) · [Store](../../se/src/runtimes/agent/persistence.py) · [R7 qua TCP](../../se/tests/e2e/test_uar01b4_leased_resume_tcp.py) · [R12 qua TCP](../../se/tests/e2e/test_b5_marked_recovery_tcp.py)

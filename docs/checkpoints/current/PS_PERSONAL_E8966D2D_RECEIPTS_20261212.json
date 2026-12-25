@@ -1,0 +1,510 @@
+{
+  "application": "e8966d2d5a2340ad812342c579442484aabba2b5",
+  "test_only": "739e33a9ad3d4a2c42129957989d49eb4822f2b4",
+  "release": "HOLD",
+  "owner_approval": "pending",
+  "enforced": "OFF",
+  "dataset": "synthetic",
+  "profile": "Personal IPv4 loopback",
+  "sqlite": "3.49.1",
+  "python": "3.12.10",
+  "schema": "33e_personal_memory_state",
+  "receipts": {
+    "run-a7375bdc8d": {
+      "harness": "native_smoke",
+      "receipt_written_utc": "2026-12-12T15:40:14.524588+00:00"
+    },
+    "composed-22b53457ba60": {
+      "harness": "composed_continuity",
+      "receipt_written_utc": "2026-12-12T15:41:29.730395+00:00",
+      "source": "run-a7375bdc8d",
+      "workers": {
+        "first_strict_process": {
+          "launcher_pid": 20708,
+          "pid": 15908,
+          "ready_seconds": 8.125,
+          "stopped": true,
+          "stop_seconds": 1.016,
+          "loopback_port": 54163
+        },
+        "after_restart": {
+          "launcher_pid": 1448,
+          "pid": 8476,
+          "ready_seconds": 7.406,
+          "stopped": true,
+          "stop_seconds": 1.0,
+          "loopback_port": 54266
+        },
+        "after_restore": {
+          "launcher_pid": 10256,
+          "pid": 11924,
+          "ready_seconds": 7.922,
+          "stopped": true,
+          "stop_seconds": 1.125,
+          "loopback_port": 54370
+        }
+      },
+      "snapshot": {
+        "bundle_written_utc": "2026-12-12T15:41:19.974264+00:00",
+        "zip_sha256": "7b7022c16e68ae620ae215c59681fe3592c0883e525c55fbe523dc0f0c06dc6e",
+        "manifest_sha256": "93814acc3b2343b375230148e5d29141e73a6807c315692cd620f92416124718",
+        "db_sha256": "86640aaa5798faa58182e576a6bb6b9f31e8a71ccf43acb1c0a154b1ff7bb987",
+        "sql_manifest_sha256": "92ee5391c38714d5a75860fac6d73cc0b13c90df04ae5be2a63eb36ec809b791",
+        "crc_ok": true
+      }
+    },
+    "hitl-2dbbe5a48ab7": {
+      "harness": "hitl_composed",
+      "receipt_written_utc": "2026-12-12T15:42:05.592832+00:00",
+      "source": "composed-22b53457ba60",
+      "workers": {
+        "with_ws_fixture": {
+          "launcher_pid": 11320,
+          "pid": 13184,
+          "ready_seconds": 7.609,
+          "stopped": true,
+          "stop_seconds": 1.109,
+          "loopback_port": 54535
+        },
+        "readback": {
+          "launcher_pid": 5480,
+          "pid": 3396,
+          "ready_seconds": 6.953,
+          "stopped": true,
+          "stop_seconds": 1.125,
+          "loopback_port": 54613
+        }
+      },
+      "snapshot": {
+        "bundle_written_utc": "2026-12-12T15:42:05.467821+00:00",
+        "zip_sha256": "61a8edce08b761e1ef809618d9fbd47278afc8d72867d19fb44a3cce063f4e10",
+        "manifest_sha256": "68a452a1675a47ffdf41e77176bc7f3afa2c8d0f38fe58804dd346873c212f1d",
+        "db_sha256": "b52dbb5a6e899c1d28eef8ed16e6160e885ee7ffa2f449934ed1822483f06448",
+        "sql_manifest_sha256": "5d22d4fe745c4b7530ccffcb89953c090c83f7f75f42f3a1d5c2ad39bdae2e85",
+        "crc_ok": true
+      }
+    },
+    "webview-restore-64f436fe0827": {
+      "harness": "webview_restore_readback",
+      "receipt_written_utc": "2026-12-12T15:42:39.167533+00:00",
+      "source": "hitl-2dbbe5a48ab7",
+      "workers": {
+        "restored_strict_server": {
+          "launcher_pid": 19012,
+          "pid": 22952,
+          "ready_seconds": 9.703,
+          "stopped": true,
+          "stop_seconds": 1.031,
+          "loopback_port": 54715
+        }
+      }
+    },
+    "hitl-98e3c00bcc04": {
+      "harness": "hitl_scoped_composed",
+      "receipt_written_utc": "2026-12-12T15:48:31.381936+00:00",
+      "source": "composed-22b53457ba60",
+      "workers": {
+        "prepare_session": {
+          "launcher_pid": 1328,
+          "pid": 4216,
+          "ready_seconds": 8.703,
+          "stopped": true,
+          "stop_seconds": 1.109,
+          "loopback_port": 58979
+        },
+        "with_ws_fixture": {
+          "launcher_pid": 21112,
+          "pid": 16616,
+          "ready_seconds": 8.093,
+          "stopped": true,
+          "stop_seconds": 1.109,
+          "loopback_port": 59178
+        },
+        "readback": {
+          "launcher_pid": 13600,
+          "pid": 19392,
+          "ready_seconds": 7.094,
+          "stopped": true,
+          "stop_seconds": 1.125,
+          "loopback_port": 59531
+        }
+      },
+      "snapshot": {
+        "bundle_written_utc": "2026-12-12T15:48:31.274648+00:00",
+        "zip_sha256": "3c9cc5eb9bd0e364045965c4bee23131ea869b6416393c2a6fa957bacbab37db",
+        "manifest_sha256": "c34cfc628a63c33d72acd926871941233c1758053144c90574a048ddee19239c",
+        "db_sha256": "1fe1fc33652d7a9e9e91859961a45de60e517939700a53cc14e6a41cf8ce33a0",
+        "sql_manifest_sha256": "8d4e0d306c0da9e881fb3d4f8d162e79b43592fbf312473d30332964d47b5842",
+        "crc_ok": true
+      }
+    },
+    "webview-restore-ce38045cfa1d": {
+      "harness": "webview_scoped",
+      "receipt_written_utc": "2026-12-12T15:49:56.521138+00:00",
+      "source": "hitl-98e3c00bcc04",
+      "workers": {
+        "restored_strict_server": {
+          "launcher_pid": 3084,
+          "pid": 8868,
+          "ready_seconds": 7.11,
+          "stopped": true,
+          "stop_seconds": 1.125,
+          "loopback_port": 60767
+        }
+      }
+    },
+    "webview-memory-5d5e3eb678cd": {
+      "harness": "webview_memory_lifecycle",
+      "receipt_written_utc": "2026-12-12T15:44:05.750286+00:00",
+      "workers": {
+        "with_inference_witness": {
+          "launcher_pid": 16448,
+          "pid": 21204,
+          "ready_seconds": 12.703,
+          "stopped": true,
+          "stop_seconds": 1.11,
+          "loopback_port": 55209
+        },
+        "cold_readback": {
+          "launcher_pid": 11904,
+          "pid": 5208,
+          "ready_seconds": 29.375,
+          "stopped": true,
+          "stop_seconds": 1.015,
+          "loopback_port": 55413
+        }
+      }
+    },
+    "memory-restore-9acd5328c29a": {
+      "harness": "memory_bundle_readback",
+      "receipt_written_utc": "2026-12-12T15:44:34.740300+00:00",
+      "source": "webview-memory-5d5e3eb678cd",
+      "workers": {
+        "restored_readback": {
+          "launcher_pid": 23520,
+          "pid": 1888,
+          "ready_seconds": 10.047,
+          "stopped": true,
+          "stop_seconds": 1.016,
+          "loopback_port": 55976
+        }
+      },
+      "snapshot": {
+        "bundle_written_utc": "2026-12-12T15:44:22.780513+00:00",
+        "zip_sha256": "0a751555cc1e4b038b4b9df72b350ad6272544ee90e930e64ed6f564c5e91b68",
+        "manifest_sha256": "d6840d3364aaca7c03621f0346938183669adad5722815224a0dd7c8dc8cd378",
+        "db_sha256": "82f4edc39a7db0d223d90af029aa401a32c1279ab5b836bcd6a6e803a851292d",
+        "sql_manifest_sha256": "80731479370a359e0a146488be926005535cbcc9dc6866b61f405f16e9d7920d",
+        "crc_ok": true
+      }
+    },
+    "guard-48a7fe9b7996": {
+      "harness": "guard_proof",
+      "receipt_written_utc": "2026-12-12T15:44:27.311011+00:00",
+      "workers": {
+        "first": {
+          "launcher_pid": 9268,
+          "pid": 14276,
+          "ready_seconds": 14.594,
+          "stopped": true,
+          "stop_seconds": 1.109,
+          "loopback_port": 55558
+        },
+        "second": {
+          "launcher_pid": 8928,
+          "stopped": true,
+          "stop_seconds": 1.016
+        },
+        "after_owner_exit": {
+          "launcher_pid": 8316,
+          "pid": 21020,
+          "ready_seconds": 8.609,
+          "stopped": true,
+          "stop_seconds": 1.11,
+          "loopback_port": 55876
+        }
+      }
+    },
+    "lease-recovery-fc73124d894d": {
+      "harness": "lease_recovery_proof",
+      "receipt_written_utc": "2026-12-12T15:45:37.293186+00:00",
+      "workers": {
+        "before_restart": {
+          "launcher_pid": 12764,
+          "pid": 11948,
+          "ready_seconds": 7.578,
+          "stopped": true,
+          "stop_seconds": 1.032,
+          "loopback_port": 56314
+        },
+        "after_restart": {
+          "launcher_pid": 6520,
+          "pid": 13016,
+          "ready_seconds": 7.625,
+          "stopped": true,
+          "stop_seconds": 1.016,
+          "loopback_port": 56376
+        }
+      }
+    },
+    "lease-recovery-0572408563fc": {
+      "harness": "lease_recovery_proof",
+      "receipt_written_utc": "2026-12-12T15:46:23.034620+00:00",
+      "workers": {
+        "before_restart": {
+          "launcher_pid": 19624,
+          "pid": 14448,
+          "ready_seconds": 9.968,
+          "stopped": true,
+          "stop_seconds": 1.016,
+          "loopback_port": 57007
+        },
+        "after_restart": {
+          "launcher_pid": 13336,
+          "pid": 2068,
+          "ready_seconds": 8.782,
+          "stopped": true,
+          "stop_seconds": 1.015,
+          "loopback_port": 57112
+        }
+      }
+    },
+    "crash-7ebff33b72cc": {
+      "harness": "crash_proof",
+      "receipt_written_utc": "2026-12-12T15:46:52.123335+00:00",
+      "workers": {
+        "before_crash": {
+          "launcher_pid": 7740,
+          "pid": 17140,
+          "ready_seconds": 8.718,
+          "stopped": true,
+          "stop_seconds": 1.016,
+          "loopback_port": 58222
+        },
+        "after_crash": {
+          "launcher_pid": 22708,
+          "pid": 22076,
+          "ready_seconds": 7.625,
+          "stopped": true,
+          "stop_seconds": 1.0,
+          "loopback_port": 58312
+        }
+      }
+    },
+    "task-error-1e18aba1783f": {
+      "harness": "task_public_failure_proof",
+      "receipt_written_utc": "2026-12-12T15:44:54.555526+00:00",
+      "workers": {
+        "failure_fixture": {
+          "launcher_pid": 17884,
+          "pid": 12912,
+          "ready_seconds": 8.656,
+          "stopped": true,
+          "stop_seconds": 1.015,
+          "loopback_port": 56062
+        },
+        "after_restart": {
+          "launcher_pid": 20140,
+          "pid": 4636,
+          "ready_seconds": 8.094,
+          "stopped": true,
+          "stop_seconds": 1.109,
+          "loopback_port": 56187
+        }
+      }
+    },
+    "run-d4a6608d0ea3": {
+      "harness": "process_proof",
+      "receipt_written_utc": "2026-12-12T15:47:32.059707+00:00",
+      "workers": {
+        "before_restart": {
+          "launcher_pid": 16084,
+          "pid": 11712,
+          "ready_seconds": 9.375,
+          "stopped": true,
+          "stop_seconds": 1.015,
+          "loopback_port": 58459
+        },
+        "after_restart": {
+          "launcher_pid": 14896,
+          "pid": 22728,
+          "ready_seconds": 7.563,
+          "stopped": true,
+          "stop_seconds": 1.11,
+          "loopback_port": 58664
+        },
+        "after_restore": {
+          "launcher_pid": 20944,
+          "pid": 5076,
+          "ready_seconds": 8.563,
+          "stopped": true,
+          "stop_seconds": 1.016,
+          "loopback_port": 58756
+        }
+      },
+      "snapshot": {
+        "bundle_written_utc": "2026-12-12T15:47:21.799795+00:00",
+        "zip_sha256": "9a5cb386d71fc4ab444eff92707a6f5d7487a18d240a11c02e63ac8de76f8d9f",
+        "manifest_sha256": "54cc20e64624cecdc27638f3c0ed90beaa732492cfaa10ee81152f9a30827970",
+        "db_sha256": "899930cf9960bac63a8b77e69441796653d745d3e641cadf861ad22af5b10bc0",
+        "sql_manifest_sha256": "cf8d0509b9faa264569bc4fa1453ef84dbe925da4064ef4a76f1a93f609837ae",
+        "crc_ok": true
+      }
+    },
+    "baseline-47bdf72bf4e9": {
+      "harness": "direct_baseline",
+      "receipt_written_utc": "2026-12-12T15:48:04.349362+00:00",
+      "workers": {
+        "measured": {
+          "launcher_pid": 22548,
+          "pid": 10572,
+          "ready_seconds": 8.078,
+          "stopped": true,
+          "stop_seconds": 1.141,
+          "loopback_port": 58866
+        },
+        "restart": {
+          "launcher_pid": 8420,
+          "pid": 9772,
+          "ready_seconds": 8.703,
+          "stopped": true,
+          "stop_seconds": 1.016,
+          "loopback_port": 58975
+        }
+      }
+    }
+  },
+  "verified_before_and_after_restore": {
+    "messages_by_turn": {
+      "c007c21cf78020c5": [
+        [
+          "user",
+          1,
+          "2026-12-12 15:40:08.093494"
+        ],
+        [
+          "assistant",
+          2,
+          "2026-12-12 15:40:09.821719"
+        ]
+      ],
+      "96edcc991c1b5516": [
+        [
+          "user",
+          1,
+          "2026-12-12 15:40:10.203370"
+        ],
+        [
+          "assistant",
+          2,
+          "2026-12-12 15:40:11.365261"
+        ]
+      ],
+      "d4107cc21badedcf": [
+        [
+          "user",
+          3,
+          "2026-12-12 15:40:11.577422"
+        ],
+        [
+          "assistant",
+          4,
+          "2026-12-12 15:40:13.030658"
+        ]
+      ]
+    },
+    "task_executions": {
+      "e9a45cc80a7b9b7f": [
+        "57d066080a5f6f2e",
+        "COMPLETED",
+        "2026-12-12 15:41:07"
+      ],
+      "43394db10dca4c54": [
+        "370c222a38bb7a9a",
+        "COMPLETED",
+        "2026-12-12 15:41:18"
+      ],
+      "cb528f9a585e2620": [
+        "072a26681ca0b293",
+        "COMPLETED",
+        "2026-12-12 15:48:17"
+      ],
+      "cc98fbe17fa32798": [
+        "ea1f2ff4fc6bed66",
+        "COMPLETED",
+        "2026-12-12 15:48:20"
+      ]
+    },
+    "mcp_invocations": {
+      "c3cde6eb13de5f6d": [
+        "COMPLETED",
+        "TERMINAL_COMMITTED",
+        1,
+        "2026-12-12 15:48:16.485448"
+      ],
+      "051a24b3c7f366aa": [
+        "FAILED",
+        "TERMINAL_COMMITTED",
+        1,
+        "2026-12-12 15:48:19.750394"
+      ]
+    }
+  },
+  "sha256_relative_to_test_runtime": {
+    "personal-e8966d2d.bundle": "a148b8b23218f3e1b9fa0548d3078abdf8500e95029680d5777acb8a22f399a1",
+    "personal-739e33a9.bundle": "86112dd877915a2ec0d2f28639e21f711eb55c3b75dd623285bc985fcef8c212",
+    "goal-personal-native-20261208/run-a7375bdc8d/receipt.json": "742d3b41bca6a776977952ec70ffe0de92a25721822e3ded872fa7a7be9756b4",
+    "goal-personal-native-20261208/native_smoke.py": "6104b850882bb0c761a8d0e16710b9e7543416d57ea3098d319dbd76647bf7f4",
+    "goal-personal-process-proof-20261208/composed-22b53457ba60/receipt.json": "f62b1ecd967b2159ba219f3e9c1c634c519dc3b367731d4a771c162cce7ceba2",
+    "goal-personal-process-proof-20261208/composed_continuity.py": "732f2f7de9d2358d8ff5f8904fa481fb464d36dff3dcd06a3e4fe44fbc9cf9ee",
+    "goal-personal-process-proof-20261208/hitl-2dbbe5a48ab7/receipt.json": "d2a2f09d2ca00ab87e653c87c9ff3d43d46e2ce1a7c05e53feac77ca6877a103",
+    "goal-personal-process-proof-20261208/hitl_composed.py": "e41323d1fff777b44f0be272daceed772adb59fdc20d933dfcc0bdd6827a5671",
+    "goal-personal-process-proof-20261208/webview-restore-64f436fe0827/receipt.json": "afa4535127edac39a2edc50d9f90d3a4f9655a48f0a312c2d7164f9e7b100c30",
+    "goal-personal-process-proof-20261208/webview_restore_readback.py": "274f173f75c5e916315dd21f543ec9274b02e127d0423ec92435426172217f5f",
+    "goal-personal-process-proof-20261208/hitl-98e3c00bcc04/receipt.json": "0f3863b297296aa98d37a40291070279470a5aee6d7490622faf0e9b2038ccd2",
+    "goal-personal-process-proof-20261208/hitl_scoped_composed.py": "32cf443009dfb4a3bfd4c0c6e8b158cfcc683f902bd4ca7f9424a3ed6321baa3",
+    "goal-personal-process-proof-20261208/webview-restore-ce38045cfa1d/receipt.json": "9b1ad5d2650a97ad71d4e1f7f6b2094cf9f708e1192830ba9a3b7cee8ef6a688",
+    "goal-personal-process-proof-20261208/webview_scoped.py": "ff5c672c8dc40be4899b6de83f9a9dc50c5378aedcb1bd106f163fe20399bd4b",
+    "goal-personal-process-proof-20261208/webview-memory-5d5e3eb678cd/receipt.json": "c866081325c268994d79eeb7a1e9d107047f6d729f0c7599dee820676ed3b3c4",
+    "goal-personal-process-proof-20261208/webview_memory_lifecycle.py": "7f41a8a80e7c0dd90794a79565058872f0d6b30c0ebcff082b8b7c069dc2d8ee",
+    "goal-personal-process-proof-20261208/memory-restore-9acd5328c29a/receipt.json": "5be0e141ecfe1ed38ad7060c3f532f5e3380e0251e2cdf2168dfffda332ab9f1",
+    "goal-personal-process-proof-20261208/memory_bundle_readback.py": "0e71658b542ad8c2f2c72590c715523d352c81bfd18092009db3198120aaa74f",
+    "goal-personal-process-proof-20261208/guard-48a7fe9b7996/receipt.json": "621ac10fb03741a18073a24ab86ef42befe528b91c7fb6874669d01c7182ace1",
+    "goal-personal-process-proof-20261208/guard_proof.py": "bd5954c0acef8760643dad98f8d29d3c4945ce189fac6f07a959fbe1c073a52b",
+    "goal-personal-process-proof-20261208/lease-recovery-fc73124d894d/receipt.json": "d0305549e26e5881d3550f99d18e74b8a1184923094f312f7f2c2e37096cf76f",
+    "goal-personal-process-proof-20261208/lease_recovery_proof.py": "7e25240b4f1e70f36ef058e28f4373c24e6509062da92ae2e5636035b3389fff",
+    "goal-personal-process-proof-20261208/lease-recovery-0572408563fc/receipt.json": "5e02e726ea16069ac0fc6ed9f77f8f0245659b529f58523f18726f40dda6dd58",
+    "goal-personal-process-proof-20261208/crash-7ebff33b72cc/receipt.json": "75974be88b52ae0073aff5c747d962219dc78d402ac90e2344efa2636d7a10ca",
+    "goal-personal-process-proof-20261208/crash_proof.py": "76729574814f7d6bf47d9ee9bf6c1bd3559e787c646ac84a0b98b3be1bee4f62",
+    "goal-personal-process-proof-20261208/task-error-1e18aba1783f/receipt.json": "524e396d0985f8d28116cb8c2cf052e7bf1f9fdce4d9bf33fe756e721e450932",
+    "goal-personal-process-proof-20261208/task_public_failure_proof.py": "7622e340a64afb7fbb486cb55ffe2fe05e31cdb29527a2c66d02d356a6ef26b4",
+    "goal-personal-process-proof-20261208/run-d4a6608d0ea3/receipt.json": "9b14473b9f0eb991c71fd250e02b21268be0c200b1079f12b616f11ae947a078",
+    "goal-personal-process-proof-20261208/process_proof.py": "85460e8679baa52081ef33cfe6d1832fa900d85bc94bd2d920b463ed84790dc5",
+    "goal-personal-process-proof-20261208/baseline-47bdf72bf4e9/receipt.json": "358fb41a224807614b19ab68b8e230e068250cf7bcecf02208e8ae153fbe875c",
+    "goal-personal-process-proof-20261208/direct_baseline.py": "e8014f37cbb1ea28108b471cb53dd06edbd746464acd59e629d9b674613dc150",
+    "ps12-grant/.test-runtime/server-matrix/index.json": "2c2fec9516f4801d9b96392aeb4f94d520850307941f440350091cdbf3f47a96",
+    "ps12-grant/.test-runtime/server-matrix/architecture.xml": "71a8e53820c8a2afe7fdd18f1d843351039d466064a05eea866614cb4d3c91ac",
+    "ps12-grant/.test-runtime/server-matrix/e2e.xml": "2707ce6e1ec5c954e469855476362a6b557ea8f618caf73226d4cc4185decd2b",
+    "ps12-grant/.test-runtime/server-matrix/integration.xml": "79fe0ae8610a8f757948d15b6358ffe2316a288380a984bd83ae45a3c90bf5b5",
+    "ps12-grant/.test-runtime/server-matrix/legacya.xml": "c2ee13cab793053fbc9673b38a4a53fd99675d5646fe879e892a515eb5468526",
+    "ps12-grant/.test-runtime/server-matrix/legacyb.xml": "d60f085e96d1e3d2443280b59e77114ebf7879a8119d635152be042c7846fafe",
+    "ps12-grant/.test-runtime/server-matrix/legacyc.xml": "a83452e86454e5b0a3b19beeefb2b21bc800d84d956233d25cf214a08a1f8ade",
+    "ps12-grant/.test-runtime/server-matrix/providers.xml": "ff58d6187cc36eb162dba147804bed54ac40c71ebb4759ef6e34f9cf22ce9875",
+    "ps12-grant/.test-runtime/server-matrix/transport.xml": "13952f1bccd7531d43b4348afdcce1128273524c59976acd32cf14c0b265e7df",
+    "ps12-grant/.test-runtime/server-matrix/uar.xml": "c6cbaa304a992a9edb19293bcb37531969688324871ff3bf964af717130378bc",
+    "ps12-grant/.test-runtime/server-matrix/unit.xml": "c9db48eb857c52d6d5dbf9874e5f3965421b106e69699aab76c65ca0688e3d5b",
+    "r14_pg01/personal-uar-bfbe056c166f/pytest.xml": "7ac243d3980f87623498f40e3343366ec03c3f016904d31af8477c31a01e87b9",
+    "ps12-grant/.test-runtime/final-desktop-1797090005556.xml": "56782c8d746ef63bbe60eef5417bb48f675543bb8df76f540c056c6970374c50",
+    "ps12-grant/.test-runtime/final-local-qa.xml": "541757355dd0ea16680f83d109b007823dcd3466b85cd1a547107d5abfc87828",
+    "ps12-late/.test-runtime/late-r6-1797090636882.xml": "6207ff75c06c799a572bb8d857c2f6a4e2df806e33df33d520f87450f963d650",
+    "ps12-late/.test-runtime/late-e2e-1797090616922.xml": "2f8cb70d9b01ae863c0ff2dc78b024b01d6890f37f9078ae1da06fd0f4eebb19",
+    "r14_pg01/personal-uar-bfbe056c166f/receipt.json": "ca853b490446d4b9b519ee035903ad1730c5c4b90fe039fc0a75cca56b3c74a1",
+    "r14_pg01/run_personal_uar_20261212.py": "245ac5bac15b309c4b1ceb80b7746c18de9e2509ab06330fff3983d06aa68446",
+    "personal_matrix_ef446b34.py": "2075d81a9a23fe30091ce1bbfd196286bb611e815364d0d4b17f2ba5e9a81fd8",
+    "personal_junit_index.py": "ffed0d1e6930a5825fde66416667b85e2349becea079b248c44b0f6c0d617856",
+    "goal-personal-process-proof-20261208/hitl_scoped_worker.py": "6329ec26600d21c40c837a5443add51be73ef8e1f3306aa3d6313514617ccf29",
+    "goal-personal-process-proof-20261208/hitl_worker.py": "963ca80d98177a9b878e9868d04ff545a115e033e6e7c446e442d44925785e44",
+    "goal-personal-native-20261208/composed_risk.py": "24cf26fd5a0e52e292518fc88a5db35e190cffb05962197c6c2a1ca3f6c62841",
+    "custody_e896.py": "bcb77a3687990a165c30cdabdf535acca1d544bed3c0fcbc4ff7e6a24a5bdd25"
+  }
+}

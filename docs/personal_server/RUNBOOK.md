@@ -2,6 +2,18 @@
 
 PS-DOC-04 v1.0 · Quy trình đề xuất để diễn tập · Kiểm tra đường vào từ mã tại `b0a7d21b` · [Phạm vi](README.md) · [Nghiệm thu](ACCEPTANCE.md)
 
+## Sau rà soát reconnect · 16/12/2026
+
+[Ứng viên a5cdf9a1](../checkpoints/current/PS_PERSONAL_A5CDF9A1_20261216.md) · RELEASE HOLD, ENFORCED OFF.
+
+Nếu ACK đến sớm, đợi cha ghi xong checkpoint và đọc lại Task trên kết nối hiện có. Lần đăng ký quét tối đa 16 mục. Các lượt đăng ký tiếp theo trong cùng tiến trình có thể thấy những trang sau. Nếu kết quả Tool đã có nhưng Task vẫn chờ AGENT, giữ nguyên dữ liệu và ghi lại trạng thái của từng cấp. Con trỏ phân trang chỉ lưu trong tiến trình. Khi cần khôi phục sau sự cố, dùng cùng Desktop có sổ invocation gốc.
+
+## Đối soát Tool của Agent con · 16/12/2026
+
+[Ứng viên 094c3353](../checkpoints/current/PS_PERSONAL_094C3353_20261216.md) · Personal một Owner, loopback, ENFORCED OFF, release HOLD.
+
+Nếu Tool của Agent con mất phản hồi, kết nối lại bằng đúng Desktop, Owner và Session. Đối chiếu invocation, attempt, trạng thái của Tool và lịch sử cảnh báo trước khi quyết định tiếp. Nếu Desktop thiếu kết quả hoặc quyền đã thay đổi, giữ WAITING và bảo toàn cả hai sổ. Không gọi lại Tool để dò trạng thái. Khi đã tìm được terminal, kiểm tra riêng trạng thái Task và execution cha. Không tự sửa checkpoint, quota hay lease.
+
 ## 1. Chuẩn bị ứng viên
 
 1. Ghi SHA, interpreter/venv, phiên bản SQLite của chính interpreter, OS, cổng, đường dẫn tuyệt đối SQLite/CAS, các driver bắt buộc/tùy chọn và provider/model đã chọn. Dữ liệu diễn tập đặt ở thư mục riêng. Kiểm tra cổng thuộc đúng process trước khi gửi thử. [Personal config](../../se/src/personal_server.py) · [Client config](../../cl/src/main.py)
@@ -59,6 +71,8 @@ Lượt kiểm Gemini thật đã đạt với `gemini-3.5-flash-lite`. Profile 
 [Health router](../../se/src/transport/gateway/api/v1/health_router.py) · [Lifespan và cleanup](../../se/src/main.py) · [Chat turn status](../../se/src/application/messages/status.py) · [Invocation store](../../se/src/infrastructure/storage/repositories/capability_invocations.py)
 
 Trong diễn tập với execution dùng lease gia hạn, đối chiếu `GET /v1/multi-agent/executions/{execution_id}` bằng JWT của Owner. Khi bộ quét kết thúc execution quá hạn, phản hồi có `state=FAILED` và `result.error_code=AGENT_EXECUTION_LEASE_EXPIRED`. Biên nhận SQL xác nhận đúng một lần trả suất chạy. Nếu Task vẫn đang `RUNNING`, đọc trạng thái các nhánh và dùng quyết định xử lý Task theo R8/R9 để chọn bước tiếp theo. [Bằng chứng restart](IMPLEMENTATION.md#trả-suất-chạy-khi-lease-gia-hạn-của-agent-task-hết-hạn)
+
+[Diễn tập a4ba3459](../checkpoints/current/PS_PERSONAL_A4BA3459_20261213.md) đã đối chiếu danh sách tại `GET /v1/multi-agent/tasks/{task_id}/branches` và nhánh tại `GET /v1/multi-agent/branches/{branch_id}`. Kiểm tra current_execution_id và mã lỗi trước khi Owner chọn cách xử lý. Nếu Owner chọn dừng Task, `POST /v1/multi-agent/tasks/{task_id}/cancel` đưa Task sang CANCELLED và đóng budget trong tình huống đã thử. Kiểm lại sau restart. Execution hết lease vẫn FAILED, active_executions bằng 0. Nhánh gốc giữ OPEN và active_branches bằng 1 trong budget CLOSED. Không tự gọi start lại hoặc sửa bộ đếm SQL.
 
 ## 4. Sao lưu, diễn tập restore và quay lui
 
