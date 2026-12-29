@@ -9,8 +9,14 @@ from se.src.provider.exceptions import ResponseValidationError
 from se.src.provider.gemini.converters.embeddings.response import ResponseEmbeddings
 
 def create(name):
+    # HTTP stays inside MockTransport. Exercise Gemini's production origin check.
+    base_url = {
+        "openai": "https://provider.invalid/v1",
+        "gemini": "https://generativelanguage.googleapis.com",
+        "ollama": "https://provider.invalid",
+    }[name]
     return ProviderFactory.create_provider(name,ProviderConfig(
-        enabled=True,api_key="qa-fake",base_url="https://provider.invalid/v1" if name=="openai" else "https://provider.invalid"))
+        enabled=True,api_key="qa-fake",base_url=base_url))
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name,model,path,response",[
