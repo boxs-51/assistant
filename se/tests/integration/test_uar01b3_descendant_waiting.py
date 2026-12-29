@@ -8,10 +8,13 @@ from se.tests.integration.test_uar01b3_projection_fence import waiting_values
 from se.tests.integration.test_r7_f_resume_claim_atomicity import CLIENT, K1
 
 async def active_descendant(graph, kind, delegated=False, task_id="task-lineage"):
-    _, svc, store = graph
+    sessions, svc, store = graph
     task, eid, boot, identity = await prepare(graph, kind, delegated, task_id=task_id)
+    # Only the isolated SQLite fixture admits SQL-only publication. PostgreSQL
+    # uses the normal renewable runner seed with the prepared principal.
+    sqlite_fixture = sessions.kw["bind"].dialect.name == "sqlite"
     active = await getattr(store, "activate_"+kind+"_execution")(boot, identity=identity,
-        lease_owner_instance_id="worker-a", lease_seconds=120, sql_only_publication=True)
+        lease_owner_instance_id="worker-a", lease_seconds=120, sql_only_publication=sqlite_fixture)
     row = await store.load_execution(eid)
     return svc, store, active.renewable_lease, row, identity
 
