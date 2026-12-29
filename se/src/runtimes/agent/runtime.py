@@ -404,6 +404,7 @@ class AgentRuntime:
         if fresh_lease is not None:
             if recovery_fence is not None:
                 raise ExecutionConflictError("FRESH_LEASE_TRANSITION_UNSUPPORTED")
+            lease = None
             if context.task_id is not None:
                 lease = RenewableTaskLease(**fresh_lease["task_lease"])
                 if fresh_lease != lease.projection_fence(context.execution_id) or not self._uses_task_budget(context):
