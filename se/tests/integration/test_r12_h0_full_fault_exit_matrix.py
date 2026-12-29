@@ -182,7 +182,12 @@ def test_r12_h0_zombie_running_liveness_closure_is_bound_to_h1a():
     assert "H1ARecoveryControlPlane" in main
     assert "StaleLeaseScanCoordinator" in main
     assert "await recovery_control_plane.start()" in main
-    assert "await recovery_control_plane.quiesce()" in main
+    shutdown = main[main.index("await recovery_control_plane.start()"):]
+    assert "operation = getattr(resource, method, None)" in shutdown
+    assert "await operation()" in shutdown
+    assert shutdown.index('await clean(recovery_control_plane, "quiesce")') < shutdown.index(
+        'await clean(container.agent_execution_supervisor, "quiesce")'
+    ) < shutdown.index('await clean(storage_engine, "disconnect")')
     assert "async def start(self) -> H1ASweepReport:" in control_plane
     assert "await self.sweep_once()" in control_plane
     assert "self._run_loop()" in control_plane
