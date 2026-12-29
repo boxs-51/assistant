@@ -12,9 +12,10 @@ from se.tests.integration.test_uar01b3_lineage_activation import graph, prepare
 from se.tests.integration.test_uar01b2_runtime_lease import assert_drained
 from se.tests.architecture.test_r2_1_stabilization_v2 import _AllowPolicy, _ContextBuilder, _CountingInference
 
-def runtime(svc, store, inference=None):
+def runtime(svc, store, inference=None, *, f7t_canonicalizer=None):
     return AgentRuntime(context_builder=_ContextBuilder(), inference=inference or _CountingInference(),
         tool_execution=None, execution_policy=_AllowPolicy(), durable_store=store,
+        f7t_canonicalizer=f7t_canonicalizer,
         task_budget_service=svc, fresh_lease_owner_instance_id="worker-a",
         fresh_lease_seconds=120, fresh_lease_interval_seconds=0.05)
 
