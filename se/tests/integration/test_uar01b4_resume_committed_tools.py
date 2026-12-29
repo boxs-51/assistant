@@ -1,6 +1,8 @@
 """Leased Task resume with already committed Tool results."""
+import asyncio
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import pytest
 from sqlalchemy import update
@@ -37,8 +39,10 @@ from se.tests.integration.test_uar01b3_owned_runtime_handoff import runtime
 from se.tests.integration.test_uar01b3_renewable_resume_claim import spec_for
 
 
-async def prepare_tool_resume(graph, *, terminal):
-    service, store, lease, execution, identity = await active_descendant(graph, "fork", True)
+async def prepare_tool_resume(graph, *, terminal, admitted=None, agent=None):
+    if admitted is None:
+        admitted = await active_descendant(graph, "fork", True)
+    service, store, lease, execution, identity = admitted
     sessions, _, _ = graph
     values, checkpoint = checkpoint_for(execution)
     iteration_id = f"{execution.id}:iteration:1"
@@ -104,7 +108,7 @@ async def prepare_tool_resume(graph, *, terminal):
     )
     context = await store.prepare_resume_plan_context(
         plan, identity=identity,
-        agent=AgentDefinition(name=plan.agent_id, goal="resume", instruction="canonical-system"),
+        agent=agent or AgentDefinition(name=plan.agent_id, goal="resume", instruction="canonical-system"),
     )
     spec = await spec_for(store, plan, owner=lease.owner_instance_id)
     return service, store, context, replace(spec, runner_principal_fingerprint=context.prepared_principal_fingerprint)
@@ -117,7 +121,8 @@ async def test_leased_resume_only_adopts_committed_tool_batch_before_ack(graph, 
     before = await service.get_budget(context.task_id)
     expected_action = ResumeInvocationActionKind.REUSE_COMMITTED if terminal else ResumeInvocationActionKind.DISPATCH_NOT_DISPATCHED
     assert [item.action for item in spec.plan.invocation_actions] == [expected_action]
-    agent = runtime(service, store)
+    publish = AsyncMock(return_value=())
+    agent = runtime(service, store, f7t_canonicalizer=SimpleNamespace(canonicalize_committed_result=publish))
     tools = AsyncMock()
     agent._tool_execution = tools
     agent._execute_loop = AsyncMock(return_value=AgentExecutionResult(
@@ -133,6 +138,12 @@ async def test_leased_resume_only_adopts_committed_tool_batch_before_ack(graph, 
         adopted = [item for item in context.resume_transcript if item["role"] == "tool"]
         assert [item["tool_call_id"] for item in adopted] == ["already-committed", TOOL_CALL]
         assert [item["content"] for item in adopted] == ["first saved result", "second saved result"]
+        # The checkpoint is durable before ACK, and each saved SQL identity
+        # has already been submitted to the shared publication hook.
+        assert publish.call_args_list == [
+            call(source_result_id="result:already-committed"),
+            call(source_result_id="result:reconciled"),
+        ]
 
     ack = AsyncMock(side_effect=check_ack)
     try:
@@ -140,6 +151,8 @@ async def test_leased_resume_only_adopts_committed_tool_batch_before_ack(graph, 
             assert (await agent.run_owned_task_resume(supervisor, context, spec, on_ready=ack)).state is AgentLoopState.COMPLETED
             ack.assert_awaited_once()
             agent._execute_loop.assert_awaited_once()
+            await asyncio.gather(*tuple(agent._f7t_publication_tasks))
+            assert publish.await_args_list == publish.call_args_list
         else:
             with pytest.raises(ExecutionConflictError, match="saved Task quota receipt"):
                 await agent.run_owned_task_resume(supervisor, context, spec, on_ready=ack)
@@ -147,6 +160,7 @@ async def test_leased_resume_only_adopts_committed_tool_batch_before_ack(graph, 
             agent._execute_loop.assert_not_awaited()
             row = await store.load_execution(context.execution_id)
             assert row.state == "WAITING" and row.revision == spec.plan.expected_execution_revision + 2
+            publish.assert_not_called()
         assert tools.mock_calls == []
         after = await service.get_budget(context.task_id)
         assert after.active_executions == before.active_executions
@@ -154,6 +168,7 @@ async def test_leased_resume_only_adopts_committed_tool_batch_before_ack(graph, 
         assert after.used_tool_calls == before.used_tool_calls
     finally:
         await supervisor.shutdown()
+        await agent.quiesce_f7t_publication()
 
 
 @pytest.mark.asyncio
@@ -241,7 +256,8 @@ async def test_leased_resume_dispatch_commits_before_ack(graph):
     sessions, _, _ = graph
     service, store, context, spec = await prepare_tool_resume(graph, terminal=False)
     await save_resume_receipt(graph, context)
-    agent = runtime(service, store)
+    publish = AsyncMock(return_value=())
+    agent = runtime(service, store, f7t_canonicalizer=SimpleNamespace(canonicalize_committed_result=publish))
     tools = AsyncMock()
     seen = []
 
@@ -295,6 +311,10 @@ async def test_leased_resume_dispatch_commits_before_ack(graph):
             context.execution_id, TOOL_CALL,
         )
         assert committed is not None and committed.commit_state == "COMMITTED"
+        assert publish.call_args_list == [
+            call(source_result_id=committed.id),
+            call(source_result_id="result:already-committed"),
+        ]
 
     ack = AsyncMock(side_effect=check_ack)
     try:
@@ -305,9 +325,12 @@ async def test_leased_resume_dispatch_commits_before_ack(graph):
         ack.assert_awaited_once()
         tools.continue_invocations.assert_awaited_once()
         agent._execute_loop.assert_awaited_once()
+        await asyncio.gather(*tuple(agent._f7t_publication_tasks))
+        assert publish.await_args_list == publish.call_args_list
         assert (await service.get_budget(context.task_id)).used_tool_calls == before.used_tool_calls
     finally:
         await supervisor.shutdown()
+        await agent.quiesce_f7t_publication()
 
 
 @pytest.mark.asyncio
