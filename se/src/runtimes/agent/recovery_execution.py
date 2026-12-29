@@ -261,6 +261,7 @@ class AgentRecoveryExecutionService:
             lease_generation=activation.lease_generation,
             now_utc=context.clock.now_utc(),
             expected_lease_expires_at=activation.lease_expires_at,
+            recovery_context=context,
         )
         if not active:
             raise RecoveryExecutionError(
