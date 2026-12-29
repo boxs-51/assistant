@@ -33,7 +33,7 @@ def test_r12_h0_freezes_exact_release_and_zero_production_authority():
         "comments #5979088017 and #5979528597",
         "main@522b543e66f309085729e57a2248258b7c4f2599",
         "main@854ae02d3f896c5f40a51bd2734e2eb46992493e",
-        "main@d967165a5c8cda6ffaf9a172f14b9dc0696bf140",
+        "main@2eff71abc2ecf20a610b28e42937fe2d601e6976",
         "production/runtime delta = ZERO",
         "schema/migration delta = ZERO",
         "TaskBudget/ResumeClaim/lease production delta = ZERO",
@@ -77,6 +77,10 @@ def test_r12_h0_binds_inherited_evidence_without_test_only_authority():
 
     required = (
         "EVIDENCE_BINDINGS",
+        "CURRENT_MAIN_EVIDENCE_BINDINGS",
+        "test_b5_gateway_pid_preterminal_orphan_receipt_reconciles_and_runs_f1_f2_f3",
+        "test_b5_orphan_stage_exact_r12e_receipt_fences_running_r6_attempt",
+        "test_b5_bound_grant_without_pg_epoch_reproof_stays_hold",
         "test_r12_h0_zombie_running_liveness_closure_is_bound_to_h1a",
         "test_r12_d1_observation_does_not_mutate_durable_execution",
         "test_r12_e_competing_recoverers_advance_generation_once",
@@ -129,3 +133,20 @@ def test_r12_h0_final_gate_is_fail_closed():
     assert "AE-R12-H1-A is LANDED/CANONICAL/HEALTHY" in text
     assert "fresh exact-head Linux + Windows Architecture" in text
     assert "independent FINAL" in text
+
+
+def test_r12_h0_current_main_refresh_records_material_drift_and_ci_setup_blocker():
+    text = _read(DOC)
+
+    required = (
+        "main@2eff71abc2ecf20a610b28e42937fe2d601e6976",
+        "B5 marked R12-E/F1/F2/F3 recovery",
+        "current-main evidence map",
+        "48593781017",
+        "3.12.10",
+        "asyncpg",
+        "PG01 remains HOLD",
+        "59/59 PASS",
+    )
+    for phrase in required:
+        assert phrase in text

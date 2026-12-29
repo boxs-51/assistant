@@ -111,6 +111,81 @@ EVIDENCE_BINDINGS: dict[str, tuple[str, tuple[str, ...]]] = {
             "test_h1a_start_is_immediate_periodic_and_quiesce_drains_worker",
         ),
     ),
+
+}
+
+CURRENT_MAIN_EVIDENCE_BINDINGS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "H0-02/B5-Gateway": (
+        "se/tests/e2e/test_b5_gateway_pid_recovery_chain.py",
+        (
+            "test_b5_gateway_pid_crash_r12e_receipt_f1_blocks_unreconciled_r6",
+            "test_b5_gateway_pid_preterminal_orphan_receipt_reconciles_and_runs_f1_f2_f3",
+        ),
+    ),
+    "H0-02/B5-TCP": (
+        "se/tests/e2e/test_b5_marked_recovery_tcp.py",
+        ("test_b5_f3_marked_recovery_real_tcp_continuation_commits_without_double_charge",),
+    ),
+    "H0-04/B5-Orphan": (
+        "se/tests/integration/test_b5_orphan_r6_takeover.py",
+        (
+            "test_b5_orphan_stage_exact_r12e_receipt_fences_running_r6_attempt",
+            "test_b5_orphan_terminal_sql_commits_r6_and_tool_result_before_f1",
+        ),
+    ),
+    "H0-07/B5-One-Winner": (
+        "se/tests/integration/test_b5_orphan_r6_takeover.py",
+        (
+            "test_b5_orphan_duplicate_recoverer_replays_without_revision_or_budget_drift",
+            "test_b5_orphan_two_terminal_recoverers_one_committed_projection",
+        ),
+    ),
+    "H0-08/B5-Fence": (
+        "se/tests/integration/test_b5_orphan_r6_takeover.py",
+        ("test_b5_orphan_stale_gateway_cannot_rewrite_fenced_attempt",),
+    ),
+    "H0-08/PG01-Hold": (
+        "se/tests/integration/test_b5_bound_grant_hold.py",
+        ("test_b5_bound_grant_without_pg_epoch_reproof_stays_hold",),
+    ),
+    "H0-12/B5-R6": (
+        "se/tests/integration/test_b5_orphan_r6_takeover.py",
+        ("test_b5_orphan_terminal_sql_commits_r6_and_tool_result_before_f1",),
+    ),
+    "H0-13/B5-No-Replay": (
+        "se/tests/integration/test_b5_orphan_r6_takeover.py",
+        ("test_b5_orphan_default_r6_reconcile_must_not_commit_without_tool_result",),
+    ),
+    "H0-13/B5-Committed-Reuse": (
+        "se/tests/integration/test_b5_marked_lease_takeover.py",
+        ("test_b5_f3_reuses_committed_r6_results_without_new_driver_send",),
+    ),
+    "H0-15/B5-TaskBudget": (
+        "se/tests/integration/test_b5_marked_lease_takeover.py",
+        (
+            "test_b5_f2_replay_keeps_same_runner_generation_and_task_budget",
+            "test_b5_e_duplicate_recoverers_one_release_no_quota_drift",
+        ),
+    ),
+    "H0-15/H1A-Capacity": (
+        "se/tests/integration/test_r12_h1a_stale_running_evacuation.py",
+        ("test_h1a_expired_renewable_root_releases_its_active_slot",),
+    ),
+    "H0-16/B5-Terminal": (
+        "se/tests/integration/test_b5_orphan_r6_takeover.py",
+        (
+            "test_b5_orphan_terminal_duplicate_sql_winner_one_result_no_quota_drift",
+            "test_b5_orphan_terminal_attempt_marker_aba_blocks_promotion",
+        ),
+    ),
+    "H0-17/B5-Activation": (
+        "se/tests/integration/test_b5_marked_lease_takeover.py",
+        ("test_b5_f2_replay_keeps_same_runner_generation_and_task_budget",),
+    ),
+    "H0-20/B5-Startup": (
+        "se/tests/e2e/test_b5_gateway_pid_recovery_chain.py",
+        ("test_b5_gateway_pid_client_register_auto_reconciles_orphan",),
+    ),
 }
 
 
@@ -121,11 +196,12 @@ def _read(relative_path: str) -> str:
 
 
 def test_r12_h0_binds_every_inherited_row_to_landed_executable_evidence():
-    for row_id, (path, tokens) in EVIDENCE_BINDINGS.items():
-        source = _read(path)
-        assert row_id in DOC.read_text(encoding="utf-8")
-        for token in tokens:
-            assert token in source, f"{row_id}: {token} missing from {path}"
+    for binding_set in (EVIDENCE_BINDINGS, CURRENT_MAIN_EVIDENCE_BINDINGS):
+        for row_id, (path, tokens) in binding_set.items():
+            source = _read(path)
+            assert row_id.split("/")[0] in DOC.read_text(encoding="utf-8")
+            for token in tokens:
+                assert token in source, f"{row_id}: {token} missing from {path}"
 
 
 def test_r12_h0_matrix_is_complete_and_fail_closed_before_final():
