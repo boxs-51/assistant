@@ -21,6 +21,7 @@ from sqlalchemy import (
     TIMESTAMP,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -157,7 +158,9 @@ class ChatRequestIdempotency(Base):
                         name="ck_chat_request_idempotency_key_digest"),
         CheckConstraint("length(intent_digest) = 64",
                         name="ck_chat_request_idempotency_intent_digest"),
+        CheckConstraint("(digest_scheme IS NULL AND mac_key_id IS NULL AND identity_digest IS NULL) OR (digest_scheme = 'HMAC_V2' AND mac_key_id IS NOT NULL AND length(mac_key_id) BETWEEN 1 AND 64 AND identity_digest IS NOT NULL AND length(identity_digest) = 64)", name="ck_chat_request_idempotency_v2_fields"),
         Index("ix_chat_request_idempotency_session_turn", "session_id", "turn_id"),
+        Index("uq_chat_request_idempotency_identity", "owner_user_id", "endpoint", "identity_digest", unique=True, postgresql_where=text("identity_digest IS NOT NULL"), sqlite_where=text("identity_digest IS NOT NULL")),
         Index("ix_chat_request_idempotency_expiry",
               "expires_at", "tombstoned_at"),
     )
@@ -165,6 +168,9 @@ class ChatRequestIdempotency(Base):
     owner_user_id: Mapped[str] = mapped_column(String(255), primary_key=True)
     endpoint: Mapped[str] = mapped_column(String(128), primary_key=True)
     key_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    digest_scheme: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    mac_key_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    identity_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     intent_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     # No backfill: NULL means a legacy key with historical no-expiry semantics.
     # A tombstone keeps key+intent forever unless an explicit operator-

@@ -110,64 +110,6 @@ async def test_r01_durable_final_then_legacy_assistant_must_not_append():
 
 
 @pytest.mark.asyncio
-async def test_r04_direct_orm_insert_must_be_blocked_by_database():
-    engine, factory = await _database()
-    try:
-        await _service(factory).persist_request_messages(**_request())
-        rejected = False
-        try:
-            async with _Uow(factory) as uow:
-                # Bypasses CanonicalMessageService and SessionRepository.
-                uow.session.add(Message(
-                    id="s2-r04-direct-orm", session_id=SESSION,
-                    role="user", content={"type": "text", "data": "raw"},
-                    turn_id=TURN, sequence=0,
-                ))
-                await uow.commit()
-        except DENIAL:
-            rejected = True
-        _, messages, receipts, _ = await _snapshot(factory)
-        assert len([m for m in messages if m.turn_id == TURN]) == 1, (
-            "R04: direct ORM INSERT bypasses receipt-owned turn"
-        )
-        assert len(receipts) == 1
-        assert rejected, "R04: database fence must reject raw INSERT"
-    finally:
-        await engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_r05_legacy_message_update_cannot_reclassify_to_durable_turn():
-    engine, factory = await _database()
-    try:
-        svc = _service(factory)
-        await svc.persist_request_messages(**_request())
-        await svc.persist_request_messages(
-            **_request(turn="s2-other-legacy-turn", durable=False)
-        )
-        rejected = False
-        try:
-            async with _Uow(factory) as uow:
-                await uow.session.execute(
-                    update(Message)
-                    .where(Message.session_id == SESSION)
-                    .where(Message.turn_id == "s2-other-legacy-turn")
-                    .values(turn_id=TURN)
-                )
-                await uow.commit()
-        except DENIAL:
-            rejected = True
-        _, messages, receipts, _ = await _snapshot(factory)
-        assert len([m for m in messages if m.turn_id == TURN]) == 1, (
-            "R05: direct UPDATE reclassified legacy Message into durable turn"
-        )
-        assert len(receipts) == 1
-        assert rejected, "R05: database fence must reject UPDATE reclassification"
-    finally:
-        await engine.dispose()
-
-
-@pytest.mark.asyncio
 async def test_r08_rejected_legacy_asset_write_must_rollback_sequence_and_refs():
     engine, factory = await _database()
     try:

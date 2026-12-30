@@ -28,6 +28,7 @@ from .....infrastructure.config.core import ConfigSchema
 from .....infrastructure.event_bus.bus import EventBus
 from .....application.container import ApplicationContainer
 from .....application.messages.idempotency import digest_idempotency_key, fingerprint_client_intent
+from .....application.messages.idempotency_v2 import IdempotencyKeyAuthorityUnavailable
 from .....application.messages.status import ChatTurnStatusService
 from .....application.messages.sql_failure import classify_sql_failure
 from .....application.messages.errors import (
@@ -274,6 +275,52 @@ def _durable_replay_sse(prior, revalidate):
     )
 
 
+def _resolve_server_idempotency_identity(container, *, owner: str, raw_key: str) -> dict:
+    """Use one server-pinned resolver for POST and GET; default remains v1."""
+    resolver = getattr(container, "chat_key_identity_resolver", None)
+    if resolver is None:
+        digest = digest_idempotency_key(raw_key)
+        return {
+            "key_digest": digest,
+            "legacy_key_digest": digest,
+            "digest_scheme": None,
+            "mac_key_id": None,
+            "identity_digest": None,
+        }
+    try:
+        resolved = resolver.resolve(
+            owner=owner, endpoint="/v1/chat/completions", raw=raw_key,
+        )
+    except IdempotencyKeyAuthorityUnavailable:
+        raise HTTPException(status_code=503, detail={
+            "error_code": "IDEMPOTENCY_KEY_AUTHORITY_UNAVAILABLE",
+        }) from None
+    return {
+        "key_digest": resolved.writer_digest,
+        "legacy_key_digest": resolved.legacy_v1_digest,
+        "digest_scheme": resolved.digest_scheme,
+        "mac_key_id": resolved.active_kid,
+        "identity_digest": resolved.identity_digest,
+    }
+
+
+async def _require_v2_writer_cutover_authority(container) -> None:
+    """Fail closed until a separately reviewed legacy-writer cutover is attested."""
+    cutover = getattr(container, "chat_idempotency_v2_writer_cutover_authority", None)
+    if cutover is None:
+        raise HTTPException(status_code=503, detail={
+            "error_code": "IDEMPOTENCY_V2_CUTOVER_HOLD",
+        })
+    try:
+        ready = await cutover.assert_ready()
+    except Exception:
+        ready = False
+    if ready is not True:
+        raise HTTPException(status_code=503, detail={
+            "error_code": "IDEMPOTENCY_V2_CUTOVER_HOLD",
+        })
+
+
 async def _durable_http_idempotency_preflight(
     request: Request, chat_request: GatewayChatRequest, identity: Identity,
     config: ConfigSchema, container: ApplicationContainer,
@@ -299,8 +346,11 @@ async def _durable_http_idempotency_preflight(
         raise HTTPException(status_code=428, detail={
             "error_code": "IDEMPOTENCY_KEY_REQUIRED",
         })
+    owner = str(identity.user_id or "")
     try:
-        key_hash = digest_idempotency_key(keys[0])
+        key_identity = _resolve_server_idempotency_identity(container, owner=owner, raw_key=keys[0])
+        key_hash = key_identity["key_digest"]
+        legacy_key_hash = key_identity["legacy_key_digest"]
         intent_hash = fingerprint_client_intent(
             chat_request.model_dump(mode="json", exclude_none=True)
         )
@@ -324,7 +374,8 @@ async def _durable_http_idempotency_preflight(
         prior = await status_service.find(
             owner_user_id=owner,
             organization_id=identity.organization_id,
-            key_digest=key_hash,
+            key_digest=legacy_key_hash,
+            identity_digest=key_identity["identity_digest"],
             expected_intent_digest=intent_hash,
         )
     except MessageSessionAccessDeniedError:
@@ -349,7 +400,7 @@ async def _durable_http_idempotency_preflight(
         async def revalidate():
             current = await _read_durable_delivery(
                 container, identity,
-                {"key_digest": key_hash, "intent_digest": intent_hash},
+                {**key_identity, "intent_digest": intent_hash},
             )
             if current != prior:
                 raise HTTPException(status_code=403, detail={
@@ -390,8 +441,10 @@ async def _durable_http_idempotency_preflight(
                 if prior.status_code == 202 else {}
             ),
         ), None
+    if key_identity["digest_scheme"] == "HMAC_V2":
+        await _require_v2_writer_cutover_authority(container)
     return None, {
-        "key_digest": key_hash, "intent_digest": intent_hash,
+        **key_identity, "intent_digest": intent_hash,
         "endpoint": "/v1/chat/completions",
         "attempt_id": str(uuid.uuid4()),
     }
@@ -406,7 +459,8 @@ async def _read_durable_delivery(container, identity, server_idempotency,
         ).find(
             owner_user_id=identity.user_id,
             organization_id=identity.organization_id,
-            key_digest=server_idempotency["key_digest"],
+            key_digest=server_idempotency.get("legacy_key_digest", server_idempotency["key_digest"]),
+            identity_digest=server_idempotency.get("identity_digest"),
             expected_intent_digest=server_idempotency["intent_digest"],
             expected_delivery=expected_delivery,
         )
@@ -1214,13 +1268,14 @@ async def durable_chat_turn_status(
             "error_code": "IDEMPOTENCY_KEY_REQUIRED",
         })
     try:
-        digest = digest_idempotency_key(keys[0])
+        key_identity = _resolve_server_idempotency_identity(container, owner=str(identity.user_id), raw_key=keys[0])
         status_result = await ChatTurnStatusService(
             container.uow_factory, container.chat_grant_epoch_authority,
         ).find(
             owner_user_id=identity.user_id,
             organization_id=identity.organization_id,
-            key_digest=digest,
+            key_digest=key_identity["legacy_key_digest"],
+            identity_digest=key_identity["identity_digest"],
         )
     except ValueError:
         raise HTTPException(status_code=400, detail={

@@ -15,6 +15,7 @@ from sqlalchemy.exc import DBAPIError
 
 from se.src.application.messages import CanonicalMessageService
 from se.tests.architecture.test_f4_message_asset_integration import _Uow
+from se.src.infrastructure.storage.models.sql.chat_data.session import Message
 from se.tests.integration.mod01_s2_fix02c_durable_pg_red_oracles import (
     _seed_user_and_session,
     isolated_postgres,
@@ -58,6 +59,14 @@ async def _reject(session, *, statement, params, state):
     )
 
 
+async def _reject_orm(session, message, state):
+    with pytest.raises(DBAPIError) as captured:
+        async with session.begin_nested():
+            session.add(message)
+            await session.flush()
+    assert _sqlstate(captured.value) == state
+
+
 @pytest.mark.asyncio
 async def test_pg_32b_trigger_fences_legacy_insert_and_identity_update():
     async with isolated_postgres() as factory:
@@ -76,18 +85,36 @@ async def test_pg_32b_trigger_fences_legacy_insert_and_identity_update():
                 await session.execute(text(MIGRATION._PG_TRIGGER_FUNCTION))
                 await session.execute(text(MIGRATION._PG_TRIGGER))
 
+                await _reject_orm(session, Message(
+                    id="32b-illegal-orm", session_id=SESSION,
+                    role="assistant", content="{}", turn_id=TURN,
+                    sequence=2, durable_writer_marker=None,
+                ), "PZ201")
+
                 await _reject(
                     session, statement=INSERT,
                     params=dict(id="32b-illegal-legacy", sid=SESSION,
                                 tid=TURN, seq=2, marker=None),
                     state="PZ201",
                 )
+                await _reject_orm(session, Message(
+                    id="32b-illegal-orm", session_id=SESSION,
+                    role="assistant", content="{}", turn_id=TURN,
+                    sequence=2, durable_writer_marker=None,
+                ), "PZ201")
+
                 await _reject(
                     session, statement=INSERT,
                     params=dict(id="32b-illegal-orphan", sid=SESSION,
                                 tid=LEGACY, seq=2, marker="S2_DURABLE_V1"),
                     state="PZ202",
                 )
+                await _reject_orm(session, Message(
+                    id="32b-illegal-orm", session_id=SESSION,
+                    role="assistant", content="{}", turn_id=TURN,
+                    sequence=2, durable_writer_marker=None,
+                ), "PZ201")
+
                 await _reject(
                     session, statement=INSERT,
                     params=dict(id="32b-illegal-marker", sid=SESSION,

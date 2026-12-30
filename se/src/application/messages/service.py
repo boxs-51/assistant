@@ -68,8 +68,17 @@ class CanonicalMessageService:
         idempotency_key_digest: str | None = None,
         client_intent_digest: str | None = None,
         idempotency_endpoint: str | None = None,
+        idempotency_digest_scheme: str | None = None,
+        idempotency_mac_key_id: str | None = None,
+        idempotency_identity_digest: str | None = None,
+        legacy_idempotency_key_digest: str | None = None,
         require_grant_epoch: bool = False,
     ) -> bool | DurableRequestOutcome:
+        v2_identity_fields = (idempotency_mac_key_id, idempotency_identity_digest, legacy_idempotency_key_digest)
+        if idempotency_digest_scheme is None and any(value is not None for value in v2_identity_fields):
+            raise MessageTurnNotReadyError("Incomplete idempotency identity.")
+        if idempotency_digest_scheme not in (None, "HMAC_V2"):
+            raise MessageTurnNotReadyError("Unsupported idempotency digest scheme.")
         if idempotency_key_digest is not None and not durable_turn:
             raise MessageTurnNotReadyError(
                 "Idempotency mapping requires a durable admitted turn."
@@ -83,10 +92,14 @@ class CanonicalMessageService:
                 idempotency_key_digest=idempotency_key_digest,
                 client_intent_digest=client_intent_digest,
                 idempotency_endpoint=idempotency_endpoint,
+                idempotency_digest_scheme=idempotency_digest_scheme,
+                idempotency_mac_key_id=idempotency_mac_key_id,
+                idempotency_identity_digest=idempotency_identity_digest,
+                legacy_idempotency_key_digest=legacy_idempotency_key_digest,
                 require_grant_epoch=require_grant_epoch,
             )
         async with self.uow_factory() as uow:
-            session = await uow.sessions.get_by_id(session_id)
+            session = await uow.sessions.get_by_id(session_id, for_update=True)
             is_new = session is None
             if is_new:
                 session = await uow.sessions.create_session(
@@ -99,6 +112,8 @@ class CanonicalMessageService:
                     f"Session {session_id} is not owned by this identity."
                 )
 
+            if not is_new:
+                await self._reject_legacy_durable_turn(uow, session_id=session_id, turn_id=turn_id)
             selected = list(messages) if is_new else list(messages[-1:])
             for raw in selected:
                 message = (
@@ -129,6 +144,28 @@ class CanonicalMessageService:
             return is_new
 
     @staticmethod
+    async def _reject_legacy_durable_turn(uow, *, session_id: str, turn_id: str) -> None:
+        """Reject legacy writes before content, assets or sequence mutate.
+
+        Caller holds the parent Session row lock. PostgreSQL 32b remains the
+        hard fence for direct SQL/ORM writers that bypass this service.
+        """
+        if not hasattr(uow, "session"):
+            raise MessageTurnNotReadyError(
+                "Durable turn collision authority is unavailable."
+            )
+        receipt = (await uow.session.execute(
+            select(ChatTurnReceipt.turn_id).where(
+                ChatTurnReceipt.session_id == session_id,
+                ChatTurnReceipt.turn_id == turn_id,
+            ).limit(1)
+        )).scalar_one_or_none()
+        if receipt is not None:
+            raise MessageTurnLegacyCollisionError(
+                "Legacy Message cannot enter a durable-owned turn."
+            )
+
+    @staticmethod
     def _stable_digest(payload: Mapping[str, Any]) -> str:
         """Versioned canonical JSON, no raw inputs retained in the receipt."""
         encoded = json.dumps(
@@ -143,6 +180,10 @@ class CanonicalMessageService:
         turn_id: str, policy_fingerprint: str | None, agent_id: str | None,
         idempotency_key_digest: str | None,
         client_intent_digest: str | None, idempotency_endpoint: str | None,
+        idempotency_digest_scheme: str | None,
+        idempotency_mac_key_id: str | None,
+        idempotency_identity_digest: str | None,
+        legacy_idempotency_key_digest: str | None,
         require_grant_epoch: bool,
     ) -> DurableRequestOutcome:
         # An opt-in durable request must have a verified server route and
@@ -194,14 +235,21 @@ class CanonicalMessageService:
                     endpoint=idempotency_endpoint or "",
                     key_digest=idempotency_key_digest,
                     intent_digest=client_intent_digest or "",
+                    digest_scheme=idempotency_digest_scheme,
+                    mac_key_id=idempotency_mac_key_id,
+                    identity_digest=idempotency_identity_digest,
+                    legacy_key_digest=legacy_idempotency_key_digest,
                     session_id=session_id, turn_id=turn_id,
                 )
                 replay_row = row if not claimed_key else None
             else:
                 replay_row = None
+            v2_identity_fields = (idempotency_mac_key_id, idempotency_identity_digest, legacy_idempotency_key_digest)
             if idempotency_key_digest is None and (
                 client_intent_digest is not None
                 or idempotency_endpoint is not None
+                or idempotency_digest_scheme is not None
+                or any(value is not None for value in v2_identity_fields)
             ):
                 raise MessageTurnNotReadyError("Incomplete idempotency identity.")
             if require_grant_epoch:
@@ -754,7 +802,7 @@ class CanonicalMessageService:
                     session_id, for_update=True,
                 )
             else:
-                session = await uow.sessions.get_by_id(session_id)
+                session = await uow.sessions.get_by_id(session_id, for_update=True)
             if session is None:
                 raise MessageNotFoundError(f"Session {session_id} not found.")
             owner = owner_user_id or session.user_id
@@ -762,6 +810,8 @@ class CanonicalMessageService:
                 raise MessageSessionAccessDeniedError(
                     f"Session {session_id} is not owned by this identity."
                 )
+            if not locking_output:
+                await self._reject_legacy_durable_turn(uow, session_id=session_id, turn_id=turn_id)
             receipts = None
             receipt = None
             response_hash = None

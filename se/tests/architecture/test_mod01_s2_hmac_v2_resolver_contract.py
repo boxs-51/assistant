@@ -8,6 +8,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 import pytest
 
+from se.src.application.messages.idempotency_v2 import KeyIdentityResolver
 from se.src.application.messages.idempotency import (
     digest_idempotency_key, fingerprint_client_intent,
 )
@@ -135,13 +136,19 @@ async def test_red_real_sqlite_canonical_writer_still_inserts_v1_digest():
     )
     from se.tests.architecture.test_f4_message_asset_integration import _database, _Uow
     from se.tests.architecture.test_mod01_s2_fix02c_durable_writer import input_request
+    from se.tests.fixtures.mod01_s2_hmac_v2_contract import CurrentV1IdentityPath, SyntheticKms
     v=vector()
+    identity=CurrentV1IdentityPath().resolve(owner="synthetic-owner", endpoint=v["endpoint"], raw=v["raw_key"], provider=SyntheticKms(), kid="A")
     engine,factory=await _database()
     try:
         service=CanonicalMessageService(lambda:_Uow(factory))
         await service.persist_request_messages(**{
             **input_request(),
-            "idempotency_key_digest":digest_idempotency_key(v["raw_key"]),
+            "idempotency_key_digest":identity.writer_digest,
+            "idempotency_digest_scheme":identity.digest_scheme,
+            "idempotency_mac_key_id":identity.active_kid,
+            "idempotency_identity_digest":identity.identity_digest,
+            "legacy_idempotency_key_digest":identity.legacy_v1_digest,
             "client_intent_digest":"e"*64,
             "idempotency_endpoint":v["endpoint"],
         })
@@ -151,7 +158,61 @@ async def test_red_real_sqlite_canonical_writer_still_inserts_v1_digest():
             )).scalar_one()
             assert mapping.owner_user_id=="synthetic-owner"
             assert mapping.endpoint==v["endpoint"]
-            # The current persisted value is the old SHA digest, not HMAC.
-            assert mapping.key_digest==v["expected"]["writer_hmac_A"]
+            # Persisted writer representation is the server-derived HMAC.
+            assert mapping.key_digest==identity.writer_digest
+            assert mapping.digest_scheme=="HMAC_V2"
+            assert mapping.mac_key_id=="A"
+            assert mapping.identity_digest==identity.identity_digest
     finally:
         await engine.dispose()
+
+
+def test_gateway_post_and_status_share_server_key_identity_resolver():
+    from types import SimpleNamespace
+    from se.src.transport.gateway.api.v1.chat_router import (
+        _resolve_server_idempotency_identity,
+    )
+    v = vector()
+    container = SimpleNamespace(
+        chat_key_identity_resolver=KeyIdentityResolver(
+            SyntheticKms(), expected_generation="test-generation-1",
+        )
+    )
+    post = _resolve_server_idempotency_identity(
+        container, owner=v["owner_user_id"], raw_key=v["raw_key"],
+    )
+    status = _resolve_server_idempotency_identity(
+        container, owner=v["owner_user_id"], raw_key=v["raw_key"],
+    )
+    assert post == status
+    assert post["digest_scheme"] == "HMAC_V2"
+    assert post["identity_digest"] == v["expected"]["identity_hmac"]
+    assert post["key_digest"] == v["expected"]["writer_hmac_A"]
+    legacy = _resolve_server_idempotency_identity(
+        SimpleNamespace(), owner=v["owner_user_id"], raw_key=v["raw_key"],
+    )
+    assert legacy["digest_scheme"] is None
+    assert legacy["identity_digest"] is None
+    assert legacy["key_digest"] == v["expected"]["v1_sha256"]
+
+
+def test_gateway_key_provider_failure_is_sanitized_and_fail_closed():
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from se.src.transport.gateway.api.v1.chat_router import (
+        _resolve_server_idempotency_identity,
+    )
+    container = SimpleNamespace(
+        chat_key_identity_resolver=KeyIdentityResolver(
+            SyntheticKms(fault="unavailable"),
+            expected_generation="test-generation-1",
+        )
+    )
+    with pytest.raises(HTTPException) as caught:
+        _resolve_server_idempotency_identity(
+            container, owner="user-1", raw_key=vector()["raw_key"],
+        )
+    assert caught.value.status_code == 503
+    assert caught.value.detail == {
+        "error_code": "IDEMPOTENCY_KEY_AUTHORITY_UNAVAILABLE",
+    }

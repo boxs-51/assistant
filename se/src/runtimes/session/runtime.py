@@ -249,6 +249,10 @@ class SessionRuntime(BaseRuntime):
                     idempotency_key_digest=idem.get("key_digest"),
                     client_intent_digest=idem.get("intent_digest"),
                     idempotency_endpoint=idem.get("endpoint"),
+                    idempotency_digest_scheme=idem.get("digest_scheme"),
+                    idempotency_mac_key_id=idem.get("mac_key_id"),
+                    idempotency_identity_digest=idem.get("identity_digest"),
+                    legacy_idempotency_key_digest=idem.get("legacy_key_digest"),
                 )
         try:
             outcome = await self._message_authority().persist_request_messages(

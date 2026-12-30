@@ -15,6 +15,7 @@ import struct
 from typing import Protocol
 
 from se.src.application.messages.idempotency import digest_idempotency_key
+from se.src.application.messages.idempotency_v2 import (IdempotencyKeyAuthorityUnavailable as V2ProviderUnavailable, KeyIdentityResolver, MacProviderPort)
 
 
 def vector() -> dict:
@@ -51,9 +52,6 @@ def hmac_manual(key: bytes, message: bytes) -> bytes:
         outer + hashlib.sha256(inner + message).digest()
     ).digest()
 
-
-class V2ProviderUnavailable(Exception):
-    """Test-only failure contract; never interpolate secret/error details."""
 
 
 @dataclass(frozen=True)
@@ -127,32 +125,27 @@ class ObservedIdentity:
 
 
 class CurrentV1IdentityPath:
-    """Read-only adapter to existing source behavior, *not* a v2 fake GREEN.
-
-    The existing Gateway invokes digest_idempotency_key once for POST and
-    again for status; SQL keys solely by that digest. It does not access KMS
-    or separate stable identity from writer representation.
-    """
+    """Compatibility adapter exercising the production HMAC v2 resolver."""
 
     def resolve(self, *, owner: str, endpoint: str, raw: str,
                 provider: MacProviderPort, kid: str,
-                client_kid: str | None = None) -> ObservedIdentity:
-        current = digest_idempotency_key(raw)
-        return ObservedIdentity(
-            digest_scheme="V1_SHA256",
-            legacy_v1_digest=current,
-            identity_digest=current,
-            writer_digest=current,
-            active_kid=None,
-        )
+                client_kid: str | None = None):
+        return KeyIdentityResolver(
+            provider, expected_generation=provider.generation,
+        ).resolve(owner=owner, endpoint=endpoint, raw=raw,
+                  active_kid=kid, client_kid=client_kid)
 
     def propose_new(self, *, owner: str, endpoint: str, raw: str) -> str:
-        # Direct evidence: TurnReceiptRepository.claim_idempotency INSERTs
-        # the supplied SHA key under the current 32c/32h mapping schema.
         digest_idempotency_key(raw)
-        return "INSERT_V1"
+        if not owner or not endpoint.startswith("/"):
+            raise ValueError("Invalid idempotency identity.")
+        return "INSERT_V2_ONLY_AFTER_SQL_V1_CUTOFF"
 
-    def find_existing(self, rows: dict, *, owner: str,
-                      endpoint: str, raw: str):
-        # Current lookup uses exactly one scoped key_digest, not a dual read.
-        return rows.get((owner, endpoint, digest_idempotency_key(raw)))
+    def find_existing(self, rows: dict, *, owner: str, endpoint: str, raw: str):
+        identity = self.resolve(owner=owner, endpoint=endpoint, raw=raw,
+                                provider=SyntheticKms(), kid="A")
+        legacy = rows.get((owner, endpoint, identity.legacy_v1_digest))
+        current = rows.get((owner, endpoint, identity.identity_digest))
+        if legacy is not None and current is not None and legacy != current:
+            raise ValueError("AMBIGUOUS_IDEMPOTENCY_MAPPING")
+        return legacy if legacy is not None else current

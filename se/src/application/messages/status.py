@@ -41,7 +41,8 @@ class ChatTurnStatusService:
 
     async def find(
         self, *, owner_user_id: str, organization_id: str | None,
-        key_digest: str, endpoint: str = "/v1/chat/completions",
+        key_digest: str, identity_digest: str | None = None,
+        endpoint: str = "/v1/chat/completions",
         expected_intent_digest: str | None = None,
         expected_delivery: tuple[str, str, str, int] | None = None,
     ) -> DurableTurnStatus | None:
@@ -53,6 +54,7 @@ class ChatTurnStatusService:
             mapping = await TurnReceiptRepository(uow.session).find_idempotency(
                 owner_user_id=owner_user_id,
                 endpoint=endpoint, key_digest=key_digest,
+                identity_digest=identity_digest,
                 for_update=True,
             )
             if mapping is None:

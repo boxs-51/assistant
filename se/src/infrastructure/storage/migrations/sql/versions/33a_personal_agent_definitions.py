@@ -3,7 +3,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "33a_personal_agent_definitions"
-down_revision = "32h_s_freeze04_key_retention"
+down_revision = "32i_s2_hmac_key_identity"
 branch_labels = None
 depends_on = None
 

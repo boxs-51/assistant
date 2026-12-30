@@ -196,8 +196,14 @@ class TurnReceiptRepository:
     async def claim_idempotency(
         self, *, owner_user_id: str, endpoint: str, key_digest: str,
         intent_digest: str, session_id: str, turn_id: str,
+        digest_scheme: str | None = None, mac_key_id: str | None = None,
+        identity_digest: str | None = None, legacy_key_digest: str | None = None,
     ) -> tuple[ChatRequestIdempotency, bool]:
         """Claim a client key BEFORE the owned Session lock, in one SQL UoW."""
+        if digest_scheme is not None:
+            if digest_scheme != "HMAC_V2" or None in (mac_key_id, identity_digest, legacy_key_digest):
+                raise MessageTurnNotReadyError("Incomplete HMAC v2 idempotency authority.")
+            return await self._claim_idempotency_v2(owner_user_id=owner_user_id, endpoint=endpoint, writer_digest=key_digest, intent_digest=intent_digest, session_id=session_id, turn_id=turn_id, mac_key_id=mac_key_id, identity_digest=identity_digest, legacy_key_digest=legacy_key_digest)
         import hmac
         if (
             not owner_user_id or not session_id or not turn_id
@@ -239,22 +245,99 @@ class TurnReceiptRepository:
             )
         return row, created
 
+    async def _claim_idempotency_v2(
+        self, *, owner_user_id: str, endpoint: str, writer_digest: str,
+        intent_digest: str, session_id: str, turn_id: str, mac_key_id: str,
+        identity_digest: str, legacy_key_digest: str,
+    ) -> tuple[ChatRequestIdempotency, bool]:
+        import hmac
+        from re import fullmatch
+        values = (writer_digest, intent_digest, identity_digest, legacy_key_digest)
+        if (not owner_user_id or not session_id or not turn_id
+                or endpoint != "/v1/chat/completions"
+                or any(not isinstance(v, str) or fullmatch(r"[0-9a-f]{64}", v) is None for v in values)
+                or not isinstance(mac_key_id, str)
+                or fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", mac_key_id) is None):
+            raise MessageTurnNotReadyError("Invalid HMAC v2 idempotency authority.")
+
+        async def candidates():
+            legacy = (await self.session.execute(
+                select(ChatRequestIdempotency).where(
+                    ChatRequestIdempotency.owner_user_id == owner_user_id,
+                    ChatRequestIdempotency.endpoint == endpoint,
+                    ChatRequestIdempotency.key_digest == legacy_key_digest,
+                    ChatRequestIdempotency.digest_scheme.is_(None),
+                ).with_for_update()
+            )).scalar_one_or_none()
+            current = (await self.session.execute(
+                select(ChatRequestIdempotency).where(
+                    ChatRequestIdempotency.owner_user_id == owner_user_id,
+                    ChatRequestIdempotency.endpoint == endpoint,
+                    ChatRequestIdempotency.identity_digest == identity_digest,
+                ).with_for_update()
+            )).scalar_one_or_none()
+            if legacy is not None and current is not None:
+                raise MessageTurnNotReadyError("Ambiguous idempotency mapping.")
+            return legacy or current
+
+        row = await candidates()
+        if row is not None:
+            if not hmac.compare_digest(row.intent_digest, intent_digest):
+                raise MessageTurnConflictError("Idempotency key was already used with different intent.")
+            if await self.idempotency_expired(row):
+                raise MessageTurnResultExpiredError("Idempotency replay eligibility has expired.")
+            return row, False
+
+        stmt = self._insert(ChatRequestIdempotency).values(
+            owner_user_id=owner_user_id, endpoint=endpoint,
+            key_digest=writer_digest, intent_digest=intent_digest,
+            digest_scheme="HMAC_V2", mac_key_id=mac_key_id,
+            identity_digest=identity_digest, session_id=session_id,
+            turn_id=turn_id, expires_at=self._key_expiry_expression(),
+        ).on_conflict_do_nothing().returning(ChatRequestIdempotency.identity_digest)
+        created = (await self.session.execute(stmt)).scalar_one_or_none() is not None
+        row = await candidates()
+        if row is None:
+            raise MessageTurnNotReadyError("HMAC v2 idempotency claim did not resolve.")
+        if not hmac.compare_digest(row.intent_digest, intent_digest):
+            raise MessageTurnConflictError("Idempotency key was already used with different intent.")
+        if not created and await self.idempotency_expired(row):
+            raise MessageTurnResultExpiredError("Idempotency replay eligibility has expired.")
+        return row, created
+
     async def find_idempotency(
         self, *, owner_user_id: str, endpoint: str, key_digest: str,
-        for_update: bool = False,
+        identity_digest: str | None = None, for_update: bool = False,
     ) -> ChatRequestIdempotency | None:
-        stmt = select(ChatRequestIdempotency).where(
+        if identity_digest is None:
+            stmt = select(ChatRequestIdempotency).where(
+                ChatRequestIdempotency.owner_user_id == owner_user_id,
+                ChatRequestIdempotency.endpoint == endpoint,
+                ChatRequestIdempotency.key_digest == key_digest,
+            )
+            if for_update:
+                stmt = stmt.with_for_update().execution_options(populate_existing=True)
+            return (await self.session.execute(stmt)).scalar_one_or_none()
+
+        legacy_stmt = select(ChatRequestIdempotency).where(
             ChatRequestIdempotency.owner_user_id == owner_user_id,
             ChatRequestIdempotency.endpoint == endpoint,
             ChatRequestIdempotency.key_digest == key_digest,
+            ChatRequestIdempotency.digest_scheme.is_(None),
+        )
+        identity_stmt = select(ChatRequestIdempotency).where(
+            ChatRequestIdempotency.owner_user_id == owner_user_id,
+            ChatRequestIdempotency.endpoint == endpoint,
+            ChatRequestIdempotency.identity_digest == identity_digest,
         )
         if for_update:
-            # Same global lock order as the request claimant:
-            # mapping -> Auth Membership -> Session -> Receipt.
-            stmt = stmt.with_for_update().execution_options(
-                populate_existing=True,
-            )
-        return (await self.session.execute(stmt)).scalar_one_or_none()
+            legacy_stmt = legacy_stmt.with_for_update().execution_options(populate_existing=True)
+            identity_stmt = identity_stmt.with_for_update().execution_options(populate_existing=True)
+        legacy = (await self.session.execute(legacy_stmt)).scalar_one_or_none()
+        current = (await self.session.execute(identity_stmt)).scalar_one_or_none()
+        if legacy is not None and current is not None:
+            raise MessageTurnNotReadyError("Ambiguous idempotency mapping.")
+        return legacy or current
 
     async def claim_execution(
         self, *, receipt: ChatTurnReceipt, execution_id: str,
