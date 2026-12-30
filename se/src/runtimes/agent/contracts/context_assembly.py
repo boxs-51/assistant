@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -56,6 +56,9 @@ class AgentContextAssembly(BaseModel):
     tools: tuple[InferenceToolDefinition, ...] = ()
     working_set: CapabilityWorkingSet | None = None
     active_skill_set: ActiveSkillSet = Field(default_factory=ActiveSkillSet)
+    context_pre_attempt_guard: Callable[[], Awaitable[None]] | None = Field(
+        default=None, exclude=True, repr=False,
+    )
 
 
 class AgentSystemPromptProvider(Protocol):

@@ -347,9 +347,83 @@ _TASK_TERMINAL_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED"})
 class DurableAgentStore:
     """Adapter that persists multi-agent records through the existing UoW."""
 
-    def __init__(self, uow_factory, *, allow_sqlite_fixture_runner=False):
+    def __init__(self, uow_factory, *, allow_sqlite_fixture_runner=False, recovery_catalog=None):
         self.uow_factory = uow_factory
         self._allow_sqlite_fixture_runner = allow_sqlite_fixture_runner is True
+        self.recovery_catalog = recovery_catalog
+        self._delegated_waiters = {}
+
+    def subscribe_delegated_waits(self, owner, client, session, wake):
+        """Local scheduling hint only. Gateway must reprove the socket and SQL chain."""
+        scope = owner, client, session
+        waiters = self._delegated_waiters.setdefault(scope, set())
+        waiters.add(wake)
+
+        def unsubscribe():
+            waiters.discard(wake)
+            if not waiters and self._delegated_waiters.get(scope) is waiters:
+                self._delegated_waiters.pop(scope)
+
+        return unsubscribe
+
+    def notify_delegated_wait(self, owner, client, session, task_id):
+        for wake in self._delegated_waiters.get((owner, client, session), ()):
+            wake(task_id)
+
+    async def _lock_recovery_grant(self, uow, row, lease, *, principal=None, context=None):
+        """Hold the original CR-02 witness through the recovery transaction."""
+        if lease is None or lease.grant_epoch is None:
+            return
+        from ...application.personal_agents import (
+            canonical_agent_values, validate_owner_agent_configuration,
+        )
+        from ...application.policy.chat_grant_epoch import ChatGrantEpochAuthority
+
+        catalog = self.recovery_catalog
+        try:
+            if catalog is None or not lease.grant_organization_id:
+                raise PermissionError
+            definition = catalog.get_definition(row.agent_id)
+            metadata = definition.metadata or {}
+            owner = metadata.get("caller_owner_user_id")
+            if (not owner or (principal is not None and owner != principal)
+                    or not metadata.get("required_permissions")
+                    or metadata.get("kind") != "AGENT"):
+                raise PermissionError
+            witness = await ChatGrantEpochAuthority(catalog=catalog).lock_current(
+                uow=uow, user_id=owner, organization_id=lease.grant_organization_id,
+                agent_id=row.agent_id,
+            )
+            if (witness.epoch != lease.grant_epoch or witness.user_id != owner
+                    or witness.agent_id != row.agent_id
+                    or witness.organization_id != lease.grant_organization_id):
+                raise PermissionError
+            task = await uow.agents.get_owned_task_for_update(row.task_id, owner)
+            if (task is None or task.session_id != row.session_id
+                    or task.status in _TASK_TERMINAL_STATES):
+                raise PermissionError
+            physical = await uow.agents.lock_admitted_personal_agent(owner, row.agent_id)
+            if physical is None:
+                raise PermissionError
+            canonical = validate_owner_agent_configuration(physical, owner)
+            if metadata.get("agent") != canonical["definition_json"]:
+                raise PermissionError
+            await uow.agents.require_personal_session_member(owner, row.session_id, row.agent_id)
+            if context is not None and (
+                context.identity.auth_type != "jwt" or context.identity.user_id != owner
+                or context.identity.organization_id != witness.organization_id
+                or context.agent_id != row.agent_id or context.execution_id != row.id
+                or context.task_id != row.task_id or context.session_id != row.session_id
+                or context.agent is None
+                or canonical_agent_values(context.agent, owner)["canonical_digest"]
+                != canonical["canonical_digest"]
+            ):
+                raise PermissionError
+            return witness
+        except (PermissionError, ValueError, KeyError, RuntimeError, TypeError, AttributeError) as exc:
+            raise LeaseAuthorityConflictError(
+                "RECOVERY_GRANT_REPROOF_REQUIRED", "Recovery grant unavailable.",
+            ) from exc
 
     async def create_session(self, session_id: str, owner_user_id: str, agent_ids: List[str], *, personal_agent_digests=None):
         async with self.uow_factory() as uow:
@@ -2268,7 +2342,7 @@ class DurableAgentStore:
             if (context.iteration != 0 or context.resume_revision is not None or context.resume_transcript
                     or context.wait_expires_at is not None):
                 reject()
-            if kind != "ROOT":
+            if kind not in {"ROOT", "CHILD"}:
                 expected_fields["connection_id"] = None
                 for key in ("client_id", "connection_id", "origin_client_id", "origin_connection_id", "routing_connection_id"):
                     expected_metadata.pop(key, None)
@@ -2343,6 +2417,32 @@ class DurableAgentStore:
             organization_id=context.identity.organization_id, agent_id=context.agent_id)
         return witness
 
+    async def _require_parent_dispatch(self, uow, row, context, catalog):
+        """Reprove each ancestor in the same transaction as the child's next effect."""
+        proof = row.context_state.get("_uar_child_admission")
+        if context._parent_dispatch is None or not isinstance(proof, Mapping):
+            raise PermissionError("No live parent Tool dispatch.")
+        dispatch = context._parent_dispatch
+        parent, invocation = dispatch.parent, dispatch.invocation
+        iteration_id, fence = dispatch.iteration_id, dispatch.fence
+        if (parent.execution_id != row.parent_execution_id or parent.identity != context.identity
+                or parent.cancellation_event.is_set() or iteration_id != proof["iteration_id"]
+                or fence != proof["parent_fence"] or invocation.invocation_id != proof["invocation_id"]
+                or invocation.tool_call_id != proof["tool_call_id"]
+                or invocation.state is not CapabilityInvocationState.RUNNING):
+            raise PermissionError("Parent dispatch changed.")
+        parent.ensure_active()
+        source, call = await self.lock_fresh_tool_dispatch(
+            uow, parent, invocation, iteration_id=iteration_id, fresh_lease=fence, catalog=catalog,
+        )
+        if (source.revision != proof["parent_revision"] or call.status != "PENDING"
+                or await uow.agents.get_tool_result(source.id, call.tool_call_id) is not None):
+            raise PermissionError("Parent ToolCall is no longer pending.")
+        self._require_projection_lease_now(source, fence)
+        parent.ensure_active()
+        if dispatch.check_binding is not None:
+            dispatch.check_binding()
+
     async def _require_live_task_runner_grant_in_uow(self, uow, row, context, catalog):
         """Revalidate canonical personal Owner/Session and admitted Agent."""
         try:
@@ -2353,6 +2453,8 @@ class DurableAgentStore:
                     or row.task_id != context.task_id):
                 raise PermissionError("Runner grant scope changed.")
             marker = row.context_state.get("_uar_fresh_lease") or {}
+            if marker.get("activation_kind") == "CHILD":
+                await self._require_parent_dispatch(uow, row, context, catalog)
             expected_epoch = marker.get("grant_epoch")
             if expected_epoch is not None and catalog is None:
                 raise PermissionError("Bound Task grant authority unavailable.")
@@ -2858,6 +2960,7 @@ class DurableAgentStore:
         lease_generation: int,
         now_utc: datetime,
         expected_lease_expires_at: datetime | None = None,
+        recovery_context=None,
     ) -> bool:
         """Read-only durable active-fence predicate for runtime wiring.
 
@@ -2887,7 +2990,10 @@ class DurableAgentStore:
                 source = dict(getattr(row, "context_state", None) or {}).get(
                     "_uar_recovery_source"
                 )
-                if source is not None:
+                if source is not None or (
+                    recovery_context is not None
+                    and "_uar_fresh_lease" in (getattr(row, "context_state", None) or {})
+                ):
                     try:
                         checkpoint = await uow.agents.get_execution_checkpoint(
                             row.current_checkpoint_id
@@ -2900,31 +3006,104 @@ class DurableAgentStore:
                                 "RECOVERY_ACTIVE_LEASE_FENCE_LOST",
                                 "Marked recovery source receipt unavailable.",
                             )
+                        if old.grant_epoch is not None and recovery_context is None:
+                            raise LeaseAuthorityConflictError(
+                                "RECOVERY_GRANT_REPROOF_REQUIRED", "Recovery context required.",
+                            )
+                        await self._lock_recovery_grant(uow, row, old, context=recovery_context)
                         marker = row.context_state["_uar_fresh_lease"]
                         lease = RenewableTaskLease(**marker)
-                        await uow.agents.lock_task_projection_lease(
+                        locked = await uow.agents.lock_task_projection_lease(
                             execution_id, lease.projection_fence(execution_id),
                         )
                         active = (
-                            row.owner_instance_id == owner_instance_id
-                            and row.lease_generation == lease_generation
+                            locked.owner_instance_id == owner_instance_id
+                            and locked.lease_generation == lease_generation
+                            and (expected_lease_expires_at is None or
+                                 _utc_datetime(locked.lease_expires_at) == expected_lease_expires_at)
+                            and uow.agents.validated_marked_recovery_source(
+                                locked, checkpoint, activated=True,
+                            ) == old
                         )
                     except (LeaseAuthorityConflictError, TypeError, ValueError, KeyError):
                         active = False
             await uow.commit()
             return active
 
+    async def _lock_waiting_child_grants(self, uow, execution_id, owner_user_id):
+        # Acquire the same live grant witnesses as recovery, before locking
+        # execution rows. The repository rechecks the exact set under lock.
+        leases = {}
+        current = execution_id
+        while current not in leases:
+            row = await uow.agents.get_execution(current)
+            if row is None:
+                raise ExecutionConflictError("Delegated execution missing.")
+            lease = uow.agents._require_task_lease_identity(row)
+            await self._lock_recovery_grant(uow, row, lease, principal=owner_user_id)
+            leases[current] = lease
+            if lease.activation_kind != "CHILD":
+                return leases
+            current = row.parent_execution_id
+        raise ExecutionConflictError("Delegation cycle.")
+
+    async def reconcile_waiting_child_terminal(
+        self, *, execution_id, invocation_id, expected_invocation_revision,
+        expected_attempt_id, owner_user_id, client_id, session_id,
+        capability_runtime, target_connection_id, bound_socket, connected_at, timeout,
+    ):
+        """Query the originating Desktop outside SQL, then reprove the whole waiting chain."""
+        from ..capability.runtime import CapabilityRuntime
+        from ..capability.contracts.reconciliation import RemoteReconciliationStatus
+
+        if not isinstance(capability_runtime, CapabilityRuntime):
+            raise ExecutionConflictError("Canonical CapabilityRuntime is required.")
+        registry = capability_runtime.connection_registry
+
+        def require_connection():
+            current = registry.get(target_connection_id)
+            if (not current.is_usable or current.user_id != owner_user_id or current.session_id != session_id
+                    or current.metadata.get("client_id") != client_id or current.connected_at != connected_at
+                    or bound_socket is None or registry.get_socket(target_connection_id) is not bound_socket):
+                raise ExecutionConflictError("Delegated reconciliation connection changed.")
+
+        scope = dict(owner_user_id=owner_user_id, session_id=session_id, client_id=client_id,
+                     expected_invocation_revision=expected_invocation_revision, expected_attempt_id=expected_attempt_id)
+        async with self.uow_factory() as uow:
+            leases = await self._lock_waiting_child_grants(uow, execution_id, owner_user_id)
+            before, chain = await uow.agents.lock_waiting_child_chain(
+                execution_id, invocation_id, expected_leases=leases, **scope,
+            )
+            if before.connection_id == target_connection_id:
+                raise ExecutionConflictError("Reconciliation requires a new connection.")
+            await uow.commit()
+        require_connection()
+        terminal = await capability_runtime.probe_remote_invocation(invocation_id, target_connection_id, timeout=timeout)
+        if terminal.status is not RemoteReconciliationStatus.TERMINAL or terminal.ledger_state != "TERMINAL":
+            return False
+        async with self.uow_factory() as uow:
+            leases = await self._lock_waiting_child_grants(uow, execution_id, owner_user_id)
+            require_connection()
+            uow.agents._stage_child_terminal_proof(execution_id, invocation_id, terminal, leases)
+            await uow.agents.cas_waiting_child_terminal(
+                execution_id, invocation_id, expected_leases=leases, prior_chain=chain, terminal=terminal, **scope,
+            )
+            require_connection()
+            await uow.commit()
+            return True
+
     async def list_client_ready_marked_r6_orphan_observations(
         self, *, owner_user_id: str, client_id: str, limit: int = 16,
         after_execution_id: str | None = None,
-        after_invocation_id: str | None = None,
+        after_invocation_id: str | None = None, child_session_id: str | None = None,
+        task_id: str | None = None,
     ) -> list[dict]:
-        """Read one bounded set of read-only R12-E orphan reconciliation hints."""
+        """Read one bounded set of read-only R12-E orphan or delegated Tool reconciliation hints."""
         async with self.uow_factory() as uow:
             items = await uow.agents.list_client_ready_marked_r6_orphan_observations(
                 owner_user_id=owner_user_id, client_id=client_id, limit=limit,
                 after_execution_id=after_execution_id,
-                after_invocation_id=after_invocation_id,
+                after_invocation_id=after_invocation_id, child_session_id=child_session_id, task_id=task_id,
             )
             await uow.commit()
             return items
@@ -3615,50 +3794,57 @@ class DurableAgentStore:
         catalog=None,
     ) -> None:
         """Recheck the current lease, saved ToolCall and any Task quota receipt."""
+        async with self.uow_factory() as uow:
+            await self.lock_fresh_tool_dispatch(
+                uow, context, invocation, iteration_id=iteration_id, fresh_lease=fresh_lease, catalog=catalog,
+            )
+            await uow.commit()
+
+    async def lock_fresh_tool_dispatch(self, uow, context, invocation, *, iteration_id, fresh_lease, catalog):
+        """Keep runner and quota rows locked through the caller's admission transaction."""
         execution_id = context.execution_id
         owner_user_id = context.identity.user_id
         if (not owner_user_id or invocation.execution_id != execution_id
                 or invocation.owner_user_id != owner_user_id):
             raise ExecutionConflictError("Tool invocation changed execution scope.")
-        async with self.uow_factory() as uow:
-            execution = await self._lock_projection_lease_in_uow(uow, execution_id, fresh_lease)
-            if (invocation.session_id != execution.session_id or context.session_id != execution.session_id
-                    or context.task_id != execution.task_id or context.branch_id != execution.branch_id):
-                raise ExecutionConflictError("Tool invocation changed session or Task scope.")
-            call = await uow.agents.get_tool_call(execution_id, invocation.tool_call_id)
-            if call is None:
-                raise ExecutionConflictError("Tool dispatch requires its saved ToolCall.")
-            self._validate_existing_tool_call_identity(call, {
-                "execution_id": invocation.execution_id,
-                "iteration_id": iteration_id,
-                "invocation_id": invocation.invocation_id,
-                "tool_call_id": invocation.tool_call_id,
-                "capability_id": invocation.capability_id,
-                "arguments": invocation.arguments,
-            })
-            expected_request = capability_request_fingerprint(
-                capability_id=call.capability_id, capability_version=invocation.capability_version,
-                arguments=call.arguments, target=invocation.target,
+        execution = await self._lock_projection_lease_in_uow(uow, execution_id, fresh_lease)
+        if (invocation.session_id != execution.session_id or context.session_id != execution.session_id
+                or context.task_id != execution.task_id or context.branch_id != execution.branch_id):
+            raise ExecutionConflictError("Tool invocation changed session or Task scope.")
+        call = await uow.agents.get_tool_call(execution_id, invocation.tool_call_id)
+        if call is None:
+            raise ExecutionConflictError("Tool dispatch requires its saved ToolCall.")
+        self._validate_existing_tool_call_identity(call, {
+            "execution_id": invocation.execution_id,
+            "iteration_id": iteration_id,
+            "invocation_id": invocation.invocation_id,
+            "tool_call_id": invocation.tool_call_id,
+            "capability_id": invocation.capability_id,
+            "arguments": invocation.arguments,
+        })
+        expected_request = capability_request_fingerprint(
+            capability_id=call.capability_id, capability_version=invocation.capability_version,
+            arguments=call.arguments, target=invocation.target,
+        )
+        if expected_request != invocation.request_fingerprint:
+            raise ExecutionConflictError("Tool invocation differs from its saved arguments.")
+        if execution.task_id is not None:
+            await self.require_live_task_runner_grant_in_uow(
+                uow, execution, context, fresh_lease, catalog=catalog,
             )
-            if expected_request != invocation.request_fingerprint:
-                raise ExecutionConflictError("Tool invocation differs from its saved arguments.")
-            if execution.task_id is not None:
-                await self.require_live_task_runner_grant_in_uow(
-                    uow, execution, context, fresh_lease, catalog=catalog,
-                )
-                kind = TaskBudgetReservationKind.TOOL_CALL
-                receipt = await uow.agents.get_task_budget_reservation(
-                    execution.task_id, kind.value, call.tool_call_id,
-                    expected_incarnation_generation=fresh_lease["task_lease"]["task_budget_incarnation_generation"],
-                )
-                expected_charge = task_budget_reservation_fingerprint(kind, call.tool_call_id, {
-                    "execution_id": execution.id, "tool_call_id": call.tool_call_id,
-                    "capability_id": call.capability_id, "arguments": call.arguments,
-                })
-                if receipt is None or receipt.payload_fingerprint != expected_charge:
-                    raise ExecutionConflictError("Tool dispatch requires its saved Task quota receipt.")
-            self._require_projection_lease_now(execution, fresh_lease)
-            await uow.commit()
+            kind = TaskBudgetReservationKind.TOOL_CALL
+            receipt = await uow.agents.get_task_budget_reservation(
+                execution.task_id, kind.value, call.tool_call_id,
+                expected_incarnation_generation=fresh_lease["task_lease"]["task_budget_incarnation_generation"],
+            )
+            expected_charge = task_budget_reservation_fingerprint(kind, call.tool_call_id, {
+                "execution_id": execution.id, "tool_call_id": call.tool_call_id,
+                "capability_id": call.capability_id, "arguments": call.arguments,
+            })
+            if receipt is None or receipt.payload_fingerprint != expected_charge:
+                raise ExecutionConflictError("Tool dispatch requires its saved Task quota receipt.")
+        self._require_projection_lease_now(execution, fresh_lease)
+        return execution, call
 
     async def save_tool_call(self, values: Dict[str, Any], *, fresh_lease: Mapping[str, Any] | None = None):
         values = _normalize_json_fields(
@@ -3834,7 +4020,8 @@ class DurableAgentStore:
     ):
         """Lock and prove exact R12 authority in the projection transaction."""
 
-        execution = await uow.agents.get_execution_for_update(execution_id)
+        # Take CR-02 User/Member locks before execution locks, as in activation.
+        execution = await uow.agents.get_execution(execution_id)
         state = dict(getattr(execution, "context_state", None) or {})
         if "_uar_recovery_source" in state:
             checkpoint = await uow.agents.get_execution_checkpoint(
@@ -3847,17 +4034,41 @@ class DurableAgentStore:
                 raise ExecutionConflictError(
                     "RECOVERY_ACTIVE_LEASE_FENCE_LOST: marked source not proven."
                 )
+            await self._lock_recovery_grant(uow, execution, source)
             marker = state["_uar_fresh_lease"]
             fresh = RenewableTaskLease(**marker).projection_fence(execution_id)
             execution = await self._lock_projection_lease_in_uow(
                 uow, execution_id, fresh,
             )
+            if uow.agents.validated_marked_recovery_source(
+                execution, checkpoint, activated=True,
+            ) != source:
+                raise ExecutionConflictError("RECOVERY_ACTIVE_LEASE_FENCE_LOST: recovery source changed.")
         else:
+            execution = await uow.agents.get_execution_for_update(execution_id, refresh=True)
             self._reject_unfenced_fresh_row(execution)
         self._require_recovery_projection_fence_now(
             execution, recovery_fence,
         )
         return execution
+
+    async def _prove_orphan_source(self, uow, execution_id, invocation_id):
+        """Reacquire the grant before Task locks. No grant survives network IO."""
+        row = await uow.agents.get_execution(execution_id)
+        if row is None or not row.current_checkpoint_id:
+            raise LeaseAuthorityConflictError(
+                "RECOVERY_SOURCE_PROVENANCE_CONFLICT", "Orphan checkpoint missing.",
+            )
+        checkpoint = await uow.agents.get_execution_checkpoint(row.current_checkpoint_id)
+        lease = uow.agents.validated_marked_recovery_source(row, checkpoint)
+        if lease is None:
+            raise LeaseAuthorityConflictError(
+                "RECOVERY_SOURCE_PROVENANCE_CONFLICT", "Marked recovery source required.",
+            )
+        if lease.grant_epoch is not None:
+            witness = await self._lock_recovery_grant(uow, row, lease)
+            uow.agents._stage_orphan_grant(row, invocation_id, lease, witness)
+        return (row.current_checkpoint_id, checkpoint.metadata_json["r12_recovery_fingerprint"])
 
     async def arm_marked_recovery_r6_orphan(
         self, *, execution_id: str, invocation_id: str,
@@ -3865,6 +4076,7 @@ class DurableAgentStore:
     ) -> bool:
         """R12-E receipt-scoped orphan R6 CAS; never authorizes a terminal result."""
         async with self.uow_factory() as uow:
+            await self._prove_orphan_source(uow, execution_id, invocation_id)
             result = await uow.agents.cas_marked_recovery_r6_orphan(
                 execution_id, invocation_id,
                 expected_invocation_revision=expected_invocation_revision,
@@ -3889,12 +4101,22 @@ class DurableAgentStore:
         from ..capability.contracts.reconciliation import RemoteReconciliationStatus
         if not isinstance(capability_runtime, CapabilityRuntime):
             raise ExecutionConflictError("Canonical CapabilityRuntime is required.")
+        async with self.uow_factory() as uow:
+            source = await self._prove_orphan_source(uow, execution_id, invocation_id)
+            await uow.agents.lock_marked_orphan_recovery_scope(
+                execution_id, invocation_id, allow_committed_result=True,
+            )
+            await uow.commit()
         probe = await capability_runtime.probe_remote_invocation(
             invocation_id, target_connection_id, timeout=timeout,
         )
         if probe.status is not RemoteReconciliationStatus.TERMINAL:
             return False
         async with self.uow_factory() as uow:
+            if source != await self._prove_orphan_source(uow, execution_id, invocation_id):
+                raise LeaseAuthorityConflictError(
+                    "RECOVERY_SOURCE_PROVENANCE_CONFLICT", "Orphan checkpoint changed during probe.",
+                )
             committed = await uow.agents.cas_marked_recovery_r6_terminal(
                 execution_id, invocation_id,
                 expected_invocation_revision=expected_invocation_revision,
@@ -6388,6 +6610,30 @@ class DurableAgentStore:
                         "STALE_RECOVERY_ACTIVATION",
                         "Committed recovery activation no longer owns the exact lease.",
                     )
+                if "_server_memory_binding" in (execution.request or {}):
+                    await uow.commit()
+                    return ResumeClaimRejected(
+                        "RECOVERY_MEMORY_SELECTION_UNSUPPORTED",
+                        "Selected Memory recovery has not been admitted.",
+                    )
+                if {"_uar_recovery_source", "_uar_fresh_lease"}.intersection(execution.context_state or {}):
+                    checkpoint = await uow.agents.get_execution_checkpoint(plan.checkpoint_id)
+                    try:
+                        previous = uow.agents.validated_marked_recovery_source(
+                            execution, checkpoint, activated=True,
+                        )
+                        if previous is None:
+                            raise LeaseAuthorityConflictError(
+                                "RECOVERY_SOURCE_PROVENANCE_CONFLICT", "Recovery source missing.",
+                            )
+                        await self._lock_recovery_grant(
+                            uow, execution, previous, principal=plan.resolved_recovery_principal,
+                        )
+                    except LeaseAuthorityConflictError:
+                        await uow.rollback()
+                        return ResumeClaimRejected(
+                            "RECOVERY_GRANT_REPROOF_REQUIRED", "Recovery authority changed.",
+                        )
                 result = RecoveryActivationResult(
                     claim_id=claim.claim_id,
                     resume_request_id=claim.resume_request_id,
@@ -6466,6 +6712,15 @@ class DurableAgentStore:
                     claim,
                     code="RECOVERY_ACTIVATION_CONFLICT",
                     now_utc=now_utc,
+                )
+                await uow.commit()
+                return error
+
+            # The durable request can differ from the snapshot used by the planner.
+            # Reject before reacquiring capacity or advancing the execution.
+            if "_server_memory_binding" in (execution.request or {}):
+                error = await self._reject_created_claim_in_uow(
+                    uow, claim, code="RECOVERY_MEMORY_SELECTION_UNSUPPORTED", now_utc=now_utc,
                 )
                 await uow.commit()
                 return error
@@ -6591,7 +6846,11 @@ class DurableAgentStore:
                 )
                 await uow.commit()
                 return error
-            if marked_source_lease is not None and marked_source_lease.grant_epoch is not None:
+            try:
+                await self._lock_recovery_grant(
+                    uow, execution, marked_source_lease, principal=plan.resolved_recovery_principal,
+                )
+            except LeaseAuthorityConflictError:
                 error = await self._reject_created_claim_in_uow(
                     uow, claim, code="RECOVERY_GRANT_REPROOF_REQUIRED",
                     now_utc=now_utc,
@@ -7615,6 +7874,13 @@ class DurableAgentStore:
             )
             context.iteration = plan.iteration
 
+            if "_uar_recovery_source" in (execution.context_state or {}):
+                previous = uow.agents.validated_marked_recovery_source(
+                    execution, checkpoint, activated=True,
+                )
+                await self._lock_recovery_grant(
+                    uow, execution, previous, principal=plan.resolved_recovery_principal, context=context,
+                )
             durable_iterations = await uow.agents.list_iterations(
                 plan.execution_id
             )

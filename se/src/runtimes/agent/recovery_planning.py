@@ -363,6 +363,11 @@ class AgentRecoveryPlanningService:
 
     @staticmethod
     def _validate_recovery_execution(execution) -> None:
+        if "_server_memory_binding" in (getattr(execution, "request", None) or {}):
+            raise RecoveryPlanRejected(
+                "RECOVERY_MEMORY_SELECTION_UNSUPPORTED",
+                "Selected Memory recovery has not been admitted.",
+            )
         if str(execution.state) != "WAITING":
             raise RecoveryPlanRejected(
                 "RECOVERY_NOT_WAITING",

@@ -23,22 +23,26 @@ from se.tests.integration.test_uar01b4_resume_committed_tools import prepare_too
 async def marked_expired_resume(graph, *, terminal=True, expire=True):
     service, store, context, spec = await prepare_tool_resume(graph, terminal=terminal)
     sessions, _, _ = graph
-    # Lineage-only SQLite graph intentionally omits the AgentSession table;
-    # R12-F1 requires that principal provenance, so attach it in B5 fixture.
+    # PG01 creates this table up front. The SQLite lineage fixture omits it.
     async with sessions.kw["bind"].begin() as conn:
-        await conn.run_sync(AgentSessionRecord.__table__.create)
+        await conn.run_sync(AgentSessionRecord.__table__.create, checkfirst=True)
     async with sessions.begin() as session:
         session.add(AgentSessionRecord(
             id=context.session_id, owner_user_id=context.identity.user_id,
             status="ACTIVE",
         ))
+    return await expire_tool_resume(graph, context, spec, expire=expire)
+
+
+async def expire_tool_resume(graph, context, spec, *, expire=True, catalog=None):
+    sessions, service, store = graph
     await save_resume_receipt(graph, context)
     async with sessions.begin() as session:
         await session.execute(update(AgentIterationRecord).where(
             AgentIterationRecord.execution_id == context.execution_id,
             AgentIterationRecord.iteration == 1,
         ).values(inference_request_id=f"{context.execution_id}:inference:1"))
-    consumed = await store.consume_resume_claim(spec)
+    consumed = await store.consume_resume_claim(spec, context=context, catalog=catalog)
     assert consumed.renewable_lease is not None
     row = await store.load_execution(context.execution_id)
     assert row.state == "RUNNING"

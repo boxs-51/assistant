@@ -22,6 +22,7 @@ class ToolExecutionRequest(BaseModel):
     arguments: Dict[str, Any] = Field(default_factory=dict)
     metadata: Dict[str, Any] = Field(default_factory=dict)
     _initial_dispatch_guard: Callable[[CapabilityInvocation], Awaitable[None]] | None = PrivateAttr(default=None)
+    _owned_child_runner: Callable[..., Awaitable[Any]] | None = PrivateAttr(default=None)
 
 
 class ToolExecutionResult(BaseModel):

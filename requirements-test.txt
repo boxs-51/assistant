@@ -2,5 +2,4 @@
 -r requirements-runtime.txt
 pytest==9.1.1
 pytest-asyncio==1.4.0
-# Optional real PostgreSQL R14-PG-01 integration driver; backend remains opt-in.
-asyncpg==0.31.0
+# PostgreSQL driver is pinned in requirements-runtime.txt; backend remains opt-in.

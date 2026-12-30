@@ -54,10 +54,10 @@ from se.src.context.manager import ContextEngine
 from se.tests.transport.test_ps_session_summary_owner_red import engine_setup
 
 
-def setup_sql_facts():
+def setup_sql_facts(fact="CONFIRMED_DB=SQLite"):
     engine, repo, uow, router = engine_setup()
-    repo.messages[0].content = {"type": "text", "data": "CONFIRMED_DB=SQLite"}
-    repo.messages[1].content = {"type": "text", "data": "CONFIRMED_DB=SQLite"}
+    repo.messages[0].content = {"type": "text", "data": fact}
+    repo.messages[1].content = {"type": "text", "data": fact}
     return engine, repo, uow, router
 
 
@@ -85,22 +85,49 @@ async def test_generated_summary_conflicting_with_sql_facts_is_not_committed():
 
 @pytest.mark.asyncio
 async def test_cached_summary_conflicting_with_sql_is_regenerated():
-    engine, repo, uow, router = setup_sql_facts()
+    # Exercise generic structured facts separately from the stricter V1
+    # Owner database-decision contract.
+    engine, repo, uow, router = setup_sql_facts("CONFIRMED_MODE=offline")
     digest = ContextEngine._summary_digest(repo.messages)
     repo.session.metadata_json["summary_v1"] = {
+        "version": 1, "model": "qa-model",
+        "summary": "CONFIRMED_MODE=online",
+        "source_digest": digest, "covered_digest": digest,
+        "through_sequence": 2,
+    }
+    fix_router(router, "CONFIRMED_MODE=offline")
+    result = await engine.summarize_session(
+        "qa-summary", router, object(),
+        identity=Identity(user_id="owner", auth_type="jwt"),
+        model="qa-model")
+    assert result["summary"] == "CONFIRMED_MODE=offline"
+    assert len(router.calls) == 1
+    assert uow.commits == 1
+    assert "CONFIRMED_MODE=online" not in router.calls[0]["messages"][1]["content"]
+    assert repo.session.metadata_json["summary_v1"] == result
+
+
+@pytest.mark.asyncio
+async def test_cached_bare_database_marker_cannot_be_regenerated_as_owner_decision():
+    engine, repo, uow, router = setup_sql_facts()
+    digest = ContextEngine._summary_digest(repo.messages)
+    cached = {
         "version": 1, "model": "qa-model",
         "summary": "CONFIRMED_DB=PostgreSQL",
         "source_digest": digest, "covered_digest": digest,
         "through_sequence": 2,
     }
+    repo.session.metadata_json["summary_v1"] = dict(cached)
     fix_router(router, "CONFIRMED_DB=SQLite")
-    result = await engine.summarize_session(
-        "qa-summary", router, object(),
-        identity=Identity(user_id="owner", auth_type="jwt"),
-        model="qa-model")
-    assert result["summary"] == "CONFIRMED_DB=SQLite"
+    owner = Identity(user_id="owner", auth_type="jwt")
+    with pytest.raises(ValueError, match="fact|conflict|unsupported"):
+        await engine.summarize_session(
+            "qa-summary", router, object(), identity=owner, model="qa-model")
     assert len(router.calls) == 1
-    assert uow.commits == 1
+    assert cached["summary"] not in router.calls[0]["messages"][1]["content"]
+    assert uow.commits == 0
+    assert repo.session.metadata_json["summary_v1"] == cached
+    assert await engine.read_session_summary("qa-summary", owner) == {"status": "UNVERIFIED"}
 
 
 @pytest.mark.asyncio

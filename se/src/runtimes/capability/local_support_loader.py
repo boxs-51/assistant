@@ -284,6 +284,26 @@ class LocalSupportLoader:
         with self._lock:
             path, raw_manifest, manifest = self._skill_manifests[skill_id]
             cached = self._loaded_skill_definitions.get(skill_id)
+            # The Agent calls this again immediately before each Provider
+            # attempt. A warm cache is not evidence that the source is current.
+            # Never activate a changed package under its old discovery record.
+            try:
+                if self._read_manifest(path) != raw_manifest:
+                    raise ValueError("Skill manifest changed.")
+                instruction = self._instruction(path, raw_manifest, normalized=manifest)
+                if not instruction or (
+                    cached is not None and cached.metadata.get("instruction") != instruction
+                ):
+                    raise ValueError("Skill instruction changed.")
+            except (OSError, ValueError, RuntimeError):
+                raise CapabilityError(
+                    code="CAPABILITY_UNAVAILABLE",
+                    message="Skill source changed or is unavailable.",
+                    category="EXECUTION",
+                    retryable=False,
+                    safe_for_client=True,
+                    capability_id=skill_id,
+                ) from None
             if cached is not None:
                 return cached
             definition = self.container.capability_runtime.catalog.get_definition(skill_id)
@@ -291,11 +311,7 @@ class LocalSupportLoader:
                 update={
                     "metadata": {
                         **definition.metadata,
-                        "instruction": self._instruction(
-                            path,
-                            raw_manifest,
-                            normalized=manifest,
-                        ),
+                        "instruction": instruction,
                         "loaded": True,
                     }
                 }

@@ -31,6 +31,7 @@ from se.src.runtimes.agent.recovery_execution import (
 from se.src.runtimes.agent.tool_execution.coordinator import (
     AgentToolExecutionCoordinator,
 )
+from se.src.runtimes.context.memory_projection import AgentMemoryBinding
 from se.src.runtimes.capability.contracts.definition import (
     CapabilityExecutionMode,
     CapabilityIdempotency,
@@ -451,6 +452,39 @@ async def test_r12_f3a_continues_same_invocation_and_projects_only_under_fence()
         == activation.lease_expires_at
         for call in store.fence_calls
     )
+
+
+@pytest.mark.asyncio
+async def test_r12_f3a_selected_memory_defers_before_tool_continuation():
+    plan = _plan(_action())
+    activation = _activation(plan)
+    context = _context(plan, activation)
+    context.input["_server_memory_binding"] = AgentMemoryBinding(
+        owner_user_id=USER,
+        session_id=SESSION,
+        execution_id=EXECUTION,
+        turn_id="qa-memory-turn",
+        refs=[{"memory_id": "a" * 64, "expected_revision": 1}],
+    ).model_dump(mode="json")
+    store = _Store(claim=_claim(plan, activation))
+    executor = _ContinuationExecutor()
+    service = AgentRecoveryExecutionService(
+        store,
+        _CapabilityRuntime(_invocation()),
+        AgentToolExecutionCoordinator(executor),
+    )
+
+    with pytest.raises(RecoveryExecutionError) as denied:
+        await service.execute_active_tool_batch(
+            context, plan=plan, activation=activation,
+        )
+
+    assert denied.value.code == "RECOVERY_MEMORY_SELECTION_UNSUPPORTED"
+    assert not denied.value.retryable
+    assert not context.active_budget_running
+    assert executor.calls == []
+    assert store.save_calls == []
+    assert store.promote_calls == []
 
 
 @pytest.mark.asyncio

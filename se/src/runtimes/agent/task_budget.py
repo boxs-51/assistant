@@ -184,7 +184,7 @@ class DelegationAdmission:
 
 
 @dataclass(frozen=True, slots=True)
-class RootExecutionAdmission:
+class InitialExecutionAdmission:
     task_id: str
     branch_id: str
     branch_revision: int
@@ -192,6 +192,11 @@ class RootExecutionAdmission:
     execution_revision: int
     lease: RenewableTaskLease | None = None
     already_admitted: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RootExecutionAdmission(InitialExecutionAdmission):
+    """The first execution, which also creates the root branch."""
 
 
 _EXECUTION_JSON_FIELDS = frozenset({
@@ -562,102 +567,108 @@ class TaskBudgetService:
                 await uow.commit()
                 return admission
 
-            ancestor_execution_ids: list[str] = []
-            ancestor_agent_ids: list[str] = []
-            seen_execution_ids: set[str] = set()
-            durable_branch_id: str | None = None
-            current_execution_id: str | None = parent_execution_id
-
-            while current_execution_id is not None:
-                if current_execution_id in seen_execution_ids:
-                    raise TaskBudgetConflictError(
-                        "Durable Agent delegation lineage contains an "
-                        "execution-id cycle."
-                    )
-                seen_execution_ids.add(current_execution_id)
-
-                execution = await uow.agents.get_execution(
-                    current_execution_id
-                )
-                if execution is None:
-                    raise TaskBudgetConflictError(
-                        "Delegation parent execution does not exist: "
-                        f"{current_execution_id}"
-                    )
-                if execution.task_id != task_id:
-                    raise TaskBudgetConflictError(
-                        "Delegation parent belongs to a different AgentTask."
-                    )
-                if not execution.branch_id:
-                    raise TaskBudgetConflictError(
-                        "Delegation parent has no normalized TaskBranch."
-                    )
-                if durable_branch_id is None:
-                    durable_branch_id = str(execution.branch_id)
-                elif str(execution.branch_id) != durable_branch_id:
-                    raise TaskBudgetConflictError(
-                        "Delegation ancestry crosses TaskBranch boundaries."
-                    )
-
-                ancestor_execution_ids.append(execution.id)
-                ancestor_agent_ids.append(execution.agent_id)
-
-                # Every durable AgentExecution on this Task was admitted
-                # through used_executions. Exceeding that count proves the
-                # lineage graph is inconsistent even before a cycle repeats.
-                if len(ancestor_execution_ids) > budget.used_executions:
-                    raise TaskBudgetConflictError(
-                        "Durable Agent delegation lineage exceeds the "
-                        "TaskBudget execution history."
-                    )
-
-                current_execution_id = execution.parent_execution_id
-
-            delegation_depth = len(ancestor_execution_ids)
-            if (
-                delegation_depth
-                > budget.limits.max_delegation_depth
-            ):
-                raise DelegationDepthExceededError(
-                    f"delegation_depth={delegation_depth} exceeds "
-                    f"{budget.limits.max_delegation_depth}"
-                )
-
-            if (
-                budget.deny_recursive_agent_cycle
-                and child_agent_id in ancestor_agent_ids
-            ):
-                raise AgentDelegationCycleError(
-                    f"Agent '{child_agent_id}' already exists in durable "
-                    "delegation ancestry."
-                )
-
-            if durable_branch_id is None:
-                raise TaskBudgetConflictError(
-                    "Delegated execution could not resolve durable branch."
-                )
-            branch = await uow.agents.get_task_branch(durable_branch_id)
-            if (
-                branch is None
-                or branch.task_id != task_id
-                or str(branch.resolution_state) != "OPEN"
-            ):
-                raise TaskBudgetConflictError(
-                    "Delegated execution requires an OPEN normalized "
-                    "TaskBranch."
-                )
-
-            admission = DelegationAdmission(
-                task_id=task_id,
-                parent_execution_id=parent_execution_id,
-                branch_id=durable_branch_id,
-                child_agent_id=child_agent_id,
-                delegation_depth=delegation_depth,
-                ancestor_execution_ids=tuple(ancestor_execution_ids),
-                ancestor_agent_ids=tuple(ancestor_agent_ids),
+            admission = await self._resolve_child_lineage(
+                uow, task_id, budget, parent_execution_id, child_agent_id,
             )
             await uow.commit()
             return admission
+
+    async def _resolve_child_lineage(self, uow, task_id, budget, parent_execution_id, child_agent_id):
+        ancestor_execution_ids: list[str] = []
+        ancestor_agent_ids: list[str] = []
+        seen_execution_ids: set[str] = set()
+        durable_branch_id: str | None = None
+        current_execution_id: str | None = parent_execution_id
+
+        while current_execution_id is not None:
+            if current_execution_id in seen_execution_ids:
+                raise TaskBudgetConflictError(
+                    "Durable Agent delegation lineage contains an "
+                    "execution-id cycle."
+                )
+            seen_execution_ids.add(current_execution_id)
+
+            execution = await uow.agents.get_execution(
+                current_execution_id
+            )
+            if execution is None:
+                raise TaskBudgetConflictError(
+                    "Delegation parent execution does not exist: "
+                    f"{current_execution_id}"
+                )
+            if execution.task_id != task_id:
+                raise TaskBudgetConflictError(
+                    "Delegation parent belongs to a different AgentTask."
+                )
+            if not execution.branch_id:
+                raise TaskBudgetConflictError(
+                    "Delegation parent has no normalized TaskBranch."
+                )
+            if durable_branch_id is None:
+                durable_branch_id = str(execution.branch_id)
+            elif str(execution.branch_id) != durable_branch_id:
+                raise TaskBudgetConflictError(
+                    "Delegation ancestry crosses TaskBranch boundaries."
+                )
+
+            ancestor_execution_ids.append(execution.id)
+            ancestor_agent_ids.append(execution.agent_id)
+
+            # Every durable AgentExecution on this Task was admitted
+            # through used_executions. Exceeding that count proves the
+            # lineage graph is inconsistent even before a cycle repeats.
+            if len(ancestor_execution_ids) > budget.used_executions:
+                raise TaskBudgetConflictError(
+                    "Durable Agent delegation lineage exceeds the "
+                    "TaskBudget execution history."
+                )
+
+            current_execution_id = execution.parent_execution_id
+
+        delegation_depth = len(ancestor_execution_ids)
+        if (
+            delegation_depth
+            > budget.limits.max_delegation_depth
+        ):
+            raise DelegationDepthExceededError(
+                f"delegation_depth={delegation_depth} exceeds "
+                f"{budget.limits.max_delegation_depth}"
+            )
+
+        if (
+            budget.deny_recursive_agent_cycle
+            and child_agent_id in ancestor_agent_ids
+        ):
+            raise AgentDelegationCycleError(
+                f"Agent '{child_agent_id}' already exists in durable "
+                "delegation ancestry."
+            )
+
+        if durable_branch_id is None:
+            raise TaskBudgetConflictError(
+                "Delegated execution could not resolve durable branch."
+            )
+        branch = await uow.agents.get_task_branch(durable_branch_id)
+        if (
+            branch is None
+            or branch.task_id != task_id
+            or str(branch.resolution_state) != "OPEN"
+        ):
+            raise TaskBudgetConflictError(
+                "Delegated execution requires an OPEN normalized "
+                "TaskBranch."
+            )
+
+        return DelegationAdmission(
+            task_id=task_id,
+            parent_execution_id=parent_execution_id,
+            branch_id=durable_branch_id,
+            child_agent_id=child_agent_id,
+            delegation_depth=delegation_depth,
+            ancestor_execution_ids=tuple(ancestor_execution_ids),
+            ancestor_agent_ids=tuple(ancestor_agent_ids),
+        )
+
 
     async def create_task_with_budget(
         self,
@@ -5105,6 +5116,108 @@ class TaskBudgetService:
                 await uow.commit()
                 return budget
 
+    async def start_owned_child(
+        self, store, parent, parent_fence, invocation, iteration_id, child, values,
+        *, lease_seconds, catalog, principal_fingerprint,
+    ):
+        """Charge one supervised child in the transaction proving its parent ToolCall."""
+        from ..capability.contracts.definition import CapabilityKind, CapabilityExecutionMode
+        from ..capability.contracts.invocation import CapabilityInvocationState
+
+        task_id = parent.task_id
+        if (not task_id or child.task_id != task_id or child.branch_id != parent.branch_id
+                or child.session_id != parent.session_id or child.parent_execution_id != parent.execution_id
+                or child.identity != parent.identity or child.identity.auth_type != "jwt"
+                or child.agent is None or child.agent.name != child.agent_id
+                or child.agent_id != invocation.capability_id or child.input != invocation.arguments
+                or child.causation_id != invocation.invocation_id or not child.causation_id
+                or invocation.kind is not CapabilityKind.AGENT
+                or invocation.execution_mode is not CapabilityExecutionMode.LONG_RUNNING
+                or invocation.state is not CapabilityInvocationState.RUNNING or invocation.attempt != 1):
+            raise TaskBudgetConflictError("Child delegation scope changed.")
+        normalized = _normalize_execution_store_values(values)
+        async with self._uow_factory() as uow:
+            if catalog is not None:
+                # Disable affects new admissions, never a child already committed.
+                await uow.agents.lock_task_gc_serialization_fence(task_id)
+                await uow.agents.lock_new_personal_agent(child.identity.user_id, child.agent_id)
+            row, call = await store.lock_fresh_tool_dispatch(
+                uow, parent, invocation, iteration_id=iteration_id, fresh_lease=parent_fence, catalog=catalog,
+            )
+            if (call.status != "PENDING" or await uow.agents.get_tool_result(row.id, call.tool_call_id)
+                    or normalized["request"] != call.arguments):
+                raise TaskBudgetConflictError("Child ToolCall is no longer pending.")
+            record = await uow.agents.get_task_budget_for_update(task_id)
+            budget = _budget_from_record(record)
+            lineage = await self._resolve_child_lineage(uow, task_id, budget, row.id, child.agent_id)
+            if lineage.branch_id != child.branch_id:
+                raise TaskBudgetConflictError("Delegated branch changed.")
+            changes = self._new_execution_charge(budget, lineage.delegation_depth, True)
+            branch = await uow.agents.get_task_branch_for_update(parent.branch_id)
+            grant = await store._lock_renewable_activation_grant(uow, child, catalog)
+            proof = {
+                "parent_fence": parent_fence, "parent_revision": row.revision,
+                "branch_head": branch.current_execution_id, "iteration_id": iteration_id,
+                "tool_call_id": call.tool_call_id, "invocation_id": call.invocation_id,
+                "child_agent_id": child.agent_id,
+            }
+            kind = TaskBudgetReservationKind.NEW_EXECUTION
+            fingerprint = _reservation_fingerprint(kind, child.execution_id, proof)
+            generation = record.incarnation_generation
+            lease = RenewableTaskLease(
+                row.owner_instance_id, 1, task_id, branch.branch_id, generation, activation_kind="CHILD",
+                execution_id=child.execution_id, parent_execution_id=row.id,
+                admission_fingerprint=fingerprint, parent_branch_id=branch.parent_branch_id,
+                grant_epoch=grant.epoch if grant else None,
+                grant_organization_id=grant.organization_id if grant else None,
+            )
+            updated = await uow.agents.compare_and_set_task_budget(
+                task_id, budget.revision, changes, expected_incarnation_generation=generation,
+            )
+            if updated is None:
+                raise TaskBudgetConflictError("Child budget revision changed.")
+            child_row = await uow.agents.insert_renewable_child(
+                normalized, lease=lease, proof=proof, lease_seconds=lease_seconds,
+                principal_fingerprint=principal_fingerprint,
+            )
+            await uow.agents.save_task_budget_reservation({
+                "task_id": task_id, "kind": kind.value, "reservation_key": child.execution_id,
+                "payload_fingerprint": fingerprint, "task_budget_incarnation_generation": generation,
+            })
+            await store._require_live_task_runner_grant_in_uow(uow, child_row, child, catalog)
+            parent.ensure_active()
+            child.ensure_active()
+            store._require_projection_lease_now(row, parent_fence)
+            await uow.commit()
+            return InitialExecutionAdmission(task_id, branch.branch_id, branch.revision, child.execution_id, 1, lease)
+
+    def _new_execution_charge(self, budget, delegation_depth, delegated):
+        self._require_open(budget)
+        if delegation_depth > budget.limits.max_delegation_depth:
+            raise DelegationDepthExceededError(
+                f"delegation_depth={delegation_depth} exceeds "
+                f"{budget.limits.max_delegation_depth}"
+            )
+        if budget.used_executions >= budget.limits.max_total_executions:
+            raise TaskBudgetExceededError("max_total_executions reached")
+        if budget.active_executions >= budget.limits.max_active_executions:
+            raise TaskBudgetExceededError("max_active_executions reached")
+        if (
+            delegated
+            and budget.active_parallel_agents
+            >= budget.limits.max_parallel_agents
+        ):
+            raise TaskBudgetExceededError("max_parallel_agents reached")
+        return {
+            "used_executions": budget.used_executions + 1,
+            "active_executions": budget.active_executions + 1,
+            "active_parallel_agents": (
+                budget.active_parallel_agents + 1
+                if delegated
+                else budget.active_parallel_agents
+            ),
+        }
+
     async def reserve_new_execution(
         self,
         task_id: str,
@@ -5132,31 +5245,7 @@ class TaskBudgetService:
         )
 
         def mutate(budget: TaskBudget) -> dict[str, Any]:
-            self._require_open(budget)
-            if delegation_depth > budget.limits.max_delegation_depth:
-                raise DelegationDepthExceededError(
-                    f"delegation_depth={delegation_depth} exceeds "
-                    f"{budget.limits.max_delegation_depth}"
-                )
-            if budget.used_executions >= budget.limits.max_total_executions:
-                raise TaskBudgetExceededError("max_total_executions reached")
-            if budget.active_executions >= budget.limits.max_active_executions:
-                raise TaskBudgetExceededError("max_active_executions reached")
-            if (
-                delegated
-                and budget.active_parallel_agents
-                >= budget.limits.max_parallel_agents
-            ):
-                raise TaskBudgetExceededError("max_parallel_agents reached")
-            return {
-                "used_executions": budget.used_executions + 1,
-                "active_executions": budget.active_executions + 1,
-                "active_parallel_agents": (
-                    budget.active_parallel_agents + 1
-                    if delegated
-                    else budget.active_parallel_agents
-                ),
-            }
+            return self._new_execution_charge(budget, delegation_depth, delegated)
 
         async def validate_delegated_branch(uow) -> None:
             if not delegated:
@@ -5190,6 +5279,13 @@ class TaskBudgetService:
                 raise TaskBudgetConflictError(
                     "Delegated execution parent must belong to the same "
                     "TaskBranch."
+                )
+            # Legacy admission carries no parent runner, ToolCall or lease proof.
+            # Check both first admission and idempotent replay in this UoW.
+            state = getattr(parent, "context_state", None)
+            if isinstance(state, Mapping) and "_uar_fresh_lease" in state:
+                raise TaskBudgetConflictError(
+                    "Delegation from a renewable parent requires owned admission."
                 )
 
         async def side_effect(uow):

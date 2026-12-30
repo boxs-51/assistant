@@ -31,7 +31,7 @@ from se.src.transport.gateway.authentication.dependency import get_current_ident
 from se.src.transport.gateway.authentication.exceptions import InvalidCredentialsError
 from se.src.transport.gateway.authentication.manager import AuthenticationManager
 from se.src.transport.gateway.authentication.middleware import AuthenticationMiddleware
-from se.tests.e2e import test_v1_offline as _offline
+from se.tests.e2e.test_v1_offline import offline_app
 
 
 class _IsolatedBearerAuthenticator(AuthenticatorInterface):
@@ -66,34 +66,30 @@ class _Harness:
 
 
 @pytest.fixture
-def trusted_direct_gateway():
-    scaffold = _offline.offline_app.__wrapped__()
-    app = next(scaffold)
-    try:
-        # This fixture must exercise real middleware and the unmodified identity
-        # dependency; the old single-identity offline fixture override is removed.
-        assert get_current_identity in app.dependency_overrides
-        del app.dependency_overrides[get_current_identity]
-        assert get_current_identity not in app.dependency_overrides
-        container = app.state.container
-        container.config.auth.enable = True
-        container.config.auth.allow_guest = False
-        token = "sbx3_direct_t1_" + secrets.token_urlsafe(24)
-        untrusted_token = "sbx3_direct_t1_" + secrets.token_urlsafe(24)
-        assert token != untrusted_token
-        container.auth_manager = AuthenticationManager([_IsolatedBearerAuthenticator(token, untrusted_token)])
-        app.add_middleware(AuthenticationMiddleware, public_paths=[])
-        # Register canonical physical Metadata V2 tools, not a fake capability.
-        root = Path(__file__).resolve().parents[3]
-        registration = register_local_tools(
-            container.capability_runtime,
-            container.tool_registry,
-            root / "tools" / "v1",
-        )
-        assert registration.get("terminal.run") == "registered", registration
-        yield _Harness(app=app, token=token, untrusted_token=untrusted_token)
-    finally:
-        next(scaffold, None)
+def trusted_direct_gateway(offline_app):
+    app = offline_app
+    # This fixture must exercise real middleware and the unmodified identity
+    # dependency; the old single-identity offline fixture override is removed.
+    assert get_current_identity in app.dependency_overrides
+    del app.dependency_overrides[get_current_identity]
+    assert get_current_identity not in app.dependency_overrides
+    container = app.state.container
+    container.config.auth.enable = True
+    container.config.auth.allow_guest = False
+    token = "sbx3_direct_t1_" + secrets.token_urlsafe(24)
+    untrusted_token = "sbx3_direct_t1_" + secrets.token_urlsafe(24)
+    assert token != untrusted_token
+    container.auth_manager = AuthenticationManager([_IsolatedBearerAuthenticator(token, untrusted_token)])
+    app.add_middleware(AuthenticationMiddleware, public_paths=[])
+    # Register canonical physical Metadata V2 tools, not a fake capability.
+    root = Path(__file__).resolve().parents[3]
+    registration = register_local_tools(
+        container.capability_runtime,
+        container.tool_registry,
+        root / "tools" / "v1",
+    )
+    assert registration.get("terminal.run") == "registered", registration
+    return _Harness(app=app, token=token, untrusted_token=untrusted_token)
 
 
 def _harmless_command(marker: Path) -> str:

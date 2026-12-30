@@ -354,4 +354,5 @@ class ContextBuilderAdapter(ContextBuilderPort):
             tools=tuple(tools),
             token_estimate=message_token_estimate + tool_schema_token_estimate,
             metadata=metadata,
+            context_pre_attempt_guard=assembly.context_pre_attempt_guard if assembly is not None else None,
         )

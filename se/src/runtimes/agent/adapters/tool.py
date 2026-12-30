@@ -179,13 +179,23 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
 
         caller_execution_remaining = context.remaining_seconds
         caller_iteration_remaining = context.remaining_iteration_seconds
+        # Capture the mode used for the deadline before reserving capacity.
+        # The catalog can change while the invocation or HITL is pending.
+        execution_mode = definition.execution_mode
         is_long_running = (
-            definition.execution_mode is CapabilityExecutionMode.LONG_RUNNING
+            execution_mode is CapabilityExecutionMode.LONG_RUNNING
             or definition.kind is CapabilityKind.AGENT
         )
         initial_guard = request._initial_dispatch_guard
-        if initial_guard is not None and (definition.kind is not CapabilityKind.TOOL or is_long_running):
-            return self._denied(request, AGENT_TOOL_POLICY_DENIED)
+        admitted_kind = definition.kind
+        if initial_guard is not None and admitted_kind is not CapabilityKind.TOOL:
+            from ...capability.drivers.agent_driver import AgentCapabilityDriver
+            from ...capability.local_support_loader import LazyAgentCapabilityDriver
+            if (admitted_kind is not CapabilityKind.AGENT or not context.task_id
+                    or execution_mode is not CapabilityExecutionMode.LONG_RUNNING
+                    or request._owned_child_runner is None or record is None or not record.executable
+                    or type(record.driver) not in (AgentCapabilityDriver, LazyAgentCapabilityDriver)):
+                return self._denied(request, AGENT_TOOL_POLICY_DENIED)
         timeout = context.remaining_for_operation(
             None
             if is_long_running
@@ -238,14 +248,30 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
 
         dispatch_options = {}
         if initial_guard is not None:
-            async def check_dispatch(invocation):
-                await initial_guard(invocation)
+            def check_binding(invocation):
+                # Registry records are immutable and replaced on lifecycle changes.
+                # Re-registering even the same callable requires a new admission.
+                if (record is not None and record.executable
+                        and self._capability_runtime.registry.get(request.capability_id) is not record):
+                    raise PermissionError("The local Tool registration changed after admission.")
+                if (invocation.kind is not admitted_kind or invocation.execution_mode is not execution_mode
+                        or definition.kind is not admitted_kind or definition.execution_mode is not execution_mode):
+                    raise PermissionError("The Tool kind or execution mode changed after admission.")
                 if (
                     self._tool_policy.is_visible(agent_id=context.agent_id, capability_id=request.capability_id) is not True
                     or self._tool_policy.authorize(identity=context.identity, agent_id=context.agent_id,
                                                    capability_id=request.capability_id) is not PolicyDecision.ALLOW
                 ):
                     raise PermissionError("Tool grant changed before dispatch.")
+            async def check_dispatch(invocation):
+                await initial_guard(invocation)
+                check_binding(invocation)
+                if admitted_kind is CapabilityKind.AGENT:
+                    from ...capability.contracts.context import OwnedAgentDispatch
+                    return OwnedAgentDispatch(
+                        record.driver, request._owned_child_runner, lambda: check_binding(invocation),
+                    )
+
             dispatch_options["initial_dispatch_guard"] = check_dispatch
             dispatch_options["require_post_approval_authority"] = True
 
@@ -352,6 +378,8 @@ class CapabilityToolExecutionAdapter(ToolExecutionPort):
                 continuation_dispatch_guard=(
                     continuation_dispatch_guard
                 ),
+                **({"require_post_approval_authority": True}
+                   if continuation_dispatch_guard is not None else {}),
                 chat_turn_id=context.chat_turn_id,
             )
         except asyncio.CancelledError:

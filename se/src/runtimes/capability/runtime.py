@@ -8,7 +8,7 @@ from typing import Any, Awaitable, Callable, Coroutine, Dict, Mapping, Optional
 from ...kernel.base import BaseRuntime, HealthStatus, RuntimeContext, RuntimeManifest
 from .registry import CapabilityRegistry, CapabilityState
 from .drivers.base import BaseCapabilityDriver
-from .contracts.context import CapabilityExecutionContext
+from .contracts.context import CapabilityExecutionContext, OwnedAgentDispatch, OwnedChildWaiting
 from .contracts.error import (
     CAPABILITY_CONTINUATION_ATTEMPT_CONFLICT,
     CAPABILITY_CONTINUATION_INVALID_STATE,
@@ -74,6 +74,7 @@ from ...runtimes.connection.realtime import (
     RemoteDispatchAuthorityUnavailable,
 )
 from ...runtimes.connection.multiplexer import RemoteConnectionLost
+from ...runtimes.connection.protocol import CAPABILITY_AUTHORITY_V1
 from ...domain.schemas.identity import Identity
 from ...domain.schemas.event import BaseEvent
 from ...application.policy.authorization import AuthorizationService
@@ -93,7 +94,7 @@ ContinuationDispatchGuard = Callable[
     [CapabilityInvocation, str, str | None, str | None],
     Awaitable[None],
 ]
-InitialDispatchGuard = Callable[[CapabilityInvocation], Awaitable[None]]
+InitialDispatchGuard = Callable[[CapabilityInvocation], Awaitable[OwnedAgentDispatch | None]]
 
 logger = structlog.get_logger(__name__)
 
@@ -551,6 +552,7 @@ class CapabilityRuntime(BaseRuntime):
         expected_request_fingerprint: str,
         cancellation_event: asyncio.Event | None = None,
         continuation_dispatch_guard: ContinuationDispatchGuard | None = None,
+        require_post_approval_authority: bool = False,
         chat_turn_id: str | None = None,
     ) -> CapabilityResult:
         """Continue one durable logical invocation by creating exactly one attempt.
@@ -647,6 +649,17 @@ class CapabilityRuntime(BaseRuntime):
             invocation,
             target_connection_id=target_connection_id,
         )
+        if require_post_approval_authority and (
+            continuation_dispatch_guard is None
+            or self.connection_registry.get(target_connection_id).metadata.get(CAPABILITY_AUTHORITY_V1) is not True
+        ):
+            # Fail before allocating a new attempt. An older Desktop cannot
+            # prove the runner is still authorized after a local approval.
+            raise CapabilityContinuationDispatchGuardError(
+                "CONTINUATION_AUTHORITY_UNAVAILABLE",
+                "Resuming this Tool requires a final authority check on Desktop.",
+                retryable=True,
+            )
 
         context = CapabilityExecutionContext.create(
             identity=None,
@@ -726,6 +739,7 @@ class CapabilityRuntime(BaseRuntime):
             driver,
             invocation,
             continuation_dispatch_guard=continuation_dispatch_guard,
+            require_post_approval_authority=require_post_approval_authority,
             selected_implementation_id=implementation.implementation_id,
             target_connection_id=target_connection_id,
             origin_connection_id=continuation_origin_connection_id,
@@ -2087,30 +2101,73 @@ class CapabilityRuntime(BaseRuntime):
         started_at = datetime.now(timezone.utc)
         excluded_implementation_ids: set[str] = set()
 
-        async def check_current_dispatch(current: CapabilityInvocation) -> None:
-            assert initial_dispatch_guard is not None
-            await initial_dispatch_guard(current)
+        def check_current_target(current: CapabilityInvocation) -> None:
+            # The request fingerprint covers the version, arguments and target.
+            # Bind the execution contract too, including after Desktop approval.
+            if (driver.definition.kind is not current.kind
+                    or driver.definition.execution_mode is not current.execution_mode
+                    or driver.definition.idempotency is not current.idempotency):
+                raise PermissionError("The Tool execution contract changed before dispatch.")
             fingerprint = capability_request_fingerprint(
                 capability_id=capability_id, capability_version=driver.definition.version,
                 arguments=arguments, target=context.target,
             )
             if fingerprint != current.request_fingerprint or not self.authorization.is_allowed(identity, driver):
                 raise PermissionError("Tool target, arguments or authorization changed before dispatch.")
-            if require_post_approval_authority and isinstance(driver, RemoteClientDriver) and self.catalog is not None:
+            remote = isinstance(driver, RemoteClientDriver)
+            if require_post_approval_authority and remote and selected_implementation_id is None:
+                raise PermissionError("Remote Tool confirmation requires a registered implementation.")
+            if require_post_approval_authority and selected_implementation_id is not None:
+                if not remote and self.driver_registry.get(selected_implementation_id) is not driver:
+                    raise PermissionError("The local Tool binding changed before dispatch.")
                 active = self.routing_policy.select(
                     self.catalog, capability_id, preferred_implementation_id=selected_implementation_id,
                     context=CapabilityRequestContext(
-                        owner_id=identity.user_id, connection_id=driver.connection_id,
+                        owner_id=identity.user_id,
+                        connection_id=driver.connection_id if remote else routing_connection_id,
                         scopes=frozenset(identity.scopes), target=context.target,
                     ),
                     excluded_implementation_ids=frozenset(excluded_implementation_ids),
                 )
-                if (active.implementation_id != selected_implementation_id
-                        or active.connection_id != driver.connection_id
-                        or self.catalog.get_definition(capability_id).version != driver.definition.version):
+                registered = self.catalog.get_definition(capability_id)
+                # Catalog lifecycle transitions replace the implementation object.
+                # An enabled ID alone does not prove uninterrupted registration.
+                if (active is not selected_implementation
+                        or active.implementation_id != selected_implementation_id
+                        or (remote and active.connection_id != driver.connection_id)
+                        or registered.version != driver.definition.version
+                        or registered.kind is not current.kind
+                        or registered.execution_mode is not current.execution_mode
+                        or registered.idempotency is not current.idempotency):
                     raise PermissionError("The registered Tool target changed before dispatch.")
             if context.cancelled or context.remaining_seconds == 0:
                 raise PermissionError("Tool authority expired or was cancelled before dispatch.")
+
+        async def check_current_dispatch(current: CapabilityInvocation) -> None:
+            assert initial_dispatch_guard is not None
+            delegation = await initial_dispatch_guard(current)
+            check_current_target(current)
+            if current.kind is CapabilityKind.AGENT:
+                if not isinstance(delegation, OwnedAgentDispatch) or delegation.driver is not driver:
+                    raise PermissionError("A guarded Agent requires a bound child runner.")
+
+                def check_child_binding():
+                    delegation.check_binding()
+                    check_current_target(current)
+
+                async def run_child(supervisor, child):
+                    from ..agent.persistence import ExecutionConflictError, LeaseAuthorityConflictError
+                    try:
+                        if supervisor is None or context.cancelled or not context.task_id:
+                            raise PermissionError("A supervised Task is required.")
+                        check_child_binding()
+                        return await delegation.run(
+                            supervisor, child, invocation=current, check_binding=check_child_binding,
+                        )
+                    except (PermissionError, ExecutionConflictError, LeaseAuthorityConflictError) as error:
+                        raise self._dispatch_authority_error(current) from error
+
+                context._owned_child_runner = run_child
 
         async def try_remote_retry(
             retry_error: dict[str, Any],
@@ -2255,6 +2312,24 @@ class CapabilityRuntime(BaseRuntime):
                     **driver_options,
                 )
                 break
+            except OwnedChildWaiting as exc:
+                if invocation is not exc.invocation or invocation.kind is not CapabilityKind.AGENT:
+                    raise self._dispatch_authority_error(invocation) from exc
+                # End this attempt without publishing a terminal Tool result.
+                # Only the child's own remote invocation can be reconciled.
+                suspended = CapabilityError(
+                    code="WAITING_FOR_AGENT", message=str(exc), category="RECONCILIATION",
+                    retryable=False, safe_for_client=True, capability_id=capability_id,
+                    invocation_id=invocation.invocation_id,
+                )
+                await self.invocation_lifecycle.finish_attempt(
+                    attempt, CapabilityInvocationState.FAILED, error=suspended.model_dump(),
+                )
+                await self.invocation_lifecycle.transition(
+                    invocation, CapabilityInvocationState.WAITING,
+                    wait_reason=CapabilityWaitReason.DEPENDENCY, attempt_id=attempt.attempt_id,
+                )
+                raise suspended from exc
             except ConnectionStateError as exc:
                 # The transport rejected the connection before remote invoke
                 # could enter the send boundary.  Restore the durable proof
@@ -2527,8 +2602,8 @@ class CapabilityRuntime(BaseRuntime):
                     wait_reason=CapabilityWaitReason.CONNECTION,
                     attempt_id=attempt.attempt_id,
                     error=error,
-                    # The guard proves this attempt did not send. Earlier
-                    # attempts retain their durable remote outcome.
+                    # The guard refused the frame or denied the final call
+                    # before the local effect. Preserve any prior uncertainty.
                     remote_outcome_state=previous_remote_outcome,
                 )
                 raise
@@ -2663,7 +2738,7 @@ class CapabilityRuntime(BaseRuntime):
         if not isinstance(driver, RemoteClientDriver):
             return
 
-        async def mark_started(_envelope) -> None:
+        async def mark_started(envelope) -> None:
             if (
                 invocation.remote_outcome_state
                 is RemoteOutcomeState.NOT_DISPATCHED
@@ -2672,11 +2747,23 @@ class CapabilityRuntime(BaseRuntime):
                     invocation,
                     RemoteOutcomeState.IN_FLIGHT,
                 )
+            await check_authority(envelope)
+
+        async def check_authority(envelope) -> None:
+            # Only mark_started may mutate the attempt. Desktop invokes this
+            # check again after HITL on the same dispatch and fingerprint.
             if continuation_dispatch_guard is not None:
-                if not selected_implementation_id:
+                if not selected_implementation_id or (
+                    require_post_approval_authority and (
+                        envelope.invocation_id != invocation.invocation_id
+                        or envelope.execution_id != invocation.execution_id
+                        or envelope.connection_id != target_connection_id
+                        or envelope.payload.get("request_fingerprint") != invocation.request_fingerprint
+                    )
+                ):
                     raise CapabilityContinuationDispatchGuardError(
                         "RECOVERY_CONTINUATION_AFFINITY_CHANGED",
-                        "Continuation implementation identity is unavailable.",
+                        "Continuation dispatch identity changed.",
                     )
                 await continuation_dispatch_guard(
                     invocation,
@@ -2684,21 +2771,30 @@ class CapabilityRuntime(BaseRuntime):
                     target_connection_id,
                     origin_connection_id,
                 )
+                if require_post_approval_authority:
+                    try:
+                        current = self._revalidate_continuation_target_at_dispatch(
+                            invocation, target_connection_id=target_connection_id,
+                        )
+                    except CapabilityError as exc:
+                        raise CapabilityContinuationDispatchGuardError(
+                            "RECOVERY_CONTINUATION_AFFINITY_CHANGED",
+                            "Continuation target is no longer available.",
+                        ) from exc
+                    if current.implementation_id != selected_implementation_id:
+                        raise CapabilityContinuationDispatchGuardError(
+                            "RECOVERY_CONTINUATION_AFFINITY_CHANGED",
+                            "Continuation implementation changed.",
+                        )
             if initial_dispatch_guard is not None:
                 await self._check_initial_dispatch(
-                    invocation, initial_dispatch_guard, transport_envelope=_envelope,
+                    invocation, initial_dispatch_guard, transport_envelope=envelope,
                 )
-
-        async def check_after_approval(envelope) -> None:
-            assert initial_dispatch_guard is not None
-            await self._check_initial_dispatch(
-                invocation, initial_dispatch_guard, transport_envelope=envelope,
-            )
 
         driver.set_dispatch_started_handler(
             mark_started,
             at_transport_boundary=continuation_dispatch_guard is not None or initial_dispatch_guard is not None,
-            after_approval=check_after_approval if require_post_approval_authority else None,
+            after_approval=check_authority if require_post_approval_authority else None,
         )
 
     @staticmethod

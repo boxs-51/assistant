@@ -88,6 +88,10 @@ class ClientRuntime:
         if not self._external_api_key:
             self._load_saved_session()
 
+        # Login changes Gateway credentials before the new identity is ready.
+        # Serialize startup with that transition while allowing receiver callbacks
+        # to acquire the state lock during transport shutdown.
+        self._lifecycle_lock = threading.RLock()
         self._lock = threading.RLock()
         self._generation = 0
         self.connection_id = f"cl-{uuid.uuid4().hex}"
@@ -170,7 +174,7 @@ class ClientRuntime:
         self.capabilities.realtime = self.realtime
 
     def start(self) -> None:
-        with self._lock:
+        with self._lifecycle_lock, self._lock:
             if self._ready:
                 return
             self._stopping = False
@@ -765,6 +769,10 @@ class ClientRuntime:
                 delay = min(delay * 2.0, 30.0)
 
     def stop(self) -> None:
+        with self._lifecycle_lock:
+            self._stop()
+
+    def _stop(self) -> None:
         with self._lock:
             self._stopping = True
             self._suppress_reconnect = True
@@ -831,17 +839,23 @@ class ClientRuntime:
         return self._execute_resume_attempt(key, attempt, propagate=True)
 
     def login(self, payload: dict) -> dict:
-        return self._activate_authenticated_identity(self.gateway.login(payload))
+        with self._lifecycle_lock:
+            return self._activate_authenticated_identity(self.gateway.login(payload))
 
     def register(self, payload: dict) -> dict:
         return self.gateway.register(payload)
 
     def verify_registration(self, payload: dict) -> dict:
-        return self._activate_authenticated_identity(
-            self.gateway.verify_registration(payload)
-        )
+        with self._lifecycle_lock:
+            return self._activate_authenticated_identity(
+                self.gateway.verify_registration(payload)
+            )
 
     def logout(self) -> dict:
+        with self._lifecycle_lock:
+            return self._logout()
+
+    def _logout(self) -> dict:
         refresh_token = self.gateway.refresh_token_value
         if refresh_token:
             self.gateway.logout(refresh_token)

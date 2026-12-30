@@ -1300,6 +1300,7 @@ async def bootstrap_runtime_kernel(
             agent_registry=container.agent_registry,
             capability_catalog=capability_catalog,
             authorization=container.authorization_service,
+            skill_loader=lambda skill_id: container.support_loader.load_skill(skill_id),
         ),
         selector=DeterministicCapabilitySelector(),
     )
@@ -1561,6 +1562,7 @@ async def lifespan(app: FastAPI):
             container.multi_agent_coordinator.personal_agent_admission = True
             container.multi_agent_coordinator.personal_agent_catalog = container.capability_runtime.catalog
             container.agent_runtime.personal_agent_catalog = container.capability_runtime.catalog
+            container.agent_durable_store.recovery_catalog = container.capability_runtime.catalog
             personal_process = getattr(app.state, "personal_sqlite_process", None)
             if personal_process is not None:
                 container.task_budget_service.personal_sqlite_process = personal_process

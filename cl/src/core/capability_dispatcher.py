@@ -81,6 +81,7 @@ class CapabilityDispatcher:
         self._max_terminal = max_terminal
         self._lock = threading.RLock()
         self._invocations: Dict[str, LocalInvocation] = {}
+        self._replay_checks: dict[str, threading.Event] = {}
         self._terminal: OrderedDict[str, TerminalOutcome] = OrderedDict()
         self._registered_capabilities: frozenset[str] = frozenset()
         self._epoch = 0
@@ -89,7 +90,8 @@ class CapabilityDispatcher:
         self._principal_id = principal_id
 
     def set_realtime(self, realtime) -> None:
-        self.realtime = realtime
+        with self._lock:
+            self.realtime = realtime
 
     def set_identity(
         self,
@@ -101,7 +103,8 @@ class CapabilityDispatcher:
             self._principal_id = principal_id
 
     def update_registration_snapshot(self, capability_ids) -> None:
-        self._registered_capabilities = frozenset(capability_ids)
+        with self._lock:
+            self._registered_capabilities = frozenset(capability_ids)
 
     def dispatch(self, envelope: Dict[str, Any]) -> None:
         invocation_id = envelope.get("invocation_id")
@@ -205,7 +208,7 @@ class CapabilityDispatcher:
                 ):
                     self._emit_conflict(invocation_id, envelope)
                     return
-                self._emit(invocation_id, previous)
+                self._replay_terminal(invocation_id, previous, envelope)
                 return
             replay_existing_running = False
             durable = self._ledger_get(invocation_id)
@@ -228,7 +231,7 @@ class CapabilityDispatcher:
                     self._terminal[invocation_id] = outcome
                     self._terminal.move_to_end(invocation_id)
                     self._purge_terminal_locked()
-                    self._emit(invocation_id, outcome)
+                    self._replay_terminal(invocation_id, outcome, envelope)
                     return
                 if durable.state is ClientInvocationLedgerState.RUNNING:
                     if not self._durable_running_replay_safe(idempotency):
@@ -270,7 +273,7 @@ class CapabilityDispatcher:
                     self._terminal[invocation_id] = outcome
                     self._terminal.move_to_end(invocation_id)
                     self._purge_terminal_locked()
-                    self._emit(invocation_id, outcome)
+                    self._replay_terminal(invocation_id, outcome, envelope)
                     return
                 if durable.state is ClientInvocationLedgerState.RUNNING:
                     if not self._durable_running_replay_safe(idempotency):
@@ -315,6 +318,57 @@ class CapabilityDispatcher:
                 replay_existing_running,
             )
         future.add_done_callback(lambda completed: self._complete(invocation_id, completed))
+
+    def _replay_terminal(self, invocation_id, outcome, envelope) -> None:
+        """Called under the dispatcher lock. A cached result still needs its own wire decision."""
+        if outcome.event_type != "capability.result" or "dispatch_id" not in envelope["payload"]:
+            self._emit(invocation_id, outcome)
+            return
+        if invocation_id in self._replay_checks:
+            return
+        if outcome.execution_id != envelope.get("execution_id"):
+            self._emit_conflict(invocation_id, envelope)
+            return
+        if not self._capacity.acquire(blocking=False):
+            return
+        realtime, epoch = self.realtime, self._epoch
+        principal = (self._client_id, self._principal_id)
+        cancelled = threading.Event()
+        self._replay_checks[invocation_id] = cancelled
+
+        def confirm_and_emit():
+            # The socket thread has to receive the decision. Do not block it
+            # or hold the dispatcher lock while waiting for the Server.
+            if cancelled.is_set():
+                return
+            try:
+                allowed = realtime.confirm_dispatch_authority(envelope, cancelled)
+            except RealtimeConnectionError:
+                return
+            with self._lock:
+                if (
+                    allowed is True and not cancelled.is_set()
+                    and self._epoch == epoch and self.realtime is realtime
+                    and principal == (self._client_id, self._principal_id)
+                    and realtime.connection_id == envelope.get("connection_id")
+                    and outcome.capability_id in self._registered_capabilities
+                    and self._capability_version(outcome.capability_id) == outcome.capability_version
+                    and self._terminal.get(invocation_id) is outcome
+                ):
+                    self._emit(invocation_id, outcome)
+
+        def release(_future):
+            with self._lock:
+                if self._replay_checks.get(invocation_id) is cancelled:
+                    del self._replay_checks[invocation_id]
+                self._capacity.release()
+
+        try:
+            future = self._executor.submit(confirm_and_emit)
+        except BaseException:
+            release(None)
+            raise
+        future.add_done_callback(release)
 
     def _complete(self, invocation_id: str, future: Future) -> None:
         with self._lock:
@@ -548,6 +602,10 @@ class CapabilityDispatcher:
 
     def cancel(self, invocation_id: str) -> bool:
         with self._lock:
+            replay = self._replay_checks.get(invocation_id)
+            if replay is not None:
+                replay.set()
+                return True
             invocation = self._invocations.get(invocation_id)
             terminal = invocation_id in self._terminal
         if invocation is None:
@@ -558,6 +616,9 @@ class CapabilityDispatcher:
 
     def fail_all(self, reason: str = "Client connection disconnected.") -> int:
         with self._lock:
+            for replay in self._replay_checks.values():
+                replay.set()
+            self._replay_checks.clear()
             invocations = list(self._invocations.values())
         for invocation in invocations:
             invocation.cancellation_event.set()
@@ -569,6 +630,9 @@ class CapabilityDispatcher:
         with self._lock:
             self._epoch += 1
             self._terminal.clear()
+            for replay in self._replay_checks.values():
+                replay.set()
+            self._replay_checks.clear()
             invocations = list(self._invocations.values())
         for invocation in invocations:
             invocation.cancellation_event.set()

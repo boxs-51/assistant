@@ -12,6 +12,58 @@ from cl.tests.test_cl_ui_1a_hitl_correlation import ApprovalHarness
 from cl.tests.test_realtime_dispatcher_contract import _Realtime, _envelope, _wait
 
 
+@pytest.mark.parametrize("change", ["cancel", "disconnect", "principal", "connection", "registration", "denied"])
+def test_guarded_cached_result_cannot_outlive_its_dispatch(change):
+    checking, release = threading.Event(), threading.Event()
+    calls = []
+
+    class Realtime(_Realtime):
+        def confirm_dispatch_authority(self, envelope, cancelled):
+            checking.set()
+            assert release.wait(timeout=3)
+            # Simulate a late positive decision even after cancellation.
+            return change != "denied"
+
+    registry = SimpleNamespace(tools={"tool.echo": {
+        "func": lambda value: calls.append(value) or value,
+        "metadata": {"base_risk": "LOW"},
+    }})
+    realtime = Realtime()
+    dispatcher = CapabilityDispatcher(registry, realtime, max_workers=1, max_pending=1)
+    dispatcher.update_registration_snapshot(["tool.echo"])
+    try:
+        dispatcher.dispatch(_envelope())
+        _wait(lambda: len(realtime.events) == 1)
+        assert realtime.events[0][0] == "result"
+        request = _envelope()
+        request["message_id"] = request["payload"]["dispatch_id"] = "second-wire-id"
+        dispatcher.dispatch(request)
+        assert checking.wait(timeout=2)
+        if change == "cancel":
+            assert dispatcher.cancel("inv-1")
+        elif change == "disconnect":
+            dispatcher.fail_all()
+        elif change == "principal":
+            dispatcher.reset_principal()
+        elif change == "connection":
+            dispatcher.set_realtime(Realtime("conn-2"))
+        elif change == "registration":
+            dispatcher.update_registration_snapshot([])
+        release.set()
+        # The single worker can run this only after finishing the check.
+        dispatcher._executor.submit(lambda: None).result(timeout=3)
+        assert calls == ["x"]
+        assert len(realtime.events) == 1
+        if change == "connection":
+            assert dispatcher.realtime.events == []
+        assert not dispatcher._replay_checks
+        assert dispatcher._capacity.acquire(blocking=False)
+        dispatcher._capacity.release()
+    finally:
+        release.set()
+        dispatcher.shutdown()
+
+
 @pytest.mark.parametrize("change", [None, "registration", "binding", "connection"])
 def test_pending_desktop_approval_checks_current_tool_before_call(change):
     harness = ApprovalHarness()

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import secrets
 import uuid
-from collections.abc import Iterator
 from dataclasses import dataclass
 
 import httpx
@@ -40,7 +39,7 @@ from se.src.transport.gateway.authentication.middleware import AuthenticationMid
 # Reuse existing OFFLINE provider/event-bus/container scaffolding, NOT its
 # single-identity auth override.  This test removes that override before any
 # request, installs real middleware + manager, and tests the auth boundary.
-from se.tests.e2e import test_v1_offline as _offline
+from se.tests.e2e.test_v1_offline import offline_app
 
 AUTH_FIXTURE_LEVEL = "STRATEGY_SIMULATED"
 _PRINCIPALS = {"A": "sec-r0-test-principal-a", "B": "sec-r0-test-principal-b"}
@@ -71,44 +70,38 @@ class _Harness:
 
 
 @pytest.fixture
-def two_principal_gateway() -> Iterator[_Harness]:
-    # The underlying scaffold is a generator fixture. It has the same routes,
-    # mock inference provider and async bus as the existing positive E2E.
-    scaffold = _offline.offline_app.__wrapped__()
-    app = next(scaffold)
-    try:
-        # Explicitly refuse the original fixed offline-user dependency override.
-        assert get_current_identity in app.dependency_overrides
-        del app.dependency_overrides[get_current_identity]
-        container = app.state.container
-        assert get_current_identity not in app.dependency_overrides
+def two_principal_gateway(offline_app) -> _Harness:
+    app = offline_app
+    # Explicitly refuse the original fixed offline-user dependency override.
+    assert get_current_identity in app.dependency_overrides
+    del app.dependency_overrides[get_current_identity]
+    container = app.state.container
+    assert get_current_identity not in app.dependency_overrides
 
-        container.config.auth.enable = True
-        container.config.auth.allow_guest = False
-        tokens = {
-            label: "r0_" + secrets.token_urlsafe(24)
-            for label in _PRINCIPALS
-        }
-        assert tokens["A"] != tokens["B"]
-        identity_map = {
-            tokens[label]: user_id
-            for label, user_id in _PRINCIPALS.items()
-        }
-        container.auth_manager = AuthenticationManager(
-            [_TwoTokenAuthenticator(identity_map)]
-        )
+    container.config.auth.enable = True
+    container.config.auth.allow_guest = False
+    tokens = {
+        label: "r0_" + secrets.token_urlsafe(24)
+        for label in _PRINCIPALS
+    }
+    assert tokens["A"] != tokens["B"]
+    identity_map = {
+        tokens[label]: user_id
+        for label, user_id in _PRINCIPALS.items()
+    }
+    container.auth_manager = AuthenticationManager(
+        [_TwoTokenAuthenticator(identity_map)]
+    )
 
-        # Every test endpoint is protected. The manager reads Bearer per call,
-        # the middleware writes request.state.identity, and this original
-        # dependency reads that state; identity itself is never overridden.
-        @app.get("/__sec_r0/authenticated_identity")
-        async def _identity_probe(identity: Identity = Depends(get_current_identity)):
-            return {"user_id": identity.user_id, "auth_type": identity.auth_type}
+    # Every test endpoint is protected. The manager reads Bearer per call,
+    # the middleware writes request.state.identity, and this original
+    # dependency reads that state; identity itself is never overridden.
+    @app.get("/__sec_r0/authenticated_identity")
+    async def _identity_probe(identity: Identity = Depends(get_current_identity)):
+        return {"user_id": identity.user_id, "auth_type": identity.auth_type}
 
-        app.add_middleware(AuthenticationMiddleware, public_paths=[])
-        yield _Harness(app=app, tokens=tokens)
-    finally:
-        next(scaffold, None)
+    app.add_middleware(AuthenticationMiddleware, public_paths=[])
+    return _Harness(app=app, tokens=tokens)
 
 
 async def _prove_authentication(client: httpx.AsyncClient, harness: _Harness):

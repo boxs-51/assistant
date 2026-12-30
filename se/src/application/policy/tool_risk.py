@@ -94,17 +94,17 @@ class ToolRiskWarningService:
             prompt_rules = ()
             if prompt_enabled and chat_turn_id:
                 query = (
-                    select(Message.role, Message.content)
+                    select(Message.content)
                     .where(
                         Message.session_id == session.id,
                         Message.turn_id == chat_turn_id,
+                        Message.role == "user",
                     )
                     .order_by(Message.sequence.desc())
                     .limit(1)
                 )
-                latest = (await uow.session.execute(query)).one_or_none()
-                if latest is not None and latest.role == "user":
-                    prompt_rules = tuple(_prompt_rules(latest.content))
+                prompt = (await uow.session.execute(query)).scalar_one_or_none()
+                prompt_rules = tuple(_prompt_rules(prompt))
             elif prompt_enabled and task_prompt:
                 prompt = await uow.agents.get_owned_task_prompt(
                     task_execution_id, session.id, invocation.owner_user_id,

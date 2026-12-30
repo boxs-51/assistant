@@ -187,6 +187,30 @@ async def _runtime(
 
 
 @pytest.mark.asyncio
+async def test_guarded_continuation_requires_current_desktop_before_allocating_attempt():
+    realtime = _Realtime()
+    runtime, store, invocation, fingerprint = await _runtime(
+        idempotency=CapabilityIdempotency.IDEMPOTENT,
+        outcome=RemoteOutcomeState.NOT_DISPATCHED, realtime=realtime,
+    )
+
+    async def must_not_send(*args):
+        pytest.fail("Legacy Desktop must be rejected before a new attempt")
+
+    with pytest.raises(CapabilityContinuationDispatchGuardError) as rejected:
+        await runtime.continue_invocation(
+            invocation.invocation_id, target_connection_id=K2,
+            mode=ExistingInvocationContinuationMode.DISPATCH_NOT_DISPATCHED,
+            expected_revision=invocation.revision, expected_request_fingerprint=fingerprint,
+            continuation_dispatch_guard=must_not_send, require_post_approval_authority=True,
+        )
+    assert rejected.value.code == "CONTINUATION_AUTHORITY_UNAVAILABLE"
+    assert realtime.calls == []
+    assert (await store.get(invocation.invocation_id)).revision == invocation.revision
+    assert len(await store.list_attempts(invocation.invocation_id)) == 1
+
+
+@pytest.mark.asyncio
 async def test_r7_e_dispatch_not_dispatched_reuses_invocation_and_adds_one_attempt():
     runtime, store, invocation, fingerprint = await _runtime(
         idempotency=CapabilityIdempotency.NON_IDEMPOTENT,

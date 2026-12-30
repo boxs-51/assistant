@@ -4,10 +4,25 @@ import asyncio
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from ....domain.schemas.identity import Identity
 from .target import CapabilityInvocationTarget
+
+
+@dataclass(frozen=True, slots=True)
+class OwnedAgentDispatch:
+    driver: Any
+    run: Callable[..., Awaitable[Any]]
+    check_binding: Callable[[], None]
+
+
+class OwnedChildWaiting(Exception):
+    """The supervised child has committed WAITING for this invocation."""
+
+    def __init__(self, invocation):
+        self.invocation = invocation
+        super().__init__("A delegated Agent is waiting.")
 
 
 @dataclass(slots=True)
@@ -33,6 +48,9 @@ class CapabilityExecutionContext:
     attempt: int = 1
     metadata: Dict[str, Any] = field(default_factory=dict)
     cancellation_event: asyncio.Event = field(default_factory=asyncio.Event)
+    _owned_child_runner: Callable[..., Awaitable[Any]] | None = field(
+        default=None, init=False, repr=False, compare=False,
+    )
 
     @classmethod
     def create(

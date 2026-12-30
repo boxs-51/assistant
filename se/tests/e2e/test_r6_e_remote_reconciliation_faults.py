@@ -61,6 +61,7 @@ from se.src.runtimes.capability.registration import (
 )
 from se.src.runtimes.capability.runtime import CapabilityRuntime
 from se.src.runtimes.connection.registry import ConnectionStateError
+from se.src.runtimes.connection.protocol import RealtimeEnvelope
 from se.src.runtimes.connection.runtime import ConnectionRuntime
 from se.src.transport.gateway.api.v1 import events_router
 from se.src.transport.gateway.authentication.dependency import (
@@ -599,6 +600,68 @@ def test_initial_dispatch_guard_preserves_client_connection_and_prevents_send(tm
             await _stop_uvicorn(server, server_task)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart", [False, True], ids=["in-memory", "cold-ledger"])
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_guarded_terminal_replay_confirms_dispatch_without_repeating_effect(tmp_path, restart, allowed):
+    app, catalog, connections = _build_gateway_app()
+    server, server_task, port = await _start_uvicorn(app)
+    generation = None
+    ledger_path = tmp_path / "terminal.sqlite3"
+    frames, checks, calls = [], [], []
+
+    def read(value, **kwargs):
+        calls.append(value)
+        return "result from first attempt"
+
+    registry = _client_registry(read, idempotency=CapabilityIdempotency.IDEMPOTENT)
+
+    async def connect(connection_id):
+        return await _connect_client(
+            port=port, registry=registry, ledger=ClientInvocationLedger(ledger_path),
+            connection_id=connection_id, message_observer=frames.append,
+        )
+
+    try:
+        generation = await connect("guarded-replay-a")
+        runtime, _ = _server_runtime(catalog, connections)
+        first = await runtime.execute_capability(
+            CAPABILITY_ID, {"value": "fixture"}, _identity(), execution_id="exec-guarded-replay",
+            invocation_id="guarded-replay", session_id=SESSION_ID,
+            connection_id=generation.connection_id, timeout_seconds=5,
+        )
+        assert first.success and calls == ["fixture"]
+        original, = [frame for frame in frames if frame["type"] == "capability.invoke"]
+        if restart:
+            await _close_generation(generation, shutdown_dispatcher=True)
+            generation = await connect("guarded-replay-b")
+
+        async def after_approval(request):
+            checks.append(request.payload["dispatch_id"])
+            if not allowed:
+                raise PermissionError("Grant no longer current")
+
+        # Reuse the same invocation identity and arguments on a new wire attempt.
+        request = RealtimeEnvelope.model_validate({
+            **original, "message_id": "replay-wire-id", "connection_id": generation.connection_id,
+        })
+        operation = connections.realtime.invoke(request, timeout=4, after_approval=after_approval)
+        if allowed:
+            assert await operation == "result from first attempt"
+        else:
+            with pytest.raises(PermissionError, match="Grant no longer current"):
+                await operation
+        assert checks == ["replay-wire-id"]
+        assert calls == ["fixture"]
+        assert await connections.realtime.multiplexer.pending_count() == 0
+        saved = _ledger_record(generation.ledger, "guarded-replay")
+        assert saved.state is ClientInvocationLedgerState.TERMINAL
+        assert saved.terminal_payload["output"] == "result from first attempt"
+    finally:
+        await _close_generation(generation, shutdown_dispatcher=True)
+        await _stop_uvicorn(server, server_task)
 
 
 @pytest.mark.parametrize("decision", ["approve", "revoke", "deny", "legacy"])
@@ -1324,10 +1387,14 @@ def test_r6_e11_timeout_is_not_rollback_proof_and_late_terminal_cannot_resurrect
         generation = None
         effects = []
         ledger = ClientInvocationLedger(tmp_path / "e11.sqlite3")
+        entered = threading.Event()
+        release = threading.Event()
 
         def tool(value, cancel_event=None, **kwargs):
-            # Deliberately ignore cancellation until after an external effect.
-            time.sleep(0.10)
+            # Hold the actual effect until the Server has declared timeout.
+            entered.set()
+            if not release.wait(10.0):
+                raise AssertionError("Server never released the late Tool effect")
             effects.append(value)
             return {"value": value}
 
@@ -1348,13 +1415,17 @@ def test_r6_e11_timeout_is_not_rollback_proof_and_late_terminal_cannot_resurrect
                     runtime,
                     invocation_id="r6e-e11",
                     connection_id=generation.connection_id,
-                    timeout_seconds=0.02,
+                    timeout_seconds=1.0,
                 )
             assert raised.value.code == "CAPABILITY_TIMEOUT"
+            assert entered.is_set()
+            assert effects == []
+            release.set()
 
             await _wait_until_async(
                 lambda: (
-                    (_ledger_record(ledger, "r6e-e11") is not None)
+                    effects == ["r6e-e11"]
+                    and (_ledger_record(ledger, "r6e-e11") is not None)
                     and (
                         _ledger_record(ledger, "r6e-e11").state
                         is ClientInvocationLedgerState.TERMINAL
@@ -1387,6 +1458,7 @@ def test_r6_e11_timeout_is_not_rollback_proof_and_late_terminal_cannot_resurrect
             assert after.revision == before.revision
             assert effects == ["r6e-e11"]
         finally:
+            release.set()
             await _close_generation(
                 generation,
                 shutdown_dispatcher=True,

@@ -37,6 +37,8 @@ from se.src.transport.gateway.dependencies import get_container
 from se.src.runtimes.agent.adapters import CapabilityToolExecutionAdapter
 from se.src.domain.schemas import AgentExecutionLimits
 
+from cl.src.core.auth_session import AuthSessionStore
+from cl.src.core.client_invocation_ledger import ClientInvocationLedger
 from cl.src.core.client_runtime import ClientRuntime
 
 
@@ -272,7 +274,7 @@ def _start_gateway(app):
 
 
 @pytest.mark.e2e
-def test_phase6_9_real_tcp_websocket_agent_client_loop():
+def test_phase6_9_real_tcp_websocket_agent_client_loop(tmp_path):
     """
     P0-1A:
 
@@ -295,21 +297,24 @@ def test_phase6_9_real_tcp_websocket_agent_client_loop():
         manual capability.result
     """
 
-    app, catalog, connection_runtime, identity = _build_gateway()
-    server, thread, port = _start_gateway(app)
-
     executed = []
     registry = _build_registry(executed)
-
-    client = ClientRuntime(
-        f"http://127.0.0.1:{port}",
-        registry,
-        api_key="phase6-e2e",
-        client_id=CLIENT_ID,
-        owner_id=OWNER_ID,
-    )
+    ledger = ClientInvocationLedger(tmp_path / "client-invocations.sqlite3")
+    session_store = AuthSessionStore(tmp_path / "auth-session.json")
+    app, catalog, connection_runtime, identity = _build_gateway()
+    server, thread, port = _start_gateway(app)
+    client = None
 
     try:
+        client = ClientRuntime(
+            f"http://127.0.0.1:{port}",
+            registry,
+            api_key="phase6-e2e",
+            client_id=CLIENT_ID,
+            owner_id=OWNER_ID,
+            session_store=session_store,
+            invocation_ledger=ledger,
+        )
         client.start()
 
         _wait_until(
@@ -392,7 +397,7 @@ def test_phase6_9_real_tcp_websocket_agent_client_loop():
 
         result = asyncio.run(agent.execute(context))
 
-        assert result.state.value == "COMPLETED"
+        assert result.state.value == "COMPLETED", (result.error_code, result.error_message)
         assert result.output == "done"
 
         assert executed == [
@@ -404,7 +409,9 @@ def test_phase6_9_real_tcp_websocket_agent_client_loop():
         ]
 
     finally:
-        client.stop()
-
-        server.should_exit = True
-        thread.join(timeout=5)
+        try:
+            if client is not None:
+                client.stop()
+        finally:
+            server.should_exit = True
+            thread.join(timeout=5)
